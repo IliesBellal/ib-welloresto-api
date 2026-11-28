@@ -1,109 +1,156 @@
-# Fidélité : parcours de récompenses et cadeaux
+# Fidélité : parcours de récompenses et gestion depuis la fiche client
 
-> Statut : **conception, rien n'est codé** (2026-11-28). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
-> Objectif : remercier le client à chaque commande en lui annonçant sa prochaine récompense (« la prochaine fois, entrée offerte », puis « dessert offert », puis un statut « –10 % »), le reconnaître partout, et permettre à l'équipe de lui offrir un produit pour sa prochaine visite.
+> Statut : **conception, rien n'est codé** (2026-11-28, mis à jour le même jour). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
+> Objectif : remercier le client à chaque commande en lui annonçant sa prochaine récompense (« la prochaine fois, entrée offerte », puis « dessert offert », puis un statut « –10 % »), le reconnaître partout, appliquer ses récompenses sans effort, et permettre à l'équipe de gérer sa fidélité depuis sa fiche.
+> Périmètre ScanNOrder : **sur place et à emporter**. La livraison viendra plus tard.
 
 ## 1. Ce que ça va donner
 
-**En ligne (ScanNOrder, emporter ou livraison).** Le client saisit son numéro. ScanNOrder affiche « Bon retour Sarah ! Votre entrée offerte vous attend » avec un bouton **Choisir mon entrée**, qui ouvre la catégorie. La ligne offerte apparaît dans le panier. Après la commande, la page de suivi et le SMS de confirmation affichent « Merci ! À votre prochaine visite : **dessert offert** (jusqu'au 28/01) », avec la progression (étape 2 sur 4).
+**ScanNOrder à emporter.** Le client saisit son numéro. ScanNOrder affiche « Bon retour Sarah ! » avec ses récompenses :
+- une réduction s'applique toute seule au total ;
+- un produit offert propose **Choisir mon entrée**, qui ouvre la catégorie.
 
-**À table après une réservation.** Le client scanne le QR de sa table : il est reconnu grâce à la réservation, sans rien saisir. Ses récompenses sont proposées comme en ligne.
+Après la commande, la page de suivi et le SMS de confirmation affichent « Merci ! À votre prochaine visite : **dessert offert** (jusqu'au 28/01) », avec la progression (étape 2 sur 4).
 
-**À table sans réservation (ScanNOrder).** Le téléphone, déjà obligatoire au paiement, suffit à le reconnaître.
+**ScanNOrder sur place.** Après une réservation, le QR de la table suffit à reconnaître le client. Sans réservation, le téléphone, déjà obligatoire au paiement, le reconnaît. Le reste se passe comme à emporter.
 
-**En caisse (Flutter).** Le serveur ouvre la commande d'une réservation : le client est déjà rattaché. Sinon, il le recherche comme aujourd'hui. Un bandeau client s'affiche dans le panier : « Sarah · 7 commandes · 🎁 Entrée offerte (expire le 12/12) · Statut –10 % ». Un appui sur **Utiliser** ajoute la ligne offerte. L'action **Offrir pour la prochaine fois** permet de choisir un produit, une validité et un motif (attente, geste commercial, anniversaire). Le client le retrouvera à sa prochaine commande, en caisse comme sur ScanNOrder.
+**En caisse.** Le client est rattaché à la commande : soit à l'ouverture de la commande d'une réservation, soit par la recherche habituelle. Ses récompenses s'appliquent alors comme sur ScanNOrder. Dans sa fiche, à côté du bouton **Compte**, un bouton **Fidélité** ouvre :
+- **ce que le client a** : sa progression dans chaque programme ou parcours, ses récompenses disponibles avec leur date de fin, et l'historique (utilisées, expirées, supprimées, créées à la main, avec qui et pourquoi) ;
+- **ce qu'on peut faire** :
+  - **créer une récompense** des trois types existants (produit offert, réduction en montant, réduction en %), avec une validité et un motif obligatoire (attente, geste commercial, anniversaire…) ;
+  - **supprimer** une récompense non utilisée ;
+  - **avancer la fidélité** d'un client (ou la corriger) dans un programme.
 
 **Sur le ticket.** Un bloc en bas du ticket rappelle « À votre prochaine visite : dessert offert, valable jusqu'au 28/01 ».
 
-**Pour le restaurateur (back-office).** Un éditeur de parcours (étapes ordonnées, validité, comportement en fin de parcours), la fiche client avec son parcours, ses récompenses et les cadeaux reçus, et des statistiques : récompenses émises, utilisées et expirées, coût offert, taux de retour des clients du parcours.
+**Au back-office.**
+- La même gestion, dans l'onglet Fidélité de la fiche client, qui sait déjà ajuster une progression.
+- Un éditeur de parcours.
+- Des statistiques : récompenses émises, utilisées et expirées, coût offert, taux de retour.
 
-**Borne : hors périmètre.** Elle n'identifie pas le client (`docs/KIOSK_VS_SCANNORDER_STRUCTS.md`). Elle pourra plus tard proposer une saisie facultative du téléphone.
+**Borne : hors périmètre.** Elle n'identifie pas le client.
 
 ## 2. Ce qui existe (vérifié dans le code le 2026-11-28)
 
 | Fonction | État |
 |---|---|
 | Programmes « N commandes / N € dépensés / N produits ciblés » donnant une récompense, en boucle (`customer_loyalty_programs`) | ✅ Back-office, Clients › Fidélité |
-| Gain à la clôture de la commande, protégé contre le double comptage (`customer_loyalty_progress_order`), Wello Resto uniquement (Uber Eats et Deliveroo exclus) | ✅ `CustomersRepository.UpdateLoyaltyFromOrder` |
-| Récompenses à usage unique : produit offert, remise fixe, remise en % (`customer_rewards`) | ✅ appliquées par `applyRewards` (`orders/service.go`), récompense rendue si la commande est annulée |
-| ScanNOrder emporter et livraison : client retrouvé par le téléphone saisi, récompenses ajoutées automatiquement si `automatically_add_customer_rewards` | ✅ `scannorder/repository.go` `GetCustomerByPhone`, ligne « Récompense fidélité » côté front |
-| Fiche client au back-office : progression modifiable à la main, récompense marquable comme utilisée | ✅ `CustomerDetailsSheet.tsx` |
+| Gain à la clôture de la commande, protégé contre le double comptage, Wello Resto uniquement (Uber Eats et Deliveroo exclus) | ✅ `CustomersRepository.UpdateLoyaltyFromOrder` |
+| Récompenses à usage unique : produit offert, réduction en montant, réduction en % (`customer_rewards`), appliquées par `applyRewards` (`orders/service.go`) et rendues si la commande est annulée | ✅ (voir C7 et C8) |
+| ScanNOrder à emporter : client retrouvé par le téléphone saisi, récompenses chargées par le serveur si `automatically_add_customer_rewards` | ✅ `scannorder/repository.go` `GetCustomerByPhone` |
+| Avancer la fidélité : `PATCH /customers/{id}/loyalty/{programme}` crée les récompenses des paliers franchis et interdit de redescendre sous le dernier palier atteint | ✅ utilisé par le back-office (`CustomerDetailsSheet.tsx`) |
+| Décisions déjà prises pour la caisse (`ids-entiers-users-discounts-chantier.md` §9.5) : toutes les récompenses ; `automatically_add_customer_rewards` vaut aussi pour la caisse ; aucune récompense pour un nouveau client | ✅ décidé le 2026-10-21, pas codé |
 
 ## 3. Problèmes constatés
 
 | # | Constat | Conséquence |
 |---|---|---|
-| C1 | **La caisse n'applique jamais de récompense.** `/customers/search` et `/customers/frequent` ne renvoient pas `available_rewards` : la caisse envoie une liste vide (`order_payload_mapper.dart`) et n'affiche que le nombre de commandes. | Un client fidèle servi en caisse ne voit jamais sa récompense. |
-| C2 | **ScanNOrder sur place ignore le client saisi.** Pour `IN`, l'API remplace le client par celui de la réservation en cours sur la table (`GetCustomerFromQR`), ou par aucun client. Le nom et le téléphone, pourtant obligatoires au paiement, sont perdus. | Une commande à table sans réservation n'a pas de client : pas de progression, pas de statistiques, pas de récompense. Le prix calculé en direct, qui retrouve le client par son téléphone, peut aussi afficher une récompense que la commande finale n'applique pas. |
-| C3 | **La réservation n'est pas reliée à la commande.** `GetBooking` renvoie toujours `nil` (`booking_id` jamais renseigné), et la caisse n'a pas d'action « ouvrir la commande de cette réservation ». | Le client de la réservation n'est rattaché que via le QR de table ScanNOrder. |
-| C4 | **Le modèle est trop limité pour le besoin.** Pas d'étapes ordonnées, pas d'avantage permanent, pas d'expiration (`customer_rewards` n'a pas de date de fin). Les produits offerts sont définis par programme, pas par récompense. | Impossible de faire « entrée → dessert → –10 % », ou d'offrir un produit précis à un client. |
-| C5 | **Aucun message « la prochaine fois ».** Rien sur la page de suivi, dans le SMS de confirmation ni sur le ticket. Le hook `useLoyaltyPrograms` de ScanNOrder n'est utilisé nulle part. | Le client ne sait pas qu'il a quelque chose à gagner, alors que c'est le cœur de la rétention. |
-| C6 | **Contrôles insuffisants sur les récompenses.** (a) `PATCH /customers/{id}/rewards/{reward_id}` ne vérifie pas que la récompense appartient au client et à l'établissement (TODO dans `customers/repository.go`). (b) Une récompense « produit offert » s'applique en silence au premier produit éligible du panier, et ne fait rien si aucun n'y est. | (a) À corriger avant d'ouvrir les cadeaux en caisse. (b) Le client ne choisit pas sa récompense. |
+| C1 | **La caisse n'applique jamais de récompense.** `/customers/search` et `/customers/frequent` ne renvoient pas `available_rewards`. La caisse envoie une liste vide et n'envoie jamais `used_rewards` (§9.5 du document cité). | Aucune récompense en caisse. Si on se contentait de les afficher, la caisse ne les consommerait jamais : elles pourraient servir à l'infini. |
+| C2 | **ScanNOrder sur place ignore le client saisi.** Pour `IN`, l'API remplace le client par celui de la réservation en cours sur la table (`GetCustomerFromQR`), ou par aucun client. | Une commande à table sans réservation n'a pas de client : pas de progression, pas de statistiques, pas de récompense. |
+| C3 | **La réservation n'est pas reliée à la commande.** `GetBooking` renvoie toujours `nil`, et la caisse n'a pas d'action « ouvrir la commande de cette réservation ». | Le client de la réservation n'est rattaché que via le QR de table ScanNOrder. |
+| C4 | **Le modèle ne permet ni parcours ni récompense à la main.** Une récompense doit appartenir à un programme : `loyalty_program_id` est obligatoire, et le calcul du prix lit le minimum, le plafond et les produits offerts **dans le programme**. Il n'y a pas d'étapes ordonnées, pas d'avantage permanent, pas de date de fin. | Impossible de créer une récompense depuis la fiche client sans programme. Modifier un programme modifie aussi les récompenses déjà émises. |
+| C5 | **Aucun message « la prochaine fois »** (page de suivi, SMS, ticket). Le hook `useLoyaltyPrograms` de ScanNOrder n'est utilisé nulle part. | Le client ne sait pas qu'il a quelque chose à gagner. |
+| C6 | **`PATCH /customers/{id}/rewards/{reward_id}` ne vérifie pas** que la récompense appartient au client et à l'établissement (TODO dans `customers/repository.go`). Les routes de fidélité n'ont aucune permission dédiée. | À corriger avant d'ouvrir la gestion en caisse. |
+| C7 | **Les réductions en montant ou en % ne sont pas de vraies remises.** `applyRewards` les ajoute comme un **paiement `REWARD`**, sans toucher aux lignes ni au total TTC. ScanNOrder vide ensuite les paiements (`order.Payments = []`) mais consomme la récompense (`UsedRewards`). Lecture du code, déjà signalée au §12 de `promotions-moteur-chantier.md`, non reproduite par un test. | Sur ScanNOrder, le client perd sa récompense et paie le plein tarif. Partout, la TVA est calculée sur le prix avant réduction. |
+| C8 | **« Produit offert » n'est pas gratuit.** La ligne est facturée `reward_value` centimes, et une valeur de 0 est ignorée (`applyRewards`). Le back-office masque ce champ pour un produit offert et envoie la valeur restée dans le formulaire (10 par défaut). | Un produit « offert » est facturé quelques centimes, ou n'est pas appliqué du tout. |
 
-## 4. Le modèle proposé
+## 4. Les règles proposées
 
-- **Récompense** (existe, usage unique), enrichie de :
-  - `expires_at` ;
-  - `source` : `program`, `journey` ou `gift` ;
-  - ses propres produits ou catégories offerts (« une entrée au choix ») ;
-  - `offered_by_user_id` et `note` pour les cadeaux.
+### Application automatique au calcul du prix
 
-  Une récompense expirée n'est plus proposée ni appliquée.
-- **Parcours** : nouveau type de programme avec une liste ordonnée d'étapes. Pour chaque étape : la récompense, le nombre de commandes pour l'atteindre (1 par défaut), la validité (60 jours par défaut) et un minimum de commande. En fin de parcours, on recommence, on s'arrête ou on passe à un statut. À la clôture d'une commande, l'étape suivante est délivrée.
-- **Statut** (avantage permanent) : « –10 % sur chaque commande » ou « dessert offert à chaque commande », avec un plafond par commande. Il **n'est jamais consommé**. Il dure 90 jours et se renouvelle à chaque commande : on récompense la régularité, pas l'ancienneté.
-- **Cadeau** : récompense `source = gift` créée par l'équipe (caisse ou back-office), avec produit(s), validité et motif. Elle est protégée par une permission dédiée (`pos.loyalty.gift`) et tracée dans l'audit.
-- **Annonce** : dès la création de la commande, l'API calcule **ce que cette commande fera gagner** (prochaine étape, date de fin) pour l'afficher tout de suite. La récompense n'est délivrée qu'à la clôture, comme aujourd'hui : une commande annulée ne donne rien.
+**Oui, partout** (caisse, ScanNOrder sur place et à emporter), et c'est toujours le **serveur** qui décide :
+1. **Chargement par le serveur.** Il charge lui-même les récompenses du client de la commande et ne fait jamais confiance à une liste envoyée par la caisse ou par le front. Il les consomme à la création et à la modification de la commande, et les rend si une ligne offerte est retirée.
+2. **Réduction en montant ou en %.** Elle s'applique automatiquement, mais comme une **vraie remise répartie sur les lignes** (au prorata), et non plus comme un paiement (C7). Le total, la TVA, Stripe, le terminal et le ticket restent ainsi cohérents. C'est la piste du §12 de `promotions-moteur-chantier.md`, et elle touche la chaîne fiscale (`TVA_FIGEE_LIGNES_COMMANDE.md`) : il faut des tests dédiés.
+3. **Produit offert.**
+   - Il s'applique automatiquement si le produit est dans le panier, **à 0 €** (C8).
+   - Sinon, il est proposé : bouton **Choisir** sur ScanNOrder, **Ajouter** en caisse.
+   - On ne l'ajoute jamais d'office : le client n'en veut peut-être pas aujourd'hui.
+4. **Une récompense par commande par défaut** (`max_rewards_per_order` existant), plus le statut s'il y en a un. La première appliquée est celle qui **expire le plus tôt**.
+5. **Garder pour plus tard.** Le client (ScanNOrder) ou le serveur (caisse) peut retirer une récompense appliquée pour la garder. Il faut alors l'exclure explicitement de la commande.
+6. **`automatically_add_customer_rewards` désactivé** : la récompense n'est plus appliquée d'office mais proposée, et s'applique en un appui. Aujourd'hui, elle n'est simplement jamais utilisée.
 
-Règles de calcul : au plus **une récompense de parcours ou cadeau par commande**, plus le statut. Les récompenses s'appliquent après les promotions, comme aujourd'hui (étape 9 de `ComputePricing`). Elles restent des lignes ou remises déjà enregistrées dans la chaîne fiscale : rien de nouveau côté NF525.
+### Le modèle
+
+- **Une récompense porte sa propre configuration**, figée à sa création : type, valeur, produits ou catégories offerts, minimum de commande, plafond, types de commande, `expires_at`, `source` (`program`, `journey` ou `manual`), `created_by_user_id` et `note`.
+  - Le programme ne sert plus qu'à l'émettre. Une récompense créée à la main n'en a pas besoin (C4).
+  - Modifier un programme ne change plus les récompenses déjà données.
+- **Parcours** : nouveau type de programme avec des étapes ordonnées. Chaque étape a sa récompense, son nombre de commandes (1 par défaut), sa validité (60 jours par défaut) et son minimum de commande. En fin de parcours : on recommence, on s'arrête ou on passe à un statut.
+- **Statut** (avantage permanent) : par exemple –10 % ou dessert offert à chaque commande, avec un plafond par commande. Il n'est jamais consommé, dure 90 jours et se renouvelle à chaque commande.
+- **Annonce** : dès la création de la commande, l'API calcule ce qu'elle fera gagner, pour l'afficher tout de suite. La récompense n'est délivrée qu'à la clôture : une commande annulée ne donne rien.
+
+### Gestion depuis la fiche client (caisse et back-office)
+
+- **Consulter** : tout utilisateur qui a accès à la fiche.
+- **Créer, supprimer ou avancer** : nouvelle permission **`customers.loyalty.manage`**. Ce sont des gestes qui coûtent de l'argent.
+- **Motif obligatoire** et trace dans l'audit (le module `customers` utilise déjà `audit.AuditService`) : qui, quand, quoi, pourquoi.
+- **Supprimer** :
+  - seulement une récompense **non utilisée** ;
+  - suppression logique (`revoked_at`, `revoked_by`), jamais physique ;
+  - une récompense utilisée reste liée à sa commande, et donc à la chaîne fiscale.
+- **Avancer** : on réutilise l'endpoint existant, avec sa règle de palier, qui crée les récompenses atteintes.
+- **Garde-fous** :
+  - plafond de valeur par récompense créée à la main (réglage de l'établissement) ;
+  - aucune récompense pour une fiche sans téléphone ni e-mail : elle ne pourrait jamais être retrouvée.
 
 ## 5. Ce qu'il y a à faire
 
 ### API (`ib-welloresto-api`)
-1. **Migration** : colonnes de `customer_rewards` (§4), tables des produits et catégories d'une récompense, des étapes de parcours et des statuts.
-2. **Gain** : `UpdateLoyaltyFromOrder` délivre l'étape suivante (avec sa date de fin) et renouvelle le statut.
-3. **Calcul du prix** : ignorer les récompenses expirées, appliquer le statut, gérer les récompenses par catégorie.
-4. **Caisse (C1)** : `available_rewards`, statut et progression du parcours dans les réponses `/customers/search` et `/customers/frequent`.
-5. **Sur place (C2, C3)** :
-   - sans réservation en cours sur la table, retrouver le client par téléphone comme pour `TAKE_AWAY` ;
+1. **Migration** : la configuration propre de `customer_rewards` (§4) et ses produits ou catégories, `loyalty_program_id` rendu facultatif, reprise des récompenses existantes depuis leur programme. Plus les tables des étapes de parcours et des statuts.
+2. **Calcul du prix** :
+   - chargement des récompenses par le serveur sur tous les canaux ;
+   - réductions réparties sur les lignes (C7), produit offert à 0 € (C8) ;
+   - prise en compte de l'expiration, de la priorité et de l'option « garder pour plus tard ».
+3. **Consommation et restitution** décidées par le serveur, à la création et à la modification (C1).
+4. **Sur place (C2, C3)** :
+   - sans réservation, retrouver le client par téléphone comme à emporter ;
    - avec une réservation, garder son client et charger ses récompenses ;
-   - implémenter `GetBooking` pour renseigner `booking_id`.
-6. **Annonce (C5)** : champ `next_reward` (libellé, date de fin, étape et nombre d'étapes) dans la réponse de création et de suivi de commande, et dans les données du ticket. Ajouter une ligne au SMS de confirmation, en vérifiant qu'il reste dans le même nombre de segments, sinon le coût double.
-7. **Cadeau** : `POST /customers/{id}/rewards` (permission `pos.loyalty.gift`, plafond par utilisateur et par jour à définir) et révocation.
-8. **Sécurité (C6a)** : contrôler client et établissement sur la mise à jour d'une récompense.
-9. **Rappel avant expiration** (tâche, par exemple 5 jours avant) : seulement pour les clients consentants (`advertising_consent`), sous le plafond de fréquence des campagnes (`campagnes-marketing.md` P6). **Ne jamais le mêler à la demande d'avis Google** : Google interdit toute contrepartie (`scannorder-seo.md`).
+   - renseigner `booking_id`.
+5. **Gestion manuelle** :
+   - `POST /customers/{id}/rewards` et `DELETE /customers/{id}/rewards/{reward_id}` ;
+   - permission `customers.loyalty.manage` sur ces routes, sur l'avancement et sur la mise à jour ;
+   - correction de C6 ;
+   - audit.
+6. **Fiche client pour la caisse** : résumé fidélité (récompenses disponibles, statut, progression) dans `/customers/search` et `/customers/frequent`. Le détail reste dans le `GET /customers/{id}/loyalty` existant, complété de l'historique.
+7. **Gain** : `UpdateLoyaltyFromOrder` délivre l'étape suivante du parcours (avec sa date de fin) et renouvelle le statut.
+8. **Annonce (C5)** : champ `next_reward` dans les réponses de création et de suivi de commande et dans les données du ticket. Une ligne de plus dans le SMS de confirmation, à condition de rester dans le même nombre de segments.
+9. **Rappel avant expiration** : seulement aux clients consentants (`advertising_consent`), sous le plafond de fréquence des campagnes. **Jamais mêlé à la demande d'avis Google**, qui interdit toute contrepartie (`scannorder-seo.md`).
 
 ### Caisse (`wello_resto_flutter`)
-1. **Bandeau client** dans le panier : nombre de commandes, récompenses avec leur date de fin, statut, bouton **Utiliser**, et choix du produit pour une récompense par catégorie.
-2. **Ouvrir la commande d'une réservation** depuis la fiche réservation (client et table pré-remplis).
-3. **Offrir pour la prochaine fois**, depuis la commande ou la fiche client : produit(s), validité, motif.
-4. **Ticket** : bloc « À votre prochaine visite » dans les lignes de pied du ticket client (`footerLines`), rendu en image comme le reste du ticket.
+1. **Bouton Fidélité** à côté de **Compte** dans l'en-tête de la fiche client (`customer_form_view.dart`), pour un client enregistré seulement. Il ouvre un dialogue sur le modèle de `CustomerAccountDialog` : progression, récompenses, historique, et les actions de création, suppression et avancement réservées à `customers.loyalty.manage`.
+2. **Dans le panier**, quand un client est rattaché :
+   - un bandeau avec ses récompenses et son statut ;
+   - **Ajouter** pour un produit offert, **Garder pour plus tard** pour retirer une récompense ;
+   - le reste est calculé par le serveur.
+3. **Ouvrir la commande d'une réservation** depuis la fiche réservation, avec le client et la table pré-remplis.
+4. **Ticket** : bloc « À votre prochaine visite » dans les lignes de pied du ticket client (`footerLines`).
 
-### ScanNOrder (`wello-resto-scannorder`)
-1. **Reconnaissance** après la saisie du téléphone : prénom et carte des récompenses avec **Choisir mon entrée**, à la place de l'ajout silencieux.
+### ScanNOrder (`wello-resto-scannorder`), sur place et à emporter
+1. **Reconnaissance** après la saisie du téléphone, ou par le QR de table pendant une réservation : prénom, récompenses, **Choisir** pour un produit offert, **Garder pour plus tard**.
 2. **Page de suivi** : « Merci ! À votre prochaine visite… » avec la progression du parcours.
-3. **Menu** : afficher le parcours aux nouveaux clients (« Dès votre 1re commande : entrée offerte la fois suivante »). C'est un argument pour commander en direct plutôt que sur Uber Eats ou Deliveroo.
+3. **Menu** : afficher le parcours aux nouveaux clients. C'est un argument pour commander en direct plutôt que sur Uber Eats ou Deliveroo.
 
 ### Back-office (`wello-back-office`)
-1. **Éditeur de parcours** : étapes ordonnées, validité, minimum de commande, fin de parcours, statut.
-2. **Fiche client** : position dans le parcours, récompenses avec leur date de fin, historique des cadeaux (qui, quand, pourquoi), révocation.
-3. **Statistiques** : récompenses émises, utilisées et expirées, coût offert, taux de retour à 30 et 60 jours des clients du parcours par rapport aux autres.
-4. **Rôles** : nouvelle permission `pos.loyalty.gift`.
+1. **Fiche client, onglet Fidélité** : mêmes actions que la caisse (créer avec les trois types, supprimer, avancer), récompenses avec leur date de fin, historique.
+2. **Formulaire de programme** : ne plus envoyer de valeur cachée pour un produit offert (C8). Ajouter l'éditeur de parcours.
+3. **Rôles** : permission `customers.loyalty.manage`.
+4. **Statistiques** : émises, utilisées, expirées, coût offert, taux de retour à 30 et 60 jours.
 
 ## 6. Plan
 
 | Lot | Contenu | Pourquoi dans cet ordre |
 |---|---|---|
-| 1. Fondations | C1 (caisse), C2 et C3 (sur place et réservation), C6 (sécurité), expiration des récompenses | Corrige l'existant. Sans client identifié partout, rien d'autre ne fonctionne. |
-| 2. Cadeau | Offrir un produit depuis la caisse et le back-office, bandeau client en caisse, ticket | Rapide et utile tout de suite, même sans parcours. |
+| 1. Fondations | Récompense autonome (modèle et migration), application par le serveur avec réductions réparties et produit offert à 0 € (C7, C8), consommation par le serveur (C1), client sur place et réservation (C2, C3), C6, expiration | Corrige l'existant. Les réductions sont aujourd'hui fausses sur ScanNOrder : c'est la partie la plus lourde, à tester avec la chaîne fiscale. |
+| 2. Fiche client | Bouton Fidélité en caisse, onglet back-office complété, création, suppression et avancement, permission, audit, bandeau panier, ticket | Utilisable tout de suite, même sans parcours. |
 | 3. Parcours | Étapes, annonce « la prochaine fois » (suivi, SMS, ticket), reconnaissance ScanNOrder, éditeur back-office | Le cœur de l'idée. |
-| 4. Statuts et suivi | Avantages permanents, rappels avant expiration, statistiques | Les statuts coûtent cher en marge : à lancer une fois les statistiques disponibles pour les mesurer. |
+| 4. Statuts et suivi | Avantages permanents, rappels avant expiration, statistiques | Les statuts coûtent cher en marge : à lancer quand on peut les mesurer. |
 
 ## 7. Questions ouvertes
 
 | # | Question | Proposition |
 |---|---|---|
-| Q1 | Validité par défaut d'une récompense ? | 60 jours, modifiable par étape. |
-| Q2 | Un statut se cumule-t-il avec les promotions ? | Non par défaut, case « cumulable » comme pour les promotions (`is_cumulative`). |
-| Q3 | Qui peut offrir, et dans quelle limite ? | Permission dédiée, et un plafond par utilisateur et par jour fixé par l'établissement. |
+| Q1 | Validité par défaut d'une récompense ? | 60 jours, modifiable par étape et à la création manuelle. |
+| Q2 | Une récompense ou un statut se cumule-t-il avec les promotions ? | Non par défaut, case « cumulable » comme pour les promotions (`is_cumulative`). |
+| Q3 | Permission unique ou séparée (créer et supprimer d'un côté, avancer de l'autre) ? | Une seule, `customers.loyalty.manage`, avec un plafond de valeur par récompense manuelle. |
 | Q4 | Numéro d'un tiers saisi sur ScanNOrder (risque accepté, `comptes-client.md` §4.3) : les récompenses prennent de la valeur. | N'afficher que le prénom. Plus tard, vérification du téléphone avec les comptes client. À trancher. |
 | Q5 | Rappel avant expiration : message de service ou prospection ? | Par prudence, seulement aux clients consentants. Validation juridique avec les campagnes (Q7 de `campagnes-marketing.md`). |
+| Q6 | Que deviennent les récompenses « réduction » consommées sur ScanNOrder sans avoir été déduites (C7, à confirmer) ? | Les compter par une requête en production (récompenses consommées sur une commande ScanNOrder sans paiement `REWARD`). Si c'est utile, les rendre aux clients concernés. |
