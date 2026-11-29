@@ -460,16 +460,9 @@ func (s *Service) CreateTemperatureReadingsBatch(ctx context.Context, req BatchC
 		return nil, models.ErrTemperatureReadingsRequired
 	}
 
-	zoneIDs := make([]string, 0, len(req.Readings))
-	seen := make(map[string]struct{}, len(req.Readings))
-	for _, rd := range req.Readings {
-		if strings.TrimSpace(rd.ZoneID) == "" {
-			return nil, models.ErrTemperatureZoneReferenceInvalid
-		}
-		if _, ok := seen[rd.ZoneID]; !ok {
-			zoneIDs = append(zoneIDs, rd.ZoneID)
-			seen[rd.ZoneID] = struct{}{}
-		}
+	zoneIDs, err := uniqueReadingZoneIDs(req.Readings)
+	if err != nil {
+		return nil, err
 	}
 
 	zones, err := s.repo.FindZonesByIDs(ctx, user.MerchantID, zoneIDs)
@@ -615,6 +608,27 @@ func (s *Service) CreateTemperatureReadingsBatch(ctx context.Context, req BatchC
 		SessionID: session.ID,
 		Readings:  toInsert,
 	}, nil
+}
+
+// uniqueReadingZoneIDs renvoie les zone_id d'une session dans l'ordre et
+// refuse une session avec deux relevés pour le même équipement : un relevé
+// ne vaut que pour son équipement, un doublon est forcément une erreur de
+// saisie ou d'app (cf. bug app ≤ 2026-11-29, tous les relevés sur le premier
+// équipement).
+func uniqueReadingZoneIDs(readings []BatchReadingInput) ([]string, error) {
+	zoneIDs := make([]string, 0, len(readings))
+	seen := make(map[string]struct{}, len(readings))
+	for _, rd := range readings {
+		if strings.TrimSpace(rd.ZoneID) == "" {
+			return nil, models.ErrTemperatureZoneReferenceInvalid
+		}
+		if _, ok := seen[rd.ZoneID]; ok {
+			return nil, models.ErrDuplicateTemperatureZone
+		}
+		seen[rd.ZoneID] = struct{}{}
+		zoneIDs = append(zoneIDs, rd.ZoneID)
+	}
+	return zoneIDs, nil
 }
 
 func (s *Service) GetSettings(ctx context.Context) (*HACCPSettings, error) {

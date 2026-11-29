@@ -172,6 +172,11 @@ var (
 
 	ErrDuplicateCorrectiveAction = errors.New("duplicate_corrective_action")
 
+	// ErrDuplicateTemperatureZone : une session contient plusieurs relevés pour
+	// le même équipement (400). Les versions de l'app antérieures au correctif
+	// du 2026-11-29 rattachaient tous les relevés au premier équipement.
+	ErrDuplicateTemperatureZone = errors.New("duplicate_temperature_zone")
+
 	ErrCorrectiveActionNoteRequired = errors.New("corrective_action_note_required")
 
 	// ErrCleaningPhotoRequired indique qu'une photo est requise par la configuration HACCP (422)
@@ -804,6 +809,11 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 		status = http.StatusBadRequest
 		errorStatus = "duplicate_corrective_action"
 		errorMsg = "A corrective action cannot be selected more than once for the same reading."
+
+	case errors.Is(err, ErrDuplicateTemperatureZone):
+		status = http.StatusBadRequest
+		errorStatus = "duplicate_temperature_zone"
+		errorMsg = "A temperature session cannot contain several readings for the same equipment."
 
 	case errors.Is(err, ErrCorrectiveActionNoteRequired):
 		status = http.StatusUnprocessableEntity
