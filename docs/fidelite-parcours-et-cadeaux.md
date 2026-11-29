@@ -1,8 +1,18 @@
 # Fidélité : parcours de récompenses et gestion depuis la fiche client
 
-> Statut : **conception, rien n'est codé** (2026-11-28, mis à jour le même jour). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
+> Statut : **conception, rien n'est codé** (2026-11-28, mis à jour le 2026-11-29). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
 > Objectif : remercier le client à chaque commande en lui annonçant sa prochaine récompense (« la prochaine fois, entrée offerte », puis « dessert offert », puis un statut « –10 % »), le reconnaître partout, appliquer ses récompenses sans effort, et permettre à l'équipe de gérer sa fidélité depuis sa fiche.
 > Périmètre ScanNOrder : **sur place et à emporter**. La livraison viendra plus tard.
+
+## Décisions (Ilies)
+
+| # | Décision | Date |
+|---|---|---|
+| D1 | ScanNOrder : sur place et à emporter seulement pour l'instant. | 2026-11-28 |
+| D2 | Les récompenses se gèrent depuis la fiche client de la caisse (à côté du bouton Compte) et du back-office : consulter, créer (tous les types existants), supprimer, avancer la fidélité. | 2026-11-28 |
+| D3 | `automatically_add_customer_rewards` est supprimé : la caisse et ScanNOrder appliquent toujours les récompenses. | 2026-11-28 |
+| D4 | Produit offert : on offre **l'unité éligible la moins chère**. La règle doit pouvoir changer plus tard. | 2026-11-29 |
+| D5 | Les récompenses accumulées en caisse **s'appliquent automatiquement dès la sortie**, sans date de fin ajoutée et sans communication préalable. | 2026-11-29 |
 
 ## 1. Ce que ça va donner
 
@@ -77,10 +87,7 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
   1. Code : charger toujours les récompenses, retirer le champ des réglages de la caisse.
   2. Déploiement.
   3. Migration `DROP COLUMN IF EXISTS` dans `migrations/todo`, une fois le code en production.
-- **Avant le lancement.** Les clients ont accumulé en caisse des récompenses qu'ils n'ont jamais pu utiliser (C1). Elles n'expirent pas et s'appliqueront d'un coup. Il faut :
-  - compter les récompenses non utilisées par établissement, et les établissements qui avaient le champ à `false` ;
-  - donner une date de fin aux récompenses existantes (par exemple 60 jours après le lancement) ;
-  - prévenir les établissements concernés.
+- **Récompenses accumulées (D5).** Les clients ont accumulé en caisse des récompenses qu'ils n'ont jamais pu utiliser (C1). Elles gardent `expires_at` vide (pas de date de fin) et s'appliquent automatiquement dès la sortie. La validité par défaut (Q1) ne vaut que pour les récompenses émises ensuite.
 
 ### Produit offert
 
@@ -88,8 +95,8 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
 |---|---|---|
 | Prix de la ligne | `reward_value` centimes ; une valeur à 0 est ignorée (C8) | **0 €**. `reward_value` ne sert plus pour ce type ; les programmes et récompenses existants passent à 0 |
 | Quantité | Le calcul découpe déjà chaque ligne en unités (`buildSelectedProducts`) : **une seule unité** est offerte | Inchangé |
-| Quelle unité | La première du panier, sans promotion | **La plus chère des unités éligibles**, c'est ce que le client attend, avec un plafond facultatif (`max_discount_value`) |
-| Unité déjà en promotion | Récompense ignorée, sans prévenir | D'abord une unité sans promotion. Sinon, la récompense remplace la promotion sur une unité |
+| Quelle unité | La première du panier, sans promotion | **La moins chère des unités éligibles** (D4), comme les promotions.<br>Le résultat ne dépend pas de l'ordre du panier : à prix égal, on départage par un ordre fixe (identifiant du produit).<br>La règle est isolée dans une seule fonction qui prend une stratégie en paramètre : `cheapest` aujourd'hui, `most_expensive` possible. On pourra plus tard en faire un réglage par programme, par récompense ou par établissement sans toucher au reste du calcul |
+| Unité déjà en promotion | Récompense ignorée, sans prévenir | La moins chère des unités sans promotion. S'il n'y en a pas, la moins chère des unités en promotion : la récompense remplace alors la promotion sur cette unité |
 | Suppléments et options payantes | Restent facturés, y compris dans Stripe Checkout | Inchangé, avec la mention « suppléments payants » |
 | Produit absent du panier | Rien ne se passe | **Jamais ajouté d'office** : il peut y avoir plusieurs produits au choix, des options obligatoires, une disponibilité à vérifier, et un plat non demandé partirait en cuisine. Une **suggestion** est affichée en caisse et sur ScanNOrder, limitée aux produits disponibles maintenant pour ce type de commande. Un appui l'ajoute, le serveur l'offre |
 | Minimum de commande | Calculé en comptant le produit offert : une commande faite du seul produit offert passe à 0 € | Calculé **sans** le produit offert. Un total à 0 € à emporter ne peut sans doute pas passer par Stripe Checkout (montant minimum, à vérifier) |
@@ -128,11 +135,11 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
    - chargement des récompenses par le serveur sur tous les canaux ;
    - suppression de `automatically_add_customer_rewards` (§4) ;
    - réductions réparties sur les lignes (C7) ;
-   - produit offert selon le tableau du §4 (0 €, unité la plus chère, priorité sur les promotions, minimum sans le produit offert) ;
+   - produit offert selon le tableau du §4 (0 €, unité la moins chère par une stratégie paramétrable, priorité sur les promotions, minimum sans le produit offert) ;
    - liste des produits offerts disponibles, renvoyée dans la réponse pour la suggestion ;
    - prise en compte de l'expiration, de la priorité et de l'option « garder pour plus tard ».
 3. **Consommation et restitution** décidées par le serveur, à la création et à la modification, à partir des lignes et non plus de `used_rewards` (C1).
-   - **Reprise des données** : `reward_value` à 0 pour les produits offerts, date de fin pour les récompenses non utilisées, comptage par établissement avant le lancement.
+   - **Reprise des données** : `reward_value` à 0 pour les produits offerts. Les récompenses existantes restent sans date de fin (D5).
 4. **Sur place (C2, C3)** :
    - sans réservation, retrouver le client par téléphone comme à emporter ;
    - avec une réservation, garder son client et charger ses récompenses ;
@@ -183,11 +190,9 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
 
 | # | Question | Proposition |
 |---|---|---|
-| Q1 | Validité par défaut d'une récompense ? | 60 jours, modifiable par étape et à la création manuelle. |
+| Q1 | Validité par défaut d'une récompense émise après la sortie (les existantes n'expirent pas, D5) ? | 60 jours, modifiable par étape et à la création manuelle. |
 | Q2 | Une récompense ou un statut se cumule-t-il avec les promotions ? | Non par défaut, case « cumulable » comme pour les promotions (`is_cumulative`). |
 | Q3 | Permission unique ou séparée (créer et supprimer d'un côté, avancer de l'autre) ? | Une seule, `customers.loyalty.manage`, avec un plafond de valeur par récompense manuelle. |
 | Q4 | Numéro d'un tiers saisi sur ScanNOrder (risque accepté, `comptes-client.md` §4.3) : les récompenses prennent de la valeur. | N'afficher que le prénom. Plus tard, vérification du téléphone avec les comptes client. À trancher. |
 | Q5 | Rappel avant expiration : message de service ou prospection ? | Par prudence, seulement aux clients consentants. Validation juridique avec les campagnes (Q7 de `campagnes-marketing.md`). |
-| Q7 | Produit offert : quelle unité offrir quand plusieurs sont éligibles ? | La plus chère, avec un plafond facultatif par récompense. Les promotions, elles, remisent l'unité la moins chère (`promotions-moteur-chantier.md`) : une récompense se vit comme un cadeau, pas comme une promotion. |
-| Q8 | Récompenses accumulées sans jamais avoir pu être utilisées (caisse) : que faire au lancement ? | Les compter par établissement, leur donner une date de fin (60 jours après le lancement) et prévenir les établissements concernés. |
 | Q6 | Que deviennent les récompenses « réduction » consommées sur ScanNOrder sans avoir été déduites (C7, à confirmer) ? | Les compter par une requête en production (récompenses consommées sur une commande ScanNOrder sans paiement `REWARD`). Si c'est utile, les rendre aux clients concernés. |
