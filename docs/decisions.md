@@ -6264,3 +6264,18 @@ Tests : `TestRewardKeptWhenEditingOrder_Postgres` (10 cas sur la vraie base). St
 - **Effet visible** : ouvrir la popup consomme le cooldown de 60 s ; un clic immédiat sur « Renvoyer » renvoie `otp_wait_time`, comme après un login.
 
 Tests : `mfa_challenge_test.go` (envoi + clé Redis, code existant non écrasé, rafale de 8 requêtes = 1 mail, sans Redis, mode `mfa` du bouton « Renvoyer »). Statut : non commité, non déployé.
+
+### Fidélité, lots 2 et 3 : récompenses depuis la fiche client, parcours, annonce (2026-11-30)
+
+Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) §10.
+
+- **Récompense autonome** (migration 229) : configuration et produits figés à l'émission, établissement sur la récompense, origine (`program` / `manual`), motif, suppression logique. Lecture par `COALESCE(cr.merchant_id, programme)` pour rester compatible avec l'ancien code pendant le déploiement. Écarté : garder la récompense liée à la configuration vivante du programme (modifier un programme aurait changé des cadeaux déjà annoncés).
+- **Création et suppression depuis la fiche client** (`POST` / `DELETE /customers/{id}/rewards`), ouvertes à tout le personnel (D8), auditées. Refus d'une fiche sans téléphone ni e-mail : le client ne pourrait pas être reconnu sur ScanNOrder (D9).
+- **Parcours** = type de programme `journey` à étapes, plutôt qu'un enchaînement de programmes : une seule progression par client, étapes comptées depuis la précédente, en boucle ou non.
+- **« Garder pour plus tard »** : `excluded_reward_ids` dans la requête, jamais d'état côté serveur.
+- **Annonce `next_rewards`** calculée au pricing comme si la commande était close ; pas d'envoi SMS ou e-mail avant le lot 4 (D10).
+- **C3** : client de la réservation rattaché à la commande créée en caisse sur sa table.
+- **Clients** : back-office (fiche client, éditeur de parcours dans Clients › Fidélité, encart dans l'onglet Promotions), caisse (bandeau panier, bouton « Fidélité », pied de facture, `reward_discount` renvoyé), ScanNOrder (carte « Vos récompenses », `reward_unavailable`, annonce sur le suivi).
+
+Déploiement : migrations 226, 228, 229, puis API, puis les applications, puis 227. Statut : poussé sur les branches `staging` du back-office, de la caisse et de ScanNOrder ; API commitée sur `staging`, poussée après passage des migrations sur la base de staging.
+

@@ -241,7 +241,7 @@ Conséquence voulue (D5) : dès la sortie, les récompenses accumulées (produit
 
 ### Reste du lot 1
 
-- Rattacher le client de la réservation à la commande créée en caisse (C3).
+- ~~Rattacher le client de la réservation à la commande créée en caisse (C3).~~ Fait au lot 2 (§10.6).
 
 ## 9. Réductions réparties sur les lignes (C7, 2026-11-30, non déployé)
 
@@ -278,9 +278,93 @@ La réduction est dans le prix des lignes, donc tout ce qui lit les lignes ou le
 - **Consommation.** Une seule fois, quel que soit le nombre de lignes. Une réduction déjà portée par les lignes d'une commande modifiée y est réappliquée, répartie de nouveau sur les lignes du moment. Rendue quand plus aucune ligne ne la porte.
 - **Statistiques des promotions.** `discount_redemptions` compte la promotion sans la part fidélité (prix de catalogue − prix − `reward_discount`).
 
-### 9.4 À faire côté caisse (Flutter)
+### 9.4 Côté caisse (Flutter) — fait sur `staging` (§10.7)
 
 - **Renvoyer `reward_discount`** reçu du calcul de prix à la création et à la modification. Sans lui, `reward_discount` vaut 0 : TVA, total et consommation restent justes, mais la part fidélité d'une ligne en promotion compte dans la promotion (statistiques seulement).
 - **Fusion des lignes du panier.** Vérifier que deux lignes du même produit et de la même récompense, à des prix différents, ne fusionnent pas (`cart_merge_mixin.dart` compare `rewardId`, pas le prix).
 - **Libellé** « Réduction fidélité » sur les lignes concernées.
 - **Ancienne version de caisse** (sans `reward_id`) : la réduction n'est rattachée que par les lignes sans promotion (`discount_id` répété). Si toutes les lignes étaient en promotion, elle ne serait pas consommée.
+
+## 10. Lots 2 et 3 : fiche client, parcours, annonce (2026-11-30, non déployé)
+
+API sur `staging` (en attente des migrations), back-office, caisse et ScanNOrder poussés sur leur branche `staging`.
+
+### 10.1 Récompense autonome (migration 229)
+
+Une récompense ne dépend plus de son programme (C4) :
+- elle porte sa propre configuration, **figée à l'émission** : type, valeur, minimum (`min_order_value`), plafond (`max_discount_value`), date de fin et produits offerts (`customer_reward_products`). Modifier ou supprimer un programme ne change pas les récompenses déjà émises ;
+- l'établissement est sur la récompense (`merchant_id`). Le code lit partout `COALESCE(cr.merchant_id, programme)` : une récompense émise par l'ancien code pendant le déploiement reste trouvée ;
+- `source` : `program` (programme ou parcours) ou `manual` (offerte depuis la fiche client, sans programme), avec `created_by_user_id` et `note` (motif) ;
+- suppression logique : `revoked_at` / `revoked_by`. Une récompense supprimée n'est plus proposée mais reste dans l'historique ;
+- `journey_step` : étape du parcours qui l'a émise.
+
+Code : `customers/loyalty_rewards.go` (`issueReward`, `issueProgramRewards`), lecture au calcul du prix dans `orders/repository.go` (`rewardSelectSQL`, `GetRewards`).
+
+### 10.2 Depuis la fiche client (D2, D8)
+
+| Route | Effet |
+|---|---|
+| `GET /customers/{id}/loyalty` | Progression par programme (parcours : étape visée, son libellé, commandes restantes) et **toutes** les récompenses avec `status` (`available`, `used`, `expired`, `revoked`), origine, motif, produits, dates |
+| `POST /customers/{id}/rewards` | Offre une récompense : `free_product` (`product_ids`), `fixed_discount` (centimes), `percent_discount` ; `validity_days` (90 par défaut, 0 = sans date de fin), `min_order_value`, `max_discount_value`, `order_types`, `note`. `422 customer_not_reachable` pour une fiche sans téléphone ni e-mail (le client ne pourrait pas être reconnu sur ScanNOrder) |
+| `DELETE /customers/{id}/rewards/{reward_id}` | Supprime une récompense non utilisée ; `409 reward_not_revocable` sinon |
+| `PATCH /customers/{id}/loyalty/{program_id}` | Inchangé (avancer la fidélité) ; émet maintenant les récompenses du parcours franchies et les trace dans l'audit |
+
+Ouvertes à tout le personnel (D8), sans permission dédiée ; chaque création, suppression et avancement est écrit dans `audit_logs`.
+
+### 10.3 Garder pour plus tard
+
+`customer.excluded_reward_ids` dans la requête de calcul du prix et de création : ces récompenses ne sont ni appliquées ni consommées par la commande. La caisse et ScanNOrder les envoient quand le client clique « Garder pour plus tard ».
+
+### 10.4 Parcours de récompenses
+
+Programme de type `journey` : des étapes ordonnées (`customer_loyalty_program_steps`), chacune avec un libellé (« Entrée offerte »), un nombre de commandes **depuis l'étape précédente**, sa récompense (les trois types), sa validité, son minimum, son plafond et ses produits.
+- `journey_end` : `loop` (le parcours recommence après la dernière étape) ou `stop`.
+- La progression compte les commandes (`current_value`, +1 par commande close, comme `orders_count`). Chaque palier franchi émet la récompense de son étape (`models.JourneyStepsReached`), à la clôture ou à l'avancement manuel ; un avancement de plusieurs commandes d'un coup émet toutes les étapes franchies.
+- Au plus 10 étapes (`journeyMaxSteps`, contrôlé par `validateJourneyPayload` ; même limite dans le back-office).
+
+Exemple « merci, la prochaine fois entrée offerte, puis dessert, puis −10 % » : trois étapes à 1 commande chacune, en boucle.
+
+### 10.5 Annonce « la prochaine fois »
+
+`next_rewards` dans la réponse du calcul du prix, pour un client reconnu, hors plateformes : pour chaque programme qui compte cette commande, ce qu'elle fera gagner **une fois close** (`earned`, `label`, `validity_days`), ou ce qu'il restera ensuite (`remaining`, en commandes ou en centimes). Même incrément que la clôture (`computeNextRewards`) ; les programmes au nombre de produits ne sont pas annoncés.
+- ScanNOrder : mémorisée au paiement, affichée sur la page de suivi (masquée si la commande est annulée).
+- Caisse : imprimée en pied de facture pour la commande ouverte, d'après son dernier calcul de prix.
+- Pas encore d'annonce par SMS ni e-mail (lot 4, consentement D10).
+
+### 10.6 Client de la réservation en caisse (C3)
+
+Quand une commande est créée en caisse sur la table d'une réservation en cours (crochet d'installation automatique), le client de la réservation y est rattaché si elle n'en a pas (`bookings.AttachBookingCustomerToOrder`) : la commande compte pour sa fidélité et ses récompenses s'appliquent.
+
+### 10.7 Ce que voient les équipes et les clients
+
+**Créer un cycle** : back-office, **Clients › Fidélité** (`/customers/loyalty-programs`), « Nouveau programme », type **Parcours de récompenses**, onglet **Étapes**. L'onglet Promotions de « Promotions et disponibilités » ne gère que les promotions : il affiche un encart qui renvoie vers la fidélité.
+
+| Où | Quoi |
+|---|---|
+| Back-office, fiche client | Progression (parcours : étape et commandes restantes), récompenses avec statut, « Offrir une récompense », suppression avec confirmation |
+| Caisse, fiche client | Bouton « Fidélité » à côté de « Compte » : même contenu, plus « +1 » pour avancer un programme |
+| Caisse, panier | Bandeau des récompenses du client : « Appliquée », « Ajouter » (produit offert absent du panier), « Garder » / « Utiliser » ; lignes « Offert (fidélité) », « Réduction fidélité », « Promo + fidélité » ; `reward_discount` renvoyé à l'API, lignes de parts différentes jamais fusionnées |
+| ScanNOrder, paiement (sur place, à emporter) | Carte « Vos récompenses » : appliquée, « Choisir » un produit offert, « Garder pour plus tard » ; statut `reward_unavailable` à la création → message et nouveau calcul du prix |
+| ScanNOrder, suivi | « À votre prochaine visite : dessert offert » |
+
+### 10.8 Ordre de déploiement (toutes les applications)
+
+1. Migrations `226`, `228` et `229` (le nouveau code lit et écrit leurs colonnes).
+2. API.
+3. Back-office, caisse et ScanNOrder, dans n'importe quel ordre : l'API sert aussi les anciennes versions (`models.RewardLineInDiscountID`).
+4. Migration `227` (suppression de `automatically_add_customer_rewards`), une fois l'ancienne API arrêtée partout.
+
+Après mise à jour de toutes les caisses : `RewardLineInDiscountID = false`.
+
+### 10.9 Tests
+
+- API, unitaires : `TestJourneyStepsReached`, `TestJourneyNextStep`, `TestComputeNextRewards`, et ceux des §8 et §9.
+- API, intégration Postgres : `TestManualRewardsAndJourneys_Postgres` (création, motif, suppression, historique, parcours en boucle et arrêté, avancement manuel), `TestAttachBookingCustomerToOrder_Postgres`, cas `excluded_reward_ids` et récompense manuelle ajoutés à `TestPricingLoadsCustomerRewardsServerSide_Postgres`.
+- Back-office : `journeySteps.test.ts`. Caisse : `cart_merge_reward_test.dart` (parts), `customer_loyalty_dto_test.dart` (libellés, payload, pricing, progression). ScanNOrder : `loyalty.test.ts`, `normalize.pricing.test.ts` (part fidélité séparée de la promotion).
+
+### 10.10 Reste à faire
+
+- Lot 4 : avantages permanents (statuts), rappels avant expiration aux clients consentants (D10), statistiques des programmes.
+- Annonce « la prochaine fois » par SMS ou e-mail.
+- Vérifier sur staging une vraie session Stripe Checkout avec une ligne à 0 € (§9.2).
+- `RewardLineInDiscountID = false` après mise à jour des caisses.
