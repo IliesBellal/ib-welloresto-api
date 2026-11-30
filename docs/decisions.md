@@ -6302,7 +6302,8 @@ Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) 
 - **Paramètre SMS propre à la fidélité, coupé par défaut**, en plus du réglage général des SMS de l'établissement (vrai par défaut) : l'établissement paie chaque SMS. Sans SMS, e-mail.
 - **Plafond de 7 jours pour le rappel seulement** ; plage d'envoi du lundi au samedi, 9 h-20 h.
 - **Statistiques** : coût offert lu sur les lignes des commandes closes (`base_price`, `reward_discount`), retour à 30 et 60 jours mesuré par une nouvelle commande close.
-- **`RewardLineInDiscountID`** : garder `true` tant qu'une caisse active a un build inférieur à 141 (requête dans §11.5).
+- **SMS sans lien** (décision d'Ilies) : seul l'e-mail porte le lien « Stop ». Un client qui ne reçoit que des SMS se désinscrit par sa fiche ; la mention STOP reste à valider juridiquement.
+- **`RewardLineInDiscountID` retiré** (décision d'Ilies : toutes les caisses en service ont le build 141 ou plus) : `discount_id` ne porte plus qu'une promotion, la récompense est dans `reward_id`. Le cas 3 de `resolveLineDiscounts` reste comme filet. Requête de contrôle des builds dans §11.5.
 
 Déploiement : migration 231 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
 

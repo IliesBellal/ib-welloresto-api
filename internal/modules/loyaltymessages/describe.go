@@ -93,10 +93,10 @@ func smsRewards(rewards []dueReward, loc *time.Location) string {
 	return strings.Join(parts, " + ")
 }
 
-// smsText : texte du SMS, en GSM-7 (un segment coûte 160 caractères ; un
-// caractère hors GSM-7 ferait passer tout le message en Unicode, 70
-// caractères par segment).
-func smsText(kind, merchantName string, rewards []dueReward, loc *time.Location, stopURL string) string {
+// smsText : texte du SMS, sans lien, en GSM-7 (un segment coûte 160
+// caractères ; un caractère hors GSM-7 ferait passer tout le message en
+// Unicode, 70 caractères par segment).
+func smsText(kind, merchantName string, rewards []dueReward, loc *time.Location) string {
 	name := strings.TrimSpace(merchantName)
 	var body string
 	if kind == KindReminder {
@@ -104,7 +104,7 @@ func smsText(kind, merchantName string, rewards []dueReward, loc *time.Location,
 	} else {
 		body = fmt.Sprintf("%s : merci ! À votre prochaine visite : %s.", name, smsRewards(rewards, loc))
 	}
-	return gsm7(body + " Stop : " + stopURL)
+	return gsm7(body)
 }
 
 // emailContent : sujet, titre et texte de l'e-mail.

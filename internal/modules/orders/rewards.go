@@ -132,10 +132,7 @@ func allocateOrderReward(products []models.OrderProductPayload, amount int) []in
 }
 
 // markOrderRewardShare retire share du prix de l'unité et l'attribue à la
-// récompense. Une promotion de l'unité reste dans DiscountID ; pendant la
-// transition (models.RewardLineInDiscountID), une unité sans promotion répète
-// aussi la récompense dans discount_id pour les caisses qui ne lisent pas
-// reward_id.
+// récompense (reward_id). Une promotion de l'unité reste dans DiscountID.
 func markOrderRewardShare(p *models.OrderProductPayload, rewardID string, share int) {
 	price := effectiveUnitPrice(*p) - share
 	p.DiscountedPrice = &price
@@ -143,10 +140,6 @@ func markOrderRewardShare(p *models.OrderProductPayload, rewardID string, share 
 	p.RewardDiscount = &s
 	rid := rewardID
 	p.RewardID = &rid
-	if models.RewardLineInDiscountID && p.DiscountID == nil {
-		did := rewardID
-		p.DiscountID = &did
-	}
 }
 
 // sortRewardsByPriority range les récompenses dans l'ordre où applyRewards
@@ -261,22 +254,14 @@ func pickFreeProductUnit(products []models.OrderProductPayload, productIDs []str
 }
 
 // markFreeProductUnit offre l'unité : prix 0, identifiant de récompense sur
-// la ligne. Une promotion éventuelle est remplacée (une ligne porte une
-// récompense ou une remise, jamais les deux). Pendant la transition
-// (models.RewardLineInDiscountID), discount_id répète l'identifiant de la
-// récompense pour les caisses qui ne lisent pas reward_id, avec son propre
-// pointeur.
+// la ligne (reward_id). Une promotion éventuelle est remplacée (une ligne
+// porte une récompense ou une remise, jamais les deux).
 func markFreeProductUnit(p *models.OrderProductPayload, rewardID string) {
 	zero := 0
 	p.DiscountedPrice = &zero
 	rid := rewardID
 	p.RewardID = &rid
-	if models.RewardLineInDiscountID {
-		did := rewardID
-		p.DiscountID = &did
-	} else {
-		p.DiscountID = nil
-	}
+	p.DiscountID = nil
 }
 
 // customerRewardsSummary décrit pour la réponse du calcul de prix les

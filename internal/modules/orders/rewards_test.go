@@ -103,11 +103,7 @@ func TestApplyRewards_FreeProductReplacesPromotionWhenOnlyPromotedUnits(t *testi
 	if *p.DiscountedPrice != 0 {
 		t.Fatalf("free unit must be 0, got %d", *p.DiscountedPrice)
 	}
-	if models.RewardLineInDiscountID {
-		if p.DiscountID == nil || *p.DiscountID != "1" {
-			t.Fatalf("transition: discount_id must carry the reward, not the promotion, got %v", p.DiscountID)
-		}
-	} else if p.DiscountID != nil {
+	if p.DiscountID != nil {
 		t.Fatalf("a reward line must not keep the promotion, got %q", *p.DiscountID)
 	}
 	if *products[1].DiscountedPrice != 300 || *products[1].DiscountID != "promo-1" {

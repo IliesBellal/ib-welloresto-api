@@ -3012,16 +3012,17 @@ func (r *OrdersLifeCycleRepository) resolveLegacyDiscountIDs(ctx context.Context
 //  1. reward_id fourni (POS à jour) : conservé, discount_id vidé ;
 //  2. discount_id numérique d'une remise du marchand : conservé ;
 //  3. discount_id numérique d'une récompense « produit offert » valable pour
-//     cette ligne (voir plus bas) : POS pas encore à jour, qui renvoie
-//     l'identifiant de récompense dans discount_id
-//     (models.RewardLineInDiscountID) — déplacé dans reward_id ;
+//     cette ligne (voir plus bas) : très ancienne caisse (avant le build 141)
+//     qui renvoie l'identifiant de récompense dans discount_id — déplacé dans
+//     reward_id. Filet de sécurité : l'API ne l'y met plus depuis le retrait
+//     de RewardLineInDiscountID (docs/fidelite-parcours-et-cadeaux.md §11.5) ;
 //  4. tout autre identifiant : attribution abandonnée (log), la ligne garde
 //     son prix. Un discount_id inconnu faisait échouer l'écriture de
 //     discount_redemptions, dans la transaction de la commande.
 //
 // Un identifiant à la fois remise du marchand et récompense de cette commande
 // reste une remise (cas 2) : sans reward_id, les deux ne se distinguent pas.
-// Il est loggé ; il disparaît avec models.RewardLineInDiscountID.
+// Il est loggé.
 //
 // Une récompense est valable sur une ligne si elle est de type « produit
 // offert », d'un programme de l'établissement, appartient au client de la
@@ -3065,9 +3066,8 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 			} else {
 				p.RewardID = &id
 				claim(seenReward, &rewardClaims, id)
-				// Pendant la transition (models.RewardLineInDiscountID), la même
-				// ligne renvoie l'identifiant de récompense dans discount_id : ce
-				// n'est pas une remise.
+				// Une caisse qui renvoie aussi l'identifiant de récompense dans
+				// discount_id (ancienne réponse de l'API) : ce n'est pas une remise.
 				if p.DiscountID != nil {
 					if d, ok := lineKeyID(*p.DiscountID); ok && d == id {
 						p.DiscountID = nil

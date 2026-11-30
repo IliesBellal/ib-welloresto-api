@@ -158,11 +158,11 @@ func TestRewardLabel(t *testing.T) {
 	}
 }
 
-func TestSMSTextIsGSM7AndCarriesStopLink(t *testing.T) {
+func TestSMSTextIsGSM7WithoutLink(t *testing.T) {
 	r := reward("1", "c")
 	r.StepLabel = "Crème brûlée offerte 🎉"
-	text := smsText(KindAnnouncement, "Chez Pépé", []dueReward{r}, location("Europe/Paris"), "https://s.fr/stop/abc")
-	want := "Chez Pépé : merci ! A votre prochaine visite : Crème brulée offerte (jusqu'au 08/06). Stop : https://s.fr/stop/abc"
+	text := smsText(KindAnnouncement, "Chez Pépé", []dueReward{r}, location("Europe/Paris"))
+	want := "Chez Pépé : merci ! A votre prochaine visite : Crème brulée offerte (jusqu'au 08/06)."
 	if text != want {
 		t.Fatalf("SMS =\n%q\nwant\n%q", text, want)
 	}
@@ -171,9 +171,15 @@ func TestSMSTextIsGSM7AndCarriesStopLink(t *testing.T) {
 			t.Fatalf("caractère hors GSM-7 : %q", c)
 		}
 	}
-	reminder := smsText(KindReminder, "Bistro", []dueReward{r}, location("Europe/Paris"), "https://s.fr/stop/abc")
-	if !strings.Contains(reminder, "arrive à sa fin") || !strings.HasSuffix(reminder, "Stop : https://s.fr/stop/abc") {
+	reminder := smsText(KindReminder, "Bistro", []dueReward{r}, location("Europe/Paris"))
+	if reminder != "Bistro : votre récompense arrive à sa fin : Crème brulée offerte (jusqu'au 08/06). A bientot !" {
 		t.Fatalf("rappel = %q", reminder)
+	}
+	if strings.Contains(text+reminder, "http") {
+		t.Fatal("le SMS ne doit contenir aucun lien")
+	}
+	if len([]rune(text)) > 160 || len([]rune(reminder)) > 160 {
+		t.Fatalf("un segment : %d et %d caractères", len([]rune(text)), len([]rune(reminder)))
 	}
 }
 
@@ -290,6 +296,19 @@ func TestRun_NotConfigured(t *testing.T) {
 	}
 	if _, err := newTestService(&fakeStore{}, nil, nil).Run(context.Background()); !IsConfigError(err) {
 		t.Fatalf("sans moyen d'envoi : err = %v", err)
+	}
+
+	// SMS seuls (pas d'adresse ScanNOrder) : le SMS n'a pas besoin de lien,
+	// l'e-mail reste impossible.
+	withSMS := reward("1", "c1")
+	withSMS.SMSEnabled, withSMS.MerchantSMS = true, true
+	st := &fakeStore{due: map[string][]dueReward{KindAnnouncement: {withSMS, reward("2", "c2")}}}
+	sms := &fakeSMS{}
+	smsOnly := newTestService(st, &fakeMail{}, sms)
+	smsOnly.baseURL = ""
+	res, err := smsOnly.Run(context.Background())
+	if err != nil || res.Sent != 1 || res.Skipped != 1 || len(sms.phones) != 1 || st.recorded[1].Status != StatusSkippedNoContact {
+		t.Fatalf("SMS seuls : res = %+v, err = %v, lignes = %+v", res, err, st.recorded)
 	}
 }
 

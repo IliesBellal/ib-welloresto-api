@@ -19,8 +19,9 @@
 //     ReminderMinAge ;
 //   - annonce : seulement pour une récompense de moins de AnnouncementWindow
 //     (pas d'envoi de l'historique au déploiement) ;
-//   - chaque message porte un lien « ne plus recevoir » qui retire le
-//     consentement de la fiche du client chez cet établissement.
+//   - chaque e-mail porte un lien « ne plus recevoir » qui retire le
+//     consentement de la fiche du client chez cet établissement ; le SMS n'a
+//     pas de lien (choix de l'éditeur, docs §11.1).
 package loyaltymessages
 
 import (
@@ -63,8 +64,8 @@ const (
 )
 
 var (
-	// ErrNotConfigured : adresse publique ScanNOrder absente (lien « ne plus
-	// recevoir ») ou aucun moyen d'envoi.
+	// ErrNotConfigured : aucun moyen d'envoi (ni SMS, ni e-mail avec l'adresse
+	// publique ScanNOrder du lien « ne plus recevoir »).
 	ErrNotConfigured = errors.New("loyalty_messages_not_configured")
 	// ErrInvalidSettings : réglages hors bornes.
 	ErrInvalidSettings = errors.New("invalid_loyalty_settings")

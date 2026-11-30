@@ -141,9 +141,7 @@ type OrderProductPayload struct {
 	// (customer_rewards.reward_id), distincte de DiscountID qui ne désigne
 	// qu'une remise. Produit offert : une seule ligne, sans remise.
 	// Réduction en montant ou en % : toutes les lignes qui en reçoivent une
-	// part, une promotion éventuelle restant dans DiscountID. Voir
-	// RewardLineInDiscountID pour la transition des POS qui ne connaissent
-	// pas encore ce champ.
+	// part, une promotion éventuelle restant dans DiscountID.
 	RewardID *string `json:"reward_id,omitempty"`
 	// RewardDiscount : part d'une réduction de fidélité en montant ou en %
 	// retirée du prix unitaire de la ligne (centimes, déjà déduite de
