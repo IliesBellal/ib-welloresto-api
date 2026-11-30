@@ -250,7 +250,7 @@ func (r *CustomersRepository) GetLoyaltyStats(ctx context.Context, merchantID st
 		}
 	}
 
-	// Messages (table de la migration 230, absente avant : pas de messages).
+	// Messages (table de la migration 231, absente avant : pas de messages).
 	var hasMessages bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('loyalty_messages') IS NOT NULL`).Scan(&hasMessages); err != nil {
 		return nil, err

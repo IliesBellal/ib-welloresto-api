@@ -6290,5 +6290,5 @@ Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) 
 - **Statistiques** : coût offert lu sur les lignes des commandes closes (`base_price`, `reward_discount`), retour à 30 et 60 jours mesuré par une nouvelle commande close.
 - **`RewardLineInDiscountID`** : garder `true` tant qu'une caisse active a un build inférieur à 141 (requête dans §11.5).
 
-Déploiement : migration 230 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
+Déploiement : migration 231 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
 

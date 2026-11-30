@@ -15,14 +15,14 @@ import (
 
 // Sélection des récompenses à annoncer et à rappeler, produits, marquage,
 // plafond et lien « ne plus recevoir » contre le vrai schéma (migrations 229
-// et 230 requises).
+// et 231 requises).
 func TestLoyaltyMessages_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
 
 	var ready bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('loyalty_messages') IS NOT NULL`).Scan(&ready); err != nil || !ready {
-		t.Skip("migration 230 non appliquée sur cette base")
+		t.Skip("migration 231 non appliquée sur cette base")
 	}
 
 	const programID = "itest-lm-journey"
