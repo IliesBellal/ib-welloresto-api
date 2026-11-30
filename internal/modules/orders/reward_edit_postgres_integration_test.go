@@ -181,8 +181,8 @@ func TestRewardKeptWhenEditingOrder_Postgres(t *testing.T) {
 	t.Run("modification de la commande : la ligne offerte le reste", func(t *testing.T) {
 		resp := price(merchantA, customerA, offeredItem, paidItem)
 		n, ttc := offered(resp)
-		if n != 1 || ttc != 1+750 {
-			t.Fatalf("offered units = %d, TTC = %d, want 1 and 751", n, ttc)
+		if n != 1 || ttc != 750 {
+			t.Fatalf("offered units = %d, TTC = %d, want 1 and 750 (free line at 0)", n, ttc)
 		}
 		if got := resp.OrderRequest.Order.UsedRewards; len(got) != 1 || got[0].RewardID != strconv.FormatInt(reward, 10) {
 			t.Fatalf("used_rewards = %+v, want the consumed reward %d", got, reward)
@@ -191,8 +191,8 @@ func TestRewardKeptWhenEditingOrder_Postgres(t *testing.T) {
 
 	t.Run("ajout d'une ligne à la modification : toujours une seule unité offerte", func(t *testing.T) {
 		resp := price(merchantA, customerA, offeredItem, paidItem, "")
-		if n, ttc := offered(resp); n != 1 || ttc != 1+750+750 {
-			t.Fatalf("offered units = %d, TTC = %d, want 1 and 1501", n, ttc)
+		if n, ttc := offered(resp); n != 1 || ttc != 750+750 {
+			t.Fatalf("offered units = %d, TTC = %d, want 1 and 1500", n, ttc)
 		}
 	})
 

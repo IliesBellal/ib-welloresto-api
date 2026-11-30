@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"welloresto-api/internal/database/dbx/pgtest"
 	"welloresto-api/internal/models"
@@ -152,6 +153,10 @@ func TestCustomersRepository_Postgres(t *testing.T) {
 		t.Fatalf("expected 1 reward, got %+v", loyalty.AvailableRewards)
 	}
 	rewardID := loyalty.AvailableRewards[0].RewardID
+	// Émise maintenant : valable 90 jours (models.RewardValidity, D6).
+	if exp := loyalty.AvailableRewards[0].ExpiresAt; exp == nil || time.Until(*exp) < 89*24*time.Hour || time.Until(*exp) > 91*24*time.Hour {
+		t.Fatalf("a reward issued now must expire in 90 days, got %v", exp)
+	}
 
 	// --- usage / réactivation de la récompense ---
 	if err := repo.UpdateLoyaltyReward(ctx, &LoyaltyRewardUpdateRequest{
@@ -167,6 +172,31 @@ func TestCustomersRepository_Postgres(t *testing.T) {
 	}
 	if !isUsed {
 		t.Fatal("expected reward marked used")
+	}
+	// Remise à « non utilisée » : la récompense est aussi détachée de sa
+	// commande, sinon le recalcul de celle-ci la croirait encore consommée.
+	if _, err := db.ExecContext(ctx, `UPDATE customer_rewards SET used_on_order_id = 424242 WHERE reward_id = $1`, rewardID); err != nil {
+		t.Fatalf("attach reward to an order: %v", err)
+	}
+	if err := repo.UpdateLoyaltyReward(ctx, &LoyaltyRewardUpdateRequest{CustomerID: customerID, RewardID: rewardID, IsUsed: false}, merchantID); err != nil {
+		t.Fatalf("UpdateLoyaltyReward (unused) failed: %v", err)
+	}
+	var usedOn *int64
+	if err := db.QueryRowContext(ctx, `SELECT is_used, used_on_order_id FROM customer_rewards WHERE reward_id = $1`, rewardID).Scan(&isUsed, &usedOn); err != nil {
+		t.Fatalf("read back reward (unused): %v", err)
+	}
+	if isUsed || usedOn != nil {
+		t.Fatalf("reward set unused must be detached from its order, got is_used=%v used_on_order_id=%v", isUsed, usedOn)
+	}
+	// Un autre établissement ne peut pas la modifier.
+	if err := repo.UpdateLoyaltyReward(ctx, &LoyaltyRewardUpdateRequest{CustomerID: customerID, RewardID: rewardID, IsUsed: true}, "999999999"); err != nil {
+		t.Fatalf("UpdateLoyaltyReward (other merchant) failed: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT is_used FROM customer_rewards WHERE reward_id = $1`, rewardID).Scan(&isUsed); err != nil || isUsed {
+		t.Fatalf("another merchant must not change the reward, got is_used=%v (%v)", isUsed, err)
+	}
+	if err := repo.UpdateLoyaltyReward(ctx, &LoyaltyRewardUpdateRequest{CustomerID: customerID, RewardID: rewardID, IsUsed: true}, merchantID); err != nil {
+		t.Fatalf("UpdateLoyaltyReward (used again) failed: %v", err)
 	}
 
 	// --- UpdateLoyaltyFromOrder (stats client + progression + palier) ---

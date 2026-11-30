@@ -1,6 +1,6 @@
 # Fidélité : parcours de récompenses et gestion depuis la fiche client
 
-> Statut : **conception, rien n'est codé** (2026-11-28, mis à jour le 2026-11-29). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
+> Statut : **lot 1 codé dans l'API, non déployé** (2026-11-30, §8). Le reste est en conception (2026-11-28, mis à jour le 2026-11-29). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
 > Objectif : remercier le client à chaque commande en lui annonçant sa prochaine récompense (« la prochaine fois, entrée offerte », puis « dessert offert », puis un statut « –10 % »), le reconnaître partout, appliquer ses récompenses sans effort, et permettre à l'équipe de gérer sa fidélité depuis sa fiche.
 > Périmètre ScanNOrder : **sur place et à emporter**. La livraison viendra plus tard.
 
@@ -63,10 +63,10 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
 |---|---|---|
 | C1 | **La caisse n'applique jamais de récompense.** `/customers/search` et `/customers/frequent` ne renvoient pas `available_rewards`. La caisse envoie une liste vide et n'envoie jamais `used_rewards` (§9.5 du document cité). | Aucune récompense en caisse. Si on se contentait de les afficher, la caisse ne les consommerait jamais : elles pourraient servir à l'infini. |
 | C2 | **ScanNOrder sur place ignore le client saisi.** Pour `IN`, l'API remplace le client par celui de la réservation en cours sur la table (`GetCustomerFromQR`), ou par aucun client. | Une commande à table sans réservation n'a pas de client : pas de progression, pas de statistiques, pas de récompense. |
-| C3 | **La réservation n'est pas reliée à la commande.** `GetBooking` renvoie toujours `nil`, et la caisse n'a pas d'action « ouvrir la commande de cette réservation ». | Le client de la réservation n'est rattaché que via le QR de table ScanNOrder. |
+| C3 | **Le client de la réservation n'est pas rattaché à la commande en caisse.** Une commande créée en caisse sur la table d'une réservation confirmée passe bien la réservation à « installée » et la relie à la commande (`bookings.order_id`, `BookingsService.AutoSeatForOrder`), mais n'y rattache pas son client. `orders` n'a pas de colonne `booking_id` (`GetBooking` de ScanNOrder renvoie `nil`), et une commande ScanNOrder sur place ne porte pas la table (`Locations` en commentaire) : elle n'est donc pas reliée à la réservation. Corrigé le 2026-11-30 après relecture du code (la première version disait « non reliée »). | En caisse, le client de la réservation reste à rattacher à la main. Sur ScanNOrder, il l'est par le QR de table au calcul du prix. |
 | C4 | **Le modèle ne permet ni parcours ni récompense à la main.** Une récompense doit appartenir à un programme : `loyalty_program_id` est obligatoire, et le calcul du prix lit le minimum, le plafond et les produits offerts **dans le programme**. Il n'y a pas d'étapes ordonnées, pas d'avantage permanent, pas de date de fin. | Impossible de créer une récompense depuis la fiche client sans programme. Modifier un programme modifie aussi les récompenses déjà émises. |
 | C5 | **Aucun message « la prochaine fois »** (page de suivi, SMS, ticket). Le hook `useLoyaltyPrograms` de ScanNOrder n'est utilisé nulle part. | Le client ne sait pas qu'il a quelque chose à gagner. |
-| C6 | **`PATCH /customers/{id}/rewards/{reward_id}` ne vérifie pas** que la récompense appartient au client et à l'établissement (TODO dans `customers/repository.go`). | À corriger avant d'ouvrir la gestion en caisse. |
+| C6 | **Constat erroné, corrigé le 2026-11-30** : `PATCH /customers/{id}/rewards/{reward_id}` vérifie déjà que la récompense appartient au client, fiche active de l'établissement ; seul le commentaire TODO était périmé. Vrai défaut trouvé à la place : remettre une récompense « non utilisée » la laissait rattachée à sa commande (`used_on_order_id`). | Corrigé (§8). |
 | C7 | **Les réductions en montant ou en % ne sont pas de vraies remises.** `applyRewards` les ajoute comme un **paiement `REWARD`**, sans toucher aux lignes ni au total TTC. ScanNOrder vide ensuite les paiements (`order.Payments = []`) mais consomme la récompense (`UsedRewards`). Lecture du code, déjà signalée au §12 de `promotions-moteur-chantier.md`, non reproduite par un test. | Sur ScanNOrder, le client perd sa récompense et paie le plein tarif. Partout, la TVA est calculée sur le prix avant réduction. |
 | C8 | **« Produit offert » n'est pas gratuit.** La ligne est facturée `reward_value` centimes, et une valeur de 0 est ignorée (`applyRewards`). Le back-office masque ce champ pour un produit offert et envoie la valeur restée dans le formulaire (10 par défaut). | Un produit « offert » est facturé quelques centimes, ou n'est pas appliqué du tout. |
 
@@ -143,10 +143,10 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
    - prise en compte de l'expiration, de la priorité et de l'option « garder pour plus tard ».
 3. **Consommation et restitution** décidées par le serveur, à la création et à la modification, à partir des lignes et non plus de `used_rewards` (C1).
    - **Reprise des données** : `reward_value` à 0 pour les produits offerts. Les récompenses existantes restent sans date de fin (D5).
-4. **Sur place (C2, C3)** :
+4. **Sur place (C2)** :
    - sans réservation, retrouver le client par téléphone comme à emporter ;
-   - avec une réservation, garder son client et charger ses récompenses ;
-   - renseigner `booking_id`.
+   - avec une réservation, garder son client et charger ses récompenses.
+   (`booking_id` abandonné : `orders` n'a pas cette colonne, voir C3.)
 5. **Gestion manuelle** :
    - `POST /customers/{id}/rewards` et `DELETE /customers/{id}/rewards/{reward_id}` ;
    - pas de permission dédiée (D8) ;
@@ -193,3 +193,51 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
 Aucune à ce jour : Q1 à Q6 sont tranchées (D6 à D11). Restent deux points à traiter en cours de route :
 - le cumul des statuts permanents avec les promotions, au lot 4 (D7) ;
 - la validation juridique du rappel avant expiration, avec celle des campagnes (Q7 de `campagnes-marketing.md`).
+
+## 8. Lot 1 dans l'API (2026-11-30, non déployé)
+
+Branche `ccr-d65ab2b1-mldfzk`. Aucune modification de la caisse, du back-office ni de ScanNOrder : ils profitent des changements sans mise à jour.
+
+### Ce qui change
+
+| Sujet | Avant | Maintenant |
+|---|---|---|
+| Chargement des récompenses (D3) | Liste envoyée par le client (`available_rewards`), remplie par ScanNOrder seulement si `automatically_add_customer_rewards`, jamais par la caisse | Le calcul du prix (`OrdersRepository.GetRewards`) lit lui-même les récompenses du client de la commande : non utilisées, non expirées, d'un programme de l'établissement. La liste du client est ignorée. Rien pour Uber Eats et Deliveroo |
+| `automatically_add_customer_rewards` | Lu par ScanNOrder et les réglages de la caisse | Retiré du code. Colonne supprimée par la migration 227 |
+| Produit offert, prix (C8) | Ligne à `reward_value` centimes, ignorée à 0 | **0 €** (`reward_value` ignoré pour ce type) |
+| Produit offert, unité (D4) | La première du panier sans promotion | La moins chère des unités éligibles, d'abord sans promotion, sinon elle remplace la promotion. À prix égal : identifiant du produit puis position. Stratégie isolée (`models.FreeProductUnitStrategy`, `pickFreeProductUnit`) : `most_expensive` est prête pour un futur réglage |
+| Minimum de commande | Calculé avec le produit offert | Calculé sans l'unité offerte |
+| Ordre des récompenses | Aléatoire (parcours d'une map) | Déjà sur la commande modifiée, puis celle qui expire le plus tôt, puis la plus ancienne, puis l'identifiant (`sortRewardsByPriority`) |
+| Types de commande | Recherche de sous-chaîne | Mot entier (`models.RewardAllowsOrderType`) |
+| Réductions en montant et en % (C7) | Paiement `REWARD` supprimé par ScanNOrder : client au plein tarif, récompense consommée | **Suspendues** (`orderLevelRewardsEnabled = false`) : ni appliquées ni consommées, le client les garde jusqu'à la vraie remise répartie sur les lignes |
+| Consommation (C1) | D'après `used_rewards` envoyé par le client (vide en caisse) | D'après les lignes : `resolveLineDiscounts` contrôle chaque `reward_id` (client de la commande, programme de l'établissement, produit offert par le programme, une ligne par récompense) puis `consumeLineRewards` consomme. Récompense utilisée ailleurs ou expirée entre-temps : `409 reward_unavailable` en caisse, statut `reward_unavailable` sur ScanNOrder (avant : `error_003`), détecté avant toute écriture |
+| Modification de commande | Rien consommé ni rendu | Une ligne offerte ajoutée consomme sa récompense, une ligne retirée la rend |
+| Réponse du calcul de prix | — | `customer_rewards` : récompenses du client qui peuvent s'appliquer, `applied`, produits offerts et date de fin (pour la suggestion « Ajouter » / « Choisir ») |
+| ScanNOrder sur place (C2) | Client saisi remplacé par celui de la réservation, ou par aucun | `resolveOrderCustomer`, au calcul en direct et à la création : réservation en cours sur la table, sinon téléphone saisi. Les clients bloqués restent non contrôlés sur place (`docs/CUSTOMER_BLOCKING.md`) |
+| Date de fin (D5, D6) | Aucune | `customer_rewards.expires_at` : 90 jours à l'émission (programme ou avancement manuel), vide pour les récompenses existantes. Exposée par `GET /customers/{id}/loyalty` |
+| Récompense remise « non utilisée » au back-office | Restait rattachée à sa commande | Détachée (`used_on_order_id` vidé) |
+
+Conséquence voulue (D5) : dès la sortie, les récompenses « produit offert » accumulées s'appliquent en caisse et sur ScanNOrder. La caisse les affiche déjà comme une ligne remisée, sans libellé « Offert (fidélité) » tant qu'elle n'est pas mise à jour.
+
+### Ordre de déploiement
+
+1. Migration `226_customer_rewards_expires_at` (le code lit la colonne).
+2. Code.
+3. Migration `227_drop_automatically_add_customer_rewards` (l'ancien code lit la colonne).
+
+### Tests
+
+- Unitaires : `orders/rewards_test.go` (prix 0, unité la moins chère et indépendance à l'ordre, promotion, minimum, types de commande, réductions suspendues, plafond, résumé, priorité, regroupement des lignes).
+- Intégration Postgres :
+  - `TestPricingLoadsCustomerRewardsServerSide_Postgres` (chargement serveur, liste ignorée, expirée, utilisée, autre établissement, Uber Eats, priorité) ;
+  - `TestResolveLineDiscounts_Postgres` (contrôle des lignes) ;
+  - `TestRewardConsumption_Postgres` (création, double usage, annulation, modification) ;
+  - `TestResolveOrderCustomer_DineIn_Postgres` ;
+  - `TestGetRewards_OwnershipEnforced_Postgres` et `TestRewardKeptWhenEditingOrder_Postgres` (mis à jour) ;
+  - assertions ajoutées à `TestCustomersRepository_Postgres` (90 jours, détachement).
+- Lancés sur une base locale montée depuis `staging_schema_dump.sql` et les migrations. Les échecs restants (tables `roles` et forfaits absents de cette base, TVA figée d'une commande de plateforme) sont identiques avant et après le lot.
+
+### Reste du lot 1
+
+- Réductions réparties sur les lignes (C7), puis `orderLevelRewardsEnabled = true`.
+- Rattacher le client de la réservation à la commande créée en caisse (C3).

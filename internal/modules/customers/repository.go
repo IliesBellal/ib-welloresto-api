@@ -365,7 +365,7 @@ func (r *CustomersRepository) GetCustomerLoyalty(ctx context.Context, customerID
 
 	// rewards — cr.customer_id est varchar face au PK integer de customer.
 	rows2, err := dbx.GetDB(ctx, r.database).QueryContext(ctx, fmt.Sprintf(`
-        SELECT cr.customer_id, cr.reward_id, cr.loyalty_program_id, cr.creation_date, cr.reward_type, cr.reward_value, cr.is_used
+        SELECT cr.customer_id, cr.reward_id, cr.loyalty_program_id, cr.creation_date, cr.reward_type, cr.reward_value, cr.is_used, cr.expires_at
         FROM customer_rewards cr
 		INNER JOIN customer c ON %s = cr.customer_id
         WHERE cr.customer_id = ?
@@ -379,6 +379,7 @@ func (r *CustomersRepository) GetCustomerLoyalty(ctx context.Context, customerID
 
 	for rows2.Next() {
 		var rwd LoyaltyReward
+		var expiresAt sql.NullTime
 		if err := rows2.Scan(
 			&rwd.CustomerID,
 			&rwd.RewardID,
@@ -387,8 +388,13 @@ func (r *CustomersRepository) GetCustomerLoyalty(ctx context.Context, customerID
 			&rwd.RewardType,
 			&rwd.RewardValue,
 			&rwd.IsUsed,
+			&expiresAt,
 		); err != nil {
 			return nil, err
+		}
+		if expiresAt.Valid {
+			t := expiresAt.Time.UTC()
+			rwd.ExpiresAt = &t
 		}
 		loyalty.AvailableRewards = append(loyalty.AvailableRewards, rwd)
 	}
@@ -983,10 +989,12 @@ func (r *CustomersRepository) UpdateLoyaltyProgress(ctx context.Context, req *Lo
 			// les deux dialectes. Colonne fantome retiree ; a valider/deployer
 			// separement de la migration (meme precedent que GetUserByPIN,
 			// rapport 25).
+			// Valable 90 jours (models.RewardValidity, D6 de
+			// docs/fidelite-parcours-et-cadeaux.md).
 			_, err = db.ExecContext(ctx, fmt.Sprintf(`
-                INSERT INTO customer_rewards (customer_id, loyalty_program_id, reward_type, reward_order_type, reward_value, creation_date)
-                VALUES (?, ?, ?, ?, ?, %s)
-            `, dbx.UTCNow()), req.CustomerID, req.LoyaltyProgramID, rewardType, rewardOrderType, rewardValue)
+                INSERT INTO customer_rewards (customer_id, loyalty_program_id, reward_type, reward_order_type, reward_value, creation_date, expires_at)
+                VALUES (?, ?, ?, ?, ?, %s, ?)
+            `, dbx.UTCNow()), req.CustomerID, req.LoyaltyProgramID, rewardType, rewardOrderType, rewardValue, models.RewardExpiry(time.Now()))
 			if err != nil {
 				return 0, err
 			}
@@ -996,18 +1004,23 @@ func (r *CustomersRepository) UpdateLoyaltyProgress(ctx context.Context, req *Lo
 	return rewardToCreate, nil
 }
 
+// UpdateLoyaltyReward marque une récompense utilisée ou non (back-office).
+// Seule une récompense du client indiqué, fiche active de l'établissement,
+// est modifiée. La remettre « non utilisée » la détache aussi de sa commande
+// (used_on_order_id) : sinon le recalcul de cette commande la croirait encore
+// consommée par elle (OrdersRepository.appliedRewardIDs).
 func (r *CustomersRepository) UpdateLoyaltyReward(ctx context.Context, req *LoyaltyRewardUpdateRequest, merchantID string) error {
-	// TODO : Vérifier que la reward appartient bien au client et au marchand avant de l'updater (sécurité)
 	db := dbx.GetDB(ctx, r.database)
 
 	_, err := db.ExecContext(ctx, fmt.Sprintf(`
         UPDATE customer_rewards
 		SET is_used = ?,
-			usage_date = CASE WHEN ? THEN %s ELSE NULL END
+			usage_date = CASE WHEN ? THEN %s ELSE NULL END,
+			used_on_order_id = CASE WHEN ? THEN used_on_order_id ELSE NULL END
 		WHERE reward_id = ?
 		  AND customer_id = ?
 		  AND customer_id IN (SELECT %s FROM customer WHERE merchant_id = ? AND enabled = TRUE)
-	`, dbx.UTCNow(), custCastChar("customer_id")), req.IsUsed, req.IsUsed, req.RewardID, req.CustomerID, merchantID)
+	`, dbx.UTCNow(), custCastChar("customer_id")), req.IsUsed, req.IsUsed, req.IsUsed, req.RewardID, req.CustomerID, merchantID)
 
 	return err
 }
@@ -1753,10 +1766,11 @@ func (r *CustomersRepository) UpdateLoyaltyFromOrder(ctx context.Context, orderI
 			for i := 0; i < rewardsToAdd; i++ {
 				// Meme correctif que UpdateLoyaltyProgress : pas de colonne id
 				// dans customer_rewards (PK reward_id auto-genere).
+				// Valable 90 jours (models.RewardValidity, D6).
 				_, err = db.ExecContext(ctx, fmt.Sprintf(`
-					INSERT INTO customer_rewards(loyalty_program_id, customer_id, reward_type, reward_order_type, reward_value, creation_date)
-					VALUES (?, ?, ?, ?, ?, %s)
-				`, dbx.UTCNow()), p.ID, customerID, p.RewardType, p.RewardsOrderType, p.RewardValue)
+					INSERT INTO customer_rewards(loyalty_program_id, customer_id, reward_type, reward_order_type, reward_value, creation_date, expires_at)
+					VALUES (?, ?, ?, ?, ?, %s, ?)
+				`, dbx.UTCNow()), p.ID, customerID, p.RewardType, p.RewardsOrderType, p.RewardValue, models.RewardExpiry(time.Now()))
 
 				if err != nil {
 					return err

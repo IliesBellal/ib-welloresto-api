@@ -456,7 +456,7 @@ func (s *OrdersService) ComputePricing(ctx context.Context, req *models.PricingR
 	}
 
 	// --- Step 9: Apply rewards ---
-	s.applyRewards(req, selectedProducts, rewards)
+	customerRewards := s.applyRewards(req, selectedProducts, rewards)
 
 	// --- Step 10: Group identical products ---
 	finalProducts := s.groupProducts(selectedProducts)
@@ -480,6 +480,7 @@ func (s *OrdersService) ComputePricing(ctx context.Context, req *models.PricingR
 		IsOrderable:                 req.IsOrderable,
 		NotOrderableReason:          req.NotOrderableReason,
 		MinimumCartForDeliveryOrder: float64(req.MinimumCartForDeliveryOrder),
+		CustomerRewards:             customerRewards,
 	}, nil
 }
 
@@ -705,19 +706,6 @@ func (s *OrdersService) optionsMatch(sp models.OrderProductPayload, promoOptions
 	return true
 }
 
-// isProductInList : utilitaire simple pour vérifier si un productID est présent dans une slice d'IDs.
-func (s *OrdersService) isProductInList(productID string, list []string) bool {
-	if len(list) == 0 {
-		return false
-	}
-	for _, id := range list {
-		if id == productID {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *OrdersService) generateProductKey(p models.OrderProductPayload) string {
 
 	extraJSON, _ := json.Marshal(p.Extra)
@@ -729,8 +717,16 @@ func (s *OrdersService) generateProductKey(p models.OrderProductPayload) string 
 		discountID = *p.DiscountID
 	}
 
+	// Une unité offerte par une récompense ne fusionne jamais avec une unité
+	// payante du même produit (ni avec celle d'une autre récompense).
+	rewardID := ""
+	if p.RewardID != nil {
+		rewardID = "|reward:" + *p.RewardID
+	}
+
 	raw := p.ProductID +
 		discountID +
+		rewardID +
 		string(extraJSON) +
 		string(withoutJSON) +
 		string(configJSON) +
@@ -774,123 +770,104 @@ func applyPromoOptionPrices(sp *models.OrderProductPayload, promoOptions []model
 	sp.Config = cfg
 }
 
-func (s *OrdersService) applyRewards(req *models.PricingRequest, products []models.OrderProductPayload, rewards []*models.DBReward) {
+// applyRewards applique les récompenses du client (chargées et triées par
+// GetRewards) au panier, dont les unités sont déjà découpées
+// (buildSelectedProducts) et les promotions déjà appliquées. Renvoie le
+// résumé des récompenses pour la réponse (customer_rewards).
+//
+// Règles (docs/fidelite-parcours-et-cadeaux.md §4) :
+//   - produit offert : une unité par récompense, à 0 €, choisie par
+//     pickFreeProductUnit (la moins chère, d'abord hors promotion, D4). Le
+//     minimum de commande se calcule sans l'unité offerte. Rien n'est ajouté
+//     au panier : sans produit éligible, la récompense reste disponible et
+//     figure non appliquée dans le résumé (suggestion côté caisse et
+//     ScanNOrder) ;
+//   - réduction en montant ou en pourcentage : suspendue tant que
+//     orderLevelRewardsEnabled vaut false (voir rewards.go, C7) ;
+//   - au plus max_rewards_per_order récompenses, dans l'ordre de GetRewards.
+func (s *OrdersService) applyRewards(req *models.PricingRequest, products []models.OrderProductPayload, rewards []*models.DBReward) []models.PricingCustomerReward {
 	req.Order.UsedRewards = []*models.UsedReward{}
-	rewardBaseAmount := s.computeRewardBaseAmount(products)
-	if rewardBaseAmount <= 0 {
-		return
-	}
+	applied := map[string]bool{}
 
-	rewardPaymentAmount := 0
+	rewardBaseAmount := s.computeRewardBaseAmount(products)
+	freedAmount := 0         // prix des unités offertes, hors suppléments
+	rewardPaymentAmount := 0 // réductions sur le total (suspendues)
 	usedRewardsCount := 0
 
 	for _, rwd := range rewards {
-		if rwd.RewardValue == nil || *rwd.RewardValue <= 0 {
+		if rwd == nil || rewardBaseAmount <= 0 {
 			continue
 		}
-
-		if rwd.RewardOrderType != "" && !strings.Contains(rwd.RewardOrderType, req.Order.OrderType) {
+		if !models.RewardAllowsOrderType(rwd.RewardOrderType, req.Order.OrderType) {
 			continue
 		}
-
-		if rwd.MinOrderValue > 0 && rewardBaseAmount < rwd.MinOrderValue {
-			continue
-		}
-
 		if rwd.MaxRewardsPerOrder > 0 && usedRewardsCount >= rwd.MaxRewardsPerOrder {
 			continue
 		}
 
-		switch rwd.RewardType {
-		case "free_product":
-			applied := false
-			for i := range products {
-				sp := &products[i]
-				if sp.DiscountedPrice == nil && s.isProductInList(sp.ProductID, rwd.ProductIDs) {
-					val := rwd.RewardValue
-					sp.DiscountedPrice = val
-					// reward_id est le champ propre ; discount_id n'est renseigné
-					// que pour les POS qui ne le connaissent pas encore (voir
-					// models.RewardLineInDiscountID). Nouvelles adresses mémoire :
-					// chaque ligne a son propre identifiant.
-					rewardID := rwd.RewardID
-					sp.RewardID = &rewardID
-					if models.RewardLineInDiscountID {
-						discountID := rwd.RewardID
-						sp.DiscountID = &discountID
-					}
-
-					req.Order.UsedRewards = append(req.Order.UsedRewards, &models.UsedReward{
-						RewardID: rwd.RewardID,
-					})
-					usedRewardsCount++
-					applied = true
-					break
-				}
-			}
-			if !applied {
+		switch {
+		case rwd.RewardType == "free_product":
+			idx := pickFreeProductUnit(products, rwd.ProductIDs, models.DefaultFreeProductUnitStrategy)
+			if idx < 0 {
 				continue
 			}
+			unitPrice := effectiveUnitPrice(products[idx])
+			if rwd.MinOrderValue > 0 && rewardBaseAmount-freedAmount-rewardPaymentAmount-unitPrice < rwd.MinOrderValue {
+				continue
+			}
+			markFreeProductUnit(&products[idx], rwd.RewardID)
+			freedAmount += unitPrice
 
-		case "fixed_discount":
+		case orderLevelRewardsEnabled && isOrderLevelReward(rwd.RewardType):
+			if rwd.RewardValue == nil || *rwd.RewardValue <= 0 {
+				continue
+			}
+			if rwd.MinOrderValue > 0 && rewardBaseAmount < rwd.MinOrderValue {
+				continue
+			}
 			discountAmount := *rwd.RewardValue
+			if rwd.RewardType != "fixed_discount" {
+				discountAmount = (rewardBaseAmount * (*rwd.RewardValue)) / 100
+			}
 			if rwd.MaxDiscountValue != nil && discountAmount > *rwd.MaxDiscountValue {
 				discountAmount = *rwd.MaxDiscountValue
 			}
-
-			remaining := rewardBaseAmount - rewardPaymentAmount
-			if remaining <= 0 {
-				continue
-			}
+			remaining := rewardBaseAmount - freedAmount - rewardPaymentAmount
 			if discountAmount > remaining {
 				discountAmount = remaining
 			}
-
 			if discountAmount <= 0 {
 				continue
 			}
-
 			rewardPaymentAmount += discountAmount
-			usedRewardsCount++
-			req.Order.UsedRewards = append(req.Order.UsedRewards, &models.UsedReward{RewardID: rwd.RewardID})
 
-		case "percent_discount", "percentage_discount":
-			discountAmount := (rewardBaseAmount * (*rwd.RewardValue)) / 100
-			if rwd.MaxDiscountValue != nil && discountAmount > *rwd.MaxDiscountValue {
-				discountAmount = *rwd.MaxDiscountValue
-			}
-
-			remaining := rewardBaseAmount - rewardPaymentAmount
-			if remaining <= 0 {
-				continue
-			}
-			if discountAmount > remaining {
-				discountAmount = remaining
-			}
-
-			if discountAmount <= 0 {
-				continue
-			}
-
-			rewardPaymentAmount += discountAmount
-			usedRewardsCount++
-			req.Order.UsedRewards = append(req.Order.UsedRewards, &models.UsedReward{RewardID: rwd.RewardID})
+		default:
+			continue
 		}
+
+		usedRewardsCount++
+		applied[rwd.RewardID] = true
+		req.Order.UsedRewards = append(req.Order.UsedRewards, &models.UsedReward{RewardID: rwd.RewardID})
 	}
 
 	if rewardPaymentAmount > 0 {
+		added := false
 		for i := range req.Order.Payments {
 			if req.Order.Payments[i].MOP == "REWARD" {
 				req.Order.Payments[i].Amount += rewardPaymentAmount
-				return
+				added = true
+				break
 			}
 		}
-
-		req.Order.Payments = append(req.Order.Payments, models.PaymentPayload{
-			Amount: rewardPaymentAmount,
-			MOP:    "REWARD",
-		})
+		if !added {
+			req.Order.Payments = append(req.Order.Payments, models.PaymentPayload{
+				Amount: rewardPaymentAmount,
+				MOP:    "REWARD",
+			})
+		}
 	}
+
+	return customerRewardsSummary(rewards, applied)
 }
 
 func (s *OrdersService) computeRewardBaseAmount(products []models.OrderProductPayload) int {

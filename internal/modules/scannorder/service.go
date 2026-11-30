@@ -54,6 +54,11 @@ func NewService(config config.ScanNOrderConfig, r *Repository, m *menu.MenuServi
 	return &Service{cfg: config, repo: r, menu: m, orderingService: o, StripeManager: manager, redis: redis, orderLifeCycleSvc: orderLifeCycleSvc, upsellService: upsellService, deliverySessionService: deliverySessionService, availabilities: availabilitiesSvc, audience: newAudienceGuard()}
 }
 
+// StatusRewardUnavailable : une récompense de fidélité de la commande vient
+// d'être utilisée par une autre commande (models.ErrRewardUnavailable). Le
+// front recalcule la commande et affiche le nouveau total.
+const StatusRewardUnavailable = "reward_unavailable"
+
 // ErrMerchantUnavailable : le QR ne correspond à aucun établissement servable
 // (inconnu ou expiré). Le handler la traduit en 404.
 var ErrMerchantUnavailable = errors.New("merchant_unavailable")
@@ -563,6 +568,44 @@ func (s *Service) GetMerchantStatus(ctx context.Context, merchantID string) (*Me
 	return s.repo.GetMerchantStatus(ctx, merchantID, dow, currentTime)
 }
 
+// resolveOrderCustomer résout le client d'une commande ScanNOrder, au calcul
+// en direct comme à la création (CreateOrderSNO s'appuie sur GetPricingSNO) :
+// les récompenses affichées sont donc celles de la commande enregistrée.
+//
+//   - Sur place, le client de la réservation en cours sur la table (QR de
+//     table) passe en premier ; sans réservation, c'est le téléphone saisi au
+//     paiement, comme à emporter. Avant, une commande sur place sans
+//     réservation n'avait pas de client (ni fidélité, ni statistiques) alors
+//     que le téléphone était demandé.
+//   - Le client saisi est retrouvé par son téléphone parmi les fiches de
+//     l'établissement. Un échec de recherche fait échouer la requête plutôt
+//     que de risquer un doublon de fiche.
+func (s *Service) resolveOrderCustomer(ctx context.Context, req *models.PricingRequest, merchantID string) error {
+	if req.Order.OrderType == "IN" {
+		bookingCustomer, err := s.repo.GetCustomerFromQR(ctx, req.QRCode)
+		if err != nil {
+			// Non bloquant, comme avant : on retombe sur le client saisi.
+			logger.FromContext(ctx).Warn("SNO: booking customer lookup failed", zap.Error(err))
+		} else if bookingCustomer != nil {
+			req.Order.Customer = bookingCustomer
+		}
+	}
+	if req.Order.Customer == nil {
+		return nil
+	}
+	req.Order.Customer.MerchantID = &merchantID
+	customer, err := s.repo.GetCustomerByPhone(ctx, *req.Order.Customer)
+	if err != nil {
+		// Ne JAMAIS continuer avec un lookup échoué : le risque est de
+		// créer un nouveau client alors qu'il existe déjà (doublon
+		// silencieux). On échoue la requête plutôt que de deviner.
+		logger.FromContext(ctx).Error("SNO: customer phone lookup failed", zap.Error(err))
+		return fmt.Errorf("customer_lookup_failed: %w", err)
+	}
+	req.Order.Customer = customer
+	return nil
+}
+
 func (s *Service) GetPricingSNO(ctx context.Context, req *models.PricingRequest) (*models.PricingResponse, error) {
 
 	// 🔹 1. Récupérer merchant via QR
@@ -596,18 +639,9 @@ func (s *Service) GetPricingSNO(ctx context.Context, req *models.PricingRequest)
 		req.IsInDeliveryZone = inZone.InZone
 	}
 
-	// 🔹 3. Enrich customer
-	if req.Order.Customer != nil {
-		req.Order.Customer.MerchantID = &merchant.MerchantID
-		customer, err := s.repo.GetCustomerByPhone(ctx, *req.Order.Customer)
-		if err != nil {
-			// Ne JAMAIS continuer avec un lookup échoué : le risque est de
-			// créer un nouveau client alors qu'il existe déjà (doublon
-			// silencieux). On échoue la requête plutôt que de deviner.
-			logger.FromContext(ctx).Error("GetPricingSNO: customer phone lookup failed", zap.Error(err))
-			return nil, fmt.Errorf("customer_lookup_failed: %w", err)
-		}
-		req.Order.Customer = customer
+	// 🔹 3. Enrich customer (resolveOrderCustomer)
+	if err := s.resolveOrderCustomer(ctx, req, merchant.MerchantID); err != nil {
+		return nil, err
 	}
 
 	// 🔹 4. 🔒 SECURITY: Validate and clean prices before transmission
@@ -1164,8 +1198,10 @@ func (s *Service) CreateOrderSNO(ctx context.Context, req *models.PricingRequest
 	switch orderType {
 
 	case "IN":
-		customer, _ := s.repo.GetCustomerFromQR(ctx, req.QRCode)
-		order.Customer = customer
+		// Le client (réservation en cours sur la table, sinon téléphone saisi)
+		// est résolu par GetPricingSNO, appelé plus bas : la commande prend le
+		// client du calcul de prix. Avant, le client saisi était remplacé par
+		// celui de la réservation, ou par aucun.
 
 		booking, _ := s.repo.GetBooking(ctx, req.QRCode)
 		if booking != nil {
@@ -1337,6 +1373,12 @@ func (s *Service) CreateOrderSNO(ctx context.Context, req *models.PricingRequest
 		UpsellSuggestionID: req.UpsellSuggestionID,
 	})
 	if err != nil {
+		if errors.Is(err, models.ErrRewardUnavailable) {
+			// Récompense de fidélité utilisée entre-temps par une autre
+			// commande (détecté avant toute écriture) : le front recalcule.
+			log.Warn("SNO order refused: loyalty reward no longer available", zap.Error(err))
+			return models.CreateOrderResult{Status: StatusRewardUnavailable}, nil
+		}
 		log.Error("CreateOrder", zap.Error(err))
 		return models.CreateOrderResult{Status: "error_003"}, err
 	}

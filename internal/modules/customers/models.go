@@ -1,5 +1,7 @@
 package customers
 
+import "time"
+
 // --- GetCustomerLoyalty response ---
 type LoyaltyProgress struct {
 	LoyaltyProgramID string `json:"loyalty_program_id"`
@@ -29,6 +31,9 @@ type LoyaltyReward struct {
 	RewardType       string `json:"reward_type"`
 	RewardValue      int    `json:"reward_value"`
 	IsUsed           bool   `json:"is_used"`
+	// ExpiresAt : date de fin ; null = sans date de fin (récompenses émises
+	// avant la règle des 90 jours, docs/fidelite-parcours-et-cadeaux.md D5).
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 type CustomerLoyalty struct {

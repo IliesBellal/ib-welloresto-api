@@ -1328,10 +1328,6 @@ func (r *POSRepository) UpdateMerchantParameters(ctx context.Context, merchantID
 		updates = append(updates, "sno_course_delay_minutes = ?")
 		args = append(args, *req.SnoCourseDelayMinutes)
 	}
-	if req.AutomaticallyAddCustomerRewards != nil {
-		updates = append(updates, "automatically_add_customer_rewards = ?")
-		args = append(args, *req.AutomaticallyAddCustomerRewards)
-	}
 	if req.WarningNewOrderNotPaid != nil {
 		updates = append(updates, "warning_new_order_not_paid = ?")
 		args = append(args, *req.WarningNewOrderNotPaid)
@@ -1489,7 +1485,7 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		       cash_register_required_for_ordering, waiter_app_can_cash_in,
 		       waiter_app_can_clock_in, auto_complete_orders, auto_complete_orders_delay,
 		       auto_accept_sno_delivery_orders, auto_accept_sno_take_away_orders,
-		       automatically_add_customer_rewards, warning_new_order_not_paid,
+		       warning_new_order_not_paid,
 		       enable_advance_orders, advance_order_days, pager_number_required,
 		       pos_auto_lock_enabled, pos_auto_lock_delay_minutes, pos_upsell_enabled,
 		       pos_covers_count_required, customer_form_requirements,
@@ -1530,7 +1526,6 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		&params.AutoCompleteOrdersDelay,
 		&params.AutoAcceptSnoDeliveryOrders,
 		&params.AutoAcceptSnoTakeAwayOrders,
-		&params.AutomaticallyAddCustomerRewards,
 		&params.WarningNewOrderNotPaid,
 		&params.EnableAdvanceOrders,
 		&params.AdvanceOrderDays,
