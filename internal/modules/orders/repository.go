@@ -1051,58 +1051,63 @@ func (r *OrdersRepository) GetDiscountProductOptions(ctx context.Context, mercha
 }
 
 // rewardSelectSQL : colonnes et jointure communes aux deux lectures de
-// récompenses de GetRewards.
+// récompenses de GetRewards. L'établissement est celui de la récompense
+// (COALESCE(cr.merchant_id, clp.merchant_id) : une récompense émise par
+// l'ancien code pendant le déploiement n'a pas encore merchant_id).
+//
+// Une récompense porte sa propre configuration (migration 229) : minimum et
+// plafond de la récompense, sinon ceux de son programme (récompenses émises
+// avant). Une récompense créée à la main n'a pas de programme.
 const rewardSelectSQL = `
 	SELECT
 	    cr.reward_id,
 	    cr.reward_type,
 	    cr.reward_order_type,
 	    cr.reward_value,
-	    cr.loyalty_program_id,
+	    COALESCE(cr.loyalty_program_id, ''),
 	    cr.creation_date,
 	    cr.is_used,
-	    COALESCE(clp.min_order_value, 0) AS min_order_value,
-	    clp.max_discount_value,
+	    cr.expires_at,
+	    COALESCE(cr.min_order_value, clp.min_order_value, 0) AS min_order_value,
+	    COALESCE(cr.max_discount_value, clp.max_discount_value) AS max_discount_value,
 	    COALESCE(clp.max_rewards_per_order, 0) AS max_rewards_per_order
 	FROM customer_rewards cr
-	INNER JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
+	LEFT JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
 `
 
-// GetRewards renvoie les récompenses applicables au calcul de prix :
+// GetRewards renvoie les récompenses applicables au calcul de prix. Elles
+// sont lues en base par le serveur pour le client de la commande, sur tous
+// les canaux, sans réglage (automatically_add_customer_rewards est supprimé,
+// D3 de docs/fidelite-parcours-et-cadeaux.md). Une liste envoyée par la
+// caisse ou le front (CustomerRequest.AvailableRewards) est ignorée.
 //
-//  1. celles que le client de la commande peut encore utiliser, choisies parmi
-//     CustomerRequest.AvailableRewards (non utilisées) ;
-//  2. celles déjà consommées par la commande en cours de MODIFICATION, qui y
-//     restent applicables au recalcul (appliedRewardIDs).
+//  1. Celles que le client peut encore utiliser : non utilisées, non
+//     expirées, d'un programme de l'établissement de la commande.
+//  2. Celles déjà consommées par la commande en cours de MODIFICATION, qui y
+//     restent applicables au recalcul (appliedRewardIDs). Sans ce cas,
+//     modifier une commande dont le produit offert est déjà consommé le
+//     refaisait payer au plein tarif.
 //
-// Sans le cas 2, modifier une commande dont la récompense « produit offert »
-// est déjà consommée (ScanNOrder, ou POS) refaisait payer la ligne offerte au
-// plein tarif : le recalcul ne retrouvait plus la récompense, filtrée parce
-// qu'elle est utilisée.
+// Rien pour une commande Uber Eats ou Deliveroo, ni sans client identifié.
+// L'ordre de sortie est celui dans lequel applyRewards les essaie
+// (sortRewardsByPriority).
 func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRequest) ([]*models.DBReward, error) {
-	if req.Order.Customer == nil {
+	if req.Order == nil || req.Order.Customer == nil || models.IsMarketplaceBrand(req.Order.Brand) {
 		return []*models.DBReward{}, nil
 	}
-
-	// req.Order.Customer.AvailableRewards vient du payload client
-	// (CustomerRequest.AvailableRewards, JSON "available_rewards") — jamais
-	// digne de confiance tel quel. Sans ce garde, un reward_id d'un autre
-	// client (voire d'un autre marchand) suffisait à obtenir sa remise, le
-	// seul filtre existant étant is_used = FALSE. customer_id appartient à
-	// un seul client, donc un seul marchand : ce filtre suffit aussi côté
-	// marchand, pas besoin d'un filtre merchant_id séparé.
-	if req.Order.Customer.CustomerID == nil || *req.Order.Customer.CustomerID == "" {
+	if req.Order.Customer.CustomerID == nil || strings.TrimSpace(*req.Order.Customer.CustomerID) == "" {
 		return []*models.DBReward{}, nil
 	}
-	customerID := *req.Order.Customer.CustomerID
+	customerID := strings.TrimSpace(*req.Order.Customer.CustomerID)
 	db := dbx.GetDB(ctx, r.database)
 
 	outMap := map[string]*models.DBReward{}
-	collect := func(rows *sql.Rows) error {
+	collect := func(rows *sql.Rows, appliedToOrder bool) error {
 		defer rows.Close()
 		for rows.Next() {
 			rw := &models.DBReward{}
 			var maxDiscountValue sql.NullInt64
+			var expiresAt sql.NullTime
 			if err := rows.Scan(
 				&rw.RewardID,
 				&rw.RewardType,
@@ -1111,6 +1116,7 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 				&rw.LoyaltyProgramID,
 				&rw.CreationDate,
 				&rw.IsUsed,
+				&expiresAt,
 				&rw.MinOrderValue,
 				&maxDiscountValue,
 				&rw.MaxRewardsPerOrder,
@@ -1121,40 +1127,35 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 				v := int(maxDiscountValue.Int64)
 				rw.MaxDiscountValue = &v
 			}
+			if expiresAt.Valid {
+				t := expiresAt.Time.UTC()
+				rw.ExpiresAt = &t
+			}
+			rw.AppliedToOrder = appliedToOrder
 			rw.ProductIDs = []string{}
 			outMap[rw.RewardID] = rw
 		}
 		return rows.Err()
 	}
 
-	// 1. Récompenses encore utilisables.
-	if len(req.Order.Customer.AvailableRewards) > 0 {
-		rewardIDs := make([]string, 0, len(req.Order.Customer.AvailableRewards))
-		for _, rw := range req.Order.Customer.AvailableRewards {
-			rewardIDs = append(rewardIDs, rw.RewardID)
-		}
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(rewardIDs)), ",")
-
-		args := make([]interface{}, 0, len(rewardIDs)+1)
-		for _, id := range rewardIDs {
-			args = append(args, id)
-		}
-		args = append(args, customerID)
-
-		rows, err := db.QueryContext(ctx, fmt.Sprintf(rewardSelectSQL+`
-			WHERE cr.reward_id IN (%s)
-			  AND cr.customer_id = ?
-			  AND cr.usage_date IS NULL
-			  AND cr.is_used = FALSE
-		`, placeholders), args...)
-		if err != nil {
-			logger.FromContext(ctx).Error(err.Error())
-			return nil, err
-		}
-		if err := collect(rows); err != nil {
-			logger.FromContext(ctx).Error(err.Error())
-			return nil, err
-		}
+	// 1. Récompenses encore utilisables (hors celles que le client garde pour
+	// plus tard : ExcludedRewardIDs).
+	rows, err := db.QueryContext(ctx, rewardSelectSQL+fmt.Sprintf(`
+		WHERE cr.customer_id = ?
+		  AND COALESCE(cr.merchant_id, clp.merchant_id) = ?
+		  AND cr.is_used = FALSE
+		  AND cr.usage_date IS NULL
+		  AND cr.revoked_at IS NULL
+		  AND (cr.expires_at IS NULL OR cr.expires_at > %s)
+		  AND NOT (cr.reward_id::text = ANY(?))
+	`, dbx.UTCNow()), customerID, req.MerchantID, excludedRewardIDs(req.Order.Customer))
+	if err != nil {
+		logger.FromContext(ctx).Error(err.Error())
+		return nil, err
+	}
+	if err := collect(rows, false); err != nil {
+		logger.FromContext(ctx).Error(err.Error())
+		return nil, err
 	}
 
 	// 2. Récompenses déjà consommées par la commande en cours de modification.
@@ -1167,13 +1168,14 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 		rows, err := db.QueryContext(ctx, rewardSelectSQL+`
 			WHERE cr.reward_id = ANY(?)
 			  AND cr.customer_id = ?
-			  AND cr.reward_type = 'free_product'
-		`, applied, customerID)
+			  AND COALESCE(cr.merchant_id, clp.merchant_id) = ?
+			  AND NOT (cr.reward_id::text = ANY(?))
+		`, applied, customerID, req.MerchantID, excludedRewardIDs(req.Order.Customer))
 		if err != nil {
 			logger.FromContext(ctx).Error(err.Error())
 			return nil, err
 		}
-		if err := collect(rows); err != nil {
+		if err := collect(rows, true); err != nil {
 			logger.FromContext(ctx).Error(err.Error())
 			return nil, err
 		}
@@ -1183,23 +1185,24 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 		return []*models.DBReward{}, nil
 	}
 
-	// Load related products
-	placeholders2 := strings.TrimRight(strings.Repeat("?,", len(outMap)), ",")
-
-	query2 := fmt.Sprintf(`
-		SELECT cr.reward_id, clprp.product_id
-		FROM customer_rewards cr
-		JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
-		JOIN customer_loyalty_program_reward_products clprp ON clprp.loyalty_program_id = clp.id
-		WHERE cr.reward_id IN (%s)
-	`, placeholders2)
-
-	args2 := make([]interface{}, 0, len(outMap))
+	// Produits offerts : ceux de la récompense, sinon ceux de son programme
+	// (récompenses émises avant la migration 229).
+	ids := make([]string, 0, len(outMap))
 	for id := range outMap {
-		args2 = append(args2, id)
+		ids = append(ids, id)
 	}
-
-	rows2, err := db.QueryContext(ctx, query2, args2...)
+	rows2, err := db.QueryContext(ctx, `
+		SELECT crp.reward_id::text, crp.product_id
+		FROM customer_reward_products crp
+		WHERE crp.reward_id::text = ANY(?)
+		UNION
+		SELECT cr.reward_id::text, clprp.product_id
+		FROM customer_rewards cr
+		JOIN customer_loyalty_program_reward_products clprp ON clprp.loyalty_program_id = cr.loyalty_program_id
+		WHERE cr.reward_id::text = ANY(?)
+		  AND NOT EXISTS (SELECT 1 FROM customer_reward_products x WHERE x.reward_id = cr.reward_id)
+		ORDER BY 2
+	`, ids, ids)
 	if err != nil {
 		logger.FromContext(ctx).Error(err.Error())
 		return nil, err
@@ -1212,30 +1215,138 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 			logger.FromContext(ctx).Error(err.Error())
 			return nil, err
 		}
-
-		outMap[rewardID].ProductIDs = append(outMap[rewardID].ProductIDs, productID)
+		if rw := outMap[rewardID]; rw != nil {
+			rw.ProductIDs = append(rw.ProductIDs, productID)
+		}
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, err
 	}
 
-	// map → slice
 	out := make([]*models.DBReward, 0, len(outMap))
 	for _, rw := range outMap {
 		out = append(out, rw)
 	}
-
+	sortRewardsByPriority(out)
 	return out, nil
 }
 
-// appliedRewardIDs renvoie les récompenses « produit offert » déjà consommées
-// par la commande que la requête est en train de recalculer.
+// GetLoyaltyOutlook lit les programmes de fidélité de l'établissement qui
+// comptent les commandes (enabled, comme CustomersRepository.
+// UpdateLoyaltyFromOrder), la progression du client et, pour un parcours, ses
+// étapes : de quoi calculer l'annonce « la prochaine fois »
+// (computeNextRewards). Rien sans client, ni pour Uber Eats et Deliveroo.
+func (r *OrdersRepository) GetLoyaltyOutlook(ctx context.Context, req *models.PricingRequest) ([]loyaltyOutlook, error) {
+	if req.Order == nil || req.Order.Customer == nil || req.Order.Customer.CustomerID == nil || models.IsMarketplaceBrand(req.Order.Brand) {
+		return nil, nil
+	}
+	customerID := strings.TrimSpace(*req.Order.Customer.CustomerID)
+	if customerID == "" {
+		return nil, nil
+	}
+	db := dbx.GetDB(ctx, r.database)
+	rows, err := db.QueryContext(ctx, `
+		SELECT p.id, COALESCE(p.name, ''), COALESCE(p.type, ''), COALESCE(p.target_value, 0),
+		       COALESCE(p.target_order_type, ''), COALESCE(p.reward_type, ''), COALESCE(p.reward_value, 0),
+		       COALESCE(p.journey_end, 'loop'), COALESCE(pr.current_value, 0)
+		FROM customer_loyalty_programs p
+		LEFT JOIN customer_loyalty_progress pr ON pr.loyalty_program_id = p.id AND pr.customer_id = ?
+		WHERE p.merchant_id = ? AND p.enabled = TRUE
+		ORDER BY p.id`, customerID, req.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	var out []loyaltyOutlook
+	index := map[string]int{}
+	for rows.Next() {
+		var p loyaltyOutlook
+		var end string
+		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.TargetValue, &p.OrderTypes, &p.RewardType, &p.RewardValue, &end, &p.Current); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p.Loop = end != "stop"
+		index[p.ID] = len(out)
+		out = append(out, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return out, err
+	}
+	ids := make([]string, 0, len(out))
+	for _, p := range out {
+		ids = append(ids, p.ID)
+	}
+
+	prodRows, err := db.QueryContext(ctx, `
+		SELECT loyalty_program_id, product_id FROM customer_loyalty_program_reward_products
+		WHERE loyalty_program_id = ANY(?) ORDER BY product_id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	for prodRows.Next() {
+		var pid, product string
+		if err := prodRows.Scan(&pid, &product); err != nil {
+			prodRows.Close()
+			return nil, err
+		}
+		out[index[pid]].ProductIDs = append(out[index[pid]].ProductIDs, product)
+	}
+	prodRows.Close()
+
+	stepRows, err := db.QueryContext(ctx, `
+		SELECT s.loyalty_program_id, s.label, s.orders_required, s.reward_type, s.reward_value, s.validity_days,
+		       COALESCE((SELECT string_agg(sp.product_id, ',' ORDER BY sp.product_id) FROM customer_loyalty_program_step_products sp WHERE sp.step_id = s.id), '')
+		FROM customer_loyalty_program_steps s
+		WHERE s.loyalty_program_id = ANY(?)
+		ORDER BY s.loyalty_program_id, s.position`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer stepRows.Close()
+	for stepRows.Next() {
+		var pid, products string
+		var st loyaltyOutlookStep
+		if err := stepRows.Scan(&pid, &st.Label, &st.OrdersRequired, &st.RewardType, &st.RewardValue, &st.ValidityDays, &products); err != nil {
+			return nil, err
+		}
+		for _, p := range strings.Split(products, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				st.ProductIDs = append(st.ProductIDs, p)
+			}
+		}
+		out[index[pid]].Steps = append(out[index[pid]].Steps, st)
+	}
+	return out, stepRows.Err()
+}
+
+// excludedRewardIDs : récompenses que le client garde pour plus tard
+// (CustomerRequest.ExcludedRewardIDs), jamais nil (paramètre de ANY).
+func excludedRewardIDs(c *models.CustomerRequest) []string {
+	out := []string{}
+	if c == nil {
+		return out
+	}
+	for _, id := range c.ExcludedRewardIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// appliedRewardIDs renvoie les récompenses déjà consommées par la commande
+// que la requête est en train de recalculer et portées par ses lignes
+// (produit offert, ou réduction répartie sur les lignes).
 //
 // Le POS n'envoie pas l'identifiant de la commande au recalcul, mais l'
 // order_item_id de ses lignes déjà enregistrées : la base dit alors quelle
 // récompense chacune porte (orderitems.reward_id). Rien n'est cru sur parole :
 // la ligne doit appartenir au marchand, la récompense doit avoir été
 // consommée par la commande de cette ligne et appartenir au client de la
-// commande, et seul le produit offert est repris (une réduction en montant ou
-// en pourcentage passe par un paiement REWARD déjà enregistré, qu'un
-// recalcul ne doit pas doubler).
+// commande. Une réduction d'une ancienne commande, passée par un paiement
+// REWARD, n'est portée par aucune ligne : elle n'est pas reprise (le
+// recalcul ne doit pas la doubler).
 func (r *OrdersRepository) appliedRewardIDs(ctx context.Context, req *models.PricingRequest, customerID string) ([]string, error) {
 	itemIDs := positiveIntIDs(req.Order.Products)
 	if len(itemIDs) == 0 {
@@ -1248,7 +1359,6 @@ func (r *OrdersRepository) appliedRewardIDs(ctx context.Context, req *models.Pri
 		WHERE oi.order_item_id = ANY(?)
 		  AND oi.merchant_id = ?
 		  AND cr.customer_id = ?
-		  AND cr.reward_type = 'free_product'
 	`, itemIDs, req.MerchantID, customerID)
 	if err != nil {
 		return nil, err

@@ -82,8 +82,8 @@ func TestScannorderRepository_Postgres(t *testing.T) {
 	merchantID = strconv.FormatInt(merchantIntID, 10)
 
 	mustExec("merchant_parameters", `
-		INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open, delivery_fees, delivery_fees_limit, minimum_cart_for_delivery_order, enable_advance_orders, automatically_add_customer_rewards)
-		VALUES ($1, now(), 'EUR', true, 250, 2000, 1500, true, true)`, merchantID)
+		INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open, delivery_fees, delivery_fees_limit, minimum_cart_for_delivery_order, enable_advance_orders)
+		VALUES ($1, now(), 'EUR', true, 250, 2000, 1500, true)`, merchantID)
 	mustExec("scannorder_settings", `
 		INSERT INTO scannorder_settings (merchant_id, seo_title, seo_description, seo_keywords, seo_cuisine_type, activated, take_away_enabled, take_away_available, delivery_enabled, delivery_available, in_enabled, in_available)
 		VALUES ($1, 't', 'd', 'k', 'fr', true, true, true, true, true, true, true)`, merchantID)
@@ -355,8 +355,9 @@ func TestScannorderRepository_Postgres(t *testing.T) {
 
 // GetCustomerByPhone depend de customers.FindCustomerByPhone (module Tier 3
 // converti apres scannorder dans ce chantier) — teste separement une fois la
-// dependance convertie : lookup par telephone normalise + recuperation des
-// recompenses disponibles quand automatically_add_customer_rewards est actif.
+// dependance convertie : lookup par telephone normalise. Les recompenses ne
+// sont plus chargees ici mais par le calcul du prix (OrdersRepository.
+// GetRewards) : une liste recue du front est videe.
 func TestScannorderCustomerByPhone_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
@@ -372,8 +373,8 @@ func TestScannorderCustomerByPhone_Postgres(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	if _, err := db.ExecContext(ctx, `
-		INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open, automatically_add_customer_rewards)
-		VALUES ($1, now(), 'EUR', true, true)`, merchantID); err != nil {
+		INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open)
+		VALUES ($1, now(), 'EUR', true)`, merchantID); err != nil {
 		t.Fatalf("seed merchant_parameters: %v", err)
 	}
 	var customerIntID int64
@@ -396,15 +397,16 @@ func TestScannorderCustomerByPhone_Postgres(t *testing.T) {
 	repo := NewRepository(db)
 	mid := merchantID
 	tel := "06 77 78 88 99"
-	out, err := repo.GetCustomerByPhone(ctx, models.CustomerRequest{Tel: &tel, MerchantID: &mid})
+	forged := []models.DBReward{{RewardID: "999999", RewardType: "free_product"}}
+	out, err := repo.GetCustomerByPhone(ctx, models.CustomerRequest{Tel: &tel, MerchantID: &mid, AvailableRewards: forged})
 	if err != nil {
 		t.Fatalf("GetCustomerByPhone failed against postgres: %v", err)
 	}
 	if out.CustomerID == nil || *out.CustomerID != strconv.FormatInt(customerIntID, 10) {
 		t.Fatalf("expected customer resolved by phone, got %+v", out)
 	}
-	if len(out.AvailableRewards) != 1 || out.AvailableRewards[0].RewardValue == nil || *out.AvailableRewards[0].RewardValue != 300 {
-		t.Fatalf("expected 1 available reward of 300, got %+v", out.AvailableRewards)
+	if len(out.AvailableRewards) != 0 {
+		t.Fatalf("rewards are loaded by pricing, never kept from the request, got %+v", out.AvailableRewards)
 	}
 }
 

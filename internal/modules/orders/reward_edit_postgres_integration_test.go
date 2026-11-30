@@ -181,8 +181,8 @@ func TestRewardKeptWhenEditingOrder_Postgres(t *testing.T) {
 	t.Run("modification de la commande : la ligne offerte le reste", func(t *testing.T) {
 		resp := price(merchantA, customerA, offeredItem, paidItem)
 		n, ttc := offered(resp)
-		if n != 1 || ttc != 1+750 {
-			t.Fatalf("offered units = %d, TTC = %d, want 1 and 751", n, ttc)
+		if n != 1 || ttc != 750 {
+			t.Fatalf("offered units = %d, TTC = %d, want 1 and 750 (free line at 0)", n, ttc)
 		}
 		if got := resp.OrderRequest.Order.UsedRewards; len(got) != 1 || got[0].RewardID != strconv.FormatInt(reward, 10) {
 			t.Fatalf("used_rewards = %+v, want the consumed reward %d", got, reward)
@@ -191,8 +191,8 @@ func TestRewardKeptWhenEditingOrder_Postgres(t *testing.T) {
 
 	t.Run("ajout d'une ligne à la modification : toujours une seule unité offerte", func(t *testing.T) {
 		resp := price(merchantA, customerA, offeredItem, paidItem, "")
-		if n, ttc := offered(resp); n != 1 || ttc != 1+750+750 {
-			t.Fatalf("offered units = %d, TTC = %d, want 1 and 1501", n, ttc)
+		if n, ttc := offered(resp); n != 1 || ttc != 750+750 {
+			t.Fatalf("offered units = %d, TTC = %d, want 1 and 1500", n, ttc)
 		}
 	})
 
@@ -234,16 +234,28 @@ func TestRewardKeptWhenEditingOrder_Postgres(t *testing.T) {
 		}
 	})
 
-	t.Run("réduction en montant : jamais reprise (paiement REWARD déjà enregistré)", func(t *testing.T) {
+	t.Run("réduction portée par les lignes : reprise à la modification, sans paiement REWARD", func(t *testing.T) {
 		fixedOrder := newOrder(merchantA)
-		fixed := newReward(customerA, "fixed_discount", fixedOrder)
-		fixedItem := newItem(fixedOrder, merchantA, 1, &fixed)
+		fixed := newReward(customerA, "fixed_discount", fixedOrder) // 1 centime
+		fixedItem := newItem(fixedOrder, merchantA, 749, &fixed)
 		resp := price(merchantA, customerA, fixedItem)
-		if n, _ := offered(resp); n != 0 {
-			t.Fatalf("a fixed_discount reward must not be reapplied, got %d offered unit(s)", n)
+		lines := resp.OrderRequest.Order.Products
+		if len(lines) != 1 || lines[0].RewardID == nil || *lines[0].RewardID != strconv.FormatInt(fixed, 10) ||
+			lines[0].RewardDiscount == nil || *lines[0].RewardDiscount != 1 || resp.OrderRequest.Order.TTC != 749 {
+			t.Fatalf("the reduction carried by the line must be spread again, got %+v (TTC %d)", lines, resp.OrderRequest.Order.TTC)
 		}
 		if len(resp.OrderRequest.Order.Payments) != 0 {
 			t.Fatalf("no REWARD payment must be added, got %+v", resp.OrderRequest.Order.Payments)
+		}
+	})
+
+	t.Run("réduction d'une ancienne commande (paiement REWARD, aucune ligne) : jamais reprise", func(t *testing.T) {
+		legacyOrder := newOrder(merchantA)
+		_ = newReward(customerA, "fixed_discount", legacyOrder)
+		legacyItem := newItem(legacyOrder, merchantA, 750, nil)
+		resp := price(merchantA, customerA, legacyItem)
+		if n, ttc := offered(resp); n != 0 || ttc != 750 {
+			t.Fatalf("a reduction consumed through a REWARD payment must not be reapplied, got %d line(s), TTC %d", n, ttc)
 		}
 	})
 

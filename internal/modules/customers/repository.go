@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"welloresto-api/internal/customeraccount"
@@ -12,6 +13,8 @@ import (
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
+
+	"go.uber.org/zap"
 )
 
 // custCastChar retourne un cast texte de expr selon le dialecte, pour les
@@ -363,22 +366,37 @@ func (r *CustomersRepository) GetCustomerLoyalty(ctx context.Context, customerID
 		loyalty.LoyaltyProgress = append(loyalty.LoyaltyProgress, p)
 	}
 
-	// rewards — cr.customer_id est varchar face au PK integer de customer.
+	// rewards — historique complet (disponibles, utilisées, expirées,
+	// supprimées) ; cr.customer_id est varchar face au PK integer de customer.
 	rows2, err := dbx.GetDB(ctx, r.database).QueryContext(ctx, fmt.Sprintf(`
-        SELECT cr.customer_id, cr.reward_id, cr.loyalty_program_id, cr.creation_date, cr.reward_type, cr.reward_value, cr.is_used
+        SELECT cr.customer_id, cr.reward_id, COALESCE(cr.loyalty_program_id, ''), cr.creation_date, cr.reward_type,
+               cr.reward_value, cr.is_used, cr.expires_at, cr.source, cr.note, cr.created_by_user_id,
+               cr.revoked_at, cr.usage_date, cr.used_on_order_id,
+               COALESCE(cr.min_order_value, clp.min_order_value, 0), cr.journey_step, COALESCE(clp.name, ''),
+               COALESCE(
+                   (SELECT string_agg(crp.product_id, ',') FROM customer_reward_products crp WHERE crp.reward_id = cr.reward_id),
+                   (SELECT string_agg(rp.product_id, ',') FROM customer_loyalty_program_reward_products rp WHERE rp.loyalty_program_id = cr.loyalty_program_id),
+                   '')
         FROM customer_rewards cr
 		INNER JOIN customer c ON %s = cr.customer_id
+		LEFT JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
         WHERE cr.customer_id = ?
 		  AND c.merchant_id = ?
-		ORDER BY is_used ASC, creation_date DESC
+		  AND COALESCE(cr.merchant_id, clp.merchant_id, c.merchant_id) = c.merchant_id
+		ORDER BY (cr.is_used OR cr.revoked_at IS NOT NULL) ASC, cr.creation_date DESC
     `, custCastChar("c.customer_id")), customerID, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows2.Close()
 
+	now := time.Now()
 	for rows2.Next() {
 		var rwd LoyaltyReward
+		var expiresAt, revokedAt, usageDate sql.NullTime
+		var note, createdBy sql.NullString
+		var usedOn, step sql.NullInt64
+		var products string
 		if err := rows2.Scan(
 			&rwd.CustomerID,
 			&rwd.RewardID,
@@ -387,10 +405,93 @@ func (r *CustomersRepository) GetCustomerLoyalty(ctx context.Context, customerID
 			&rwd.RewardType,
 			&rwd.RewardValue,
 			&rwd.IsUsed,
+			&expiresAt,
+			&rwd.Source,
+			&note,
+			&createdBy,
+			&revokedAt,
+			&usageDate,
+			&usedOn,
+			&rwd.MinOrderValue,
+			&step,
+			&rwd.ProgramName,
+			&products,
 		); err != nil {
 			return nil, err
 		}
+		if expiresAt.Valid {
+			t := expiresAt.Time.UTC()
+			rwd.ExpiresAt = &t
+		}
+		if revokedAt.Valid {
+			t := revokedAt.Time.UTC()
+			rwd.RevokedAt = &t
+		}
+		if usageDate.Valid {
+			t := usageDate.Time.UTC()
+			rwd.UsageDate = &t
+		}
+		if note.Valid {
+			rwd.Note = &note.String
+		}
+		if createdBy.Valid {
+			rwd.CreatedByUserID = &createdBy.String
+		}
+		if usedOn.Valid {
+			v := strconv.FormatInt(usedOn.Int64, 10)
+			rwd.UsedOnOrderID = &v
+		}
+		if step.Valid {
+			v := int(step.Int64)
+			rwd.JourneyStep = &v
+		}
+		rwd.ProductIDs = uniqueTrimmed(strings.Split(products, ","))
+		switch {
+		case rwd.RevokedAt != nil:
+			rwd.Status = "revoked"
+		case rwd.IsUsed || rwd.UsageDate != nil:
+			rwd.Status = "used"
+		case rwd.ExpiresAt != nil && rwd.ExpiresAt.Before(now):
+			rwd.Status = "expired"
+		default:
+			rwd.Status = "available"
+		}
 		loyalty.AvailableRewards = append(loyalty.AvailableRewards, rwd)
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, err
+	}
+
+	// Parcours : étape visée et commandes restantes.
+	var journeyIDs []string
+	for _, p := range loyalty.LoyaltyProgress {
+		if p.Type == programTypeJourney {
+			journeyIDs = append(journeyIDs, p.LoyaltyProgramID)
+		}
+	}
+	if len(journeyIDs) > 0 {
+		journeys, err := r.loadJourneys(ctx, journeyIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := range loyalty.LoyaltyProgress {
+			p := &loyalty.LoyaltyProgress[i]
+			j := journeys[p.LoyaltyProgramID]
+			if j == nil || len(j.Steps) == 0 {
+				continue
+			}
+			required := make([]int, len(j.Steps))
+			for k, st := range j.Steps {
+				required[k] = st.OrdersRequired
+			}
+			p.StepsCount = len(j.Steps)
+			if step, remaining, ok := models.JourneyNextStep(required, j.End != journeyEndStop, p.CurrentValue); ok {
+				next := step + 1
+				p.NextStep = &next
+				p.NextStepLabel = j.Steps[step].Label
+				p.OrdersRemaining = &remaining
+			}
+		}
 	}
 
 	return loyalty, nil
@@ -545,6 +646,13 @@ func (r *CustomersRepository) GetLoyaltyPrograms(ctx context.Context, merchantID
 		return nil, err
 	}
 
+	ptrs := make([]*LoyaltyProgram, len(programs))
+	for i := range programs {
+		ptrs[i] = &programs[i]
+	}
+	if err := r.attachJourneys(ctx, ptrs); err != nil {
+		return nil, err
+	}
 	return programs, nil
 }
 
@@ -649,6 +757,9 @@ func (r *CustomersRepository) GetLoyaltyProgramByID(ctx context.Context, merchan
 		p.Target.Currency = &currency
 	}
 
+	if err := r.attachJourneys(ctx, []*LoyaltyProgram{&p}); err != nil {
+		return nil, err
+	}
 	return &p, nil
 }
 
@@ -703,6 +814,12 @@ func (r *CustomersRepository) CreateLoyaltyProgram(ctx context.Context, merchant
 
 	if err := r.replaceLoyaltyProgramRewardProducts(ctx, loyaltyProgramID, req.Reward.ProductIDs); err != nil {
 		return nil, err
+	}
+
+	if req.Journey != nil {
+		if err := r.replaceJourneySteps(ctx, merchantID, loyaltyProgramID, req.Journey, req.Target.Value); err != nil {
+			return nil, err
+		}
 	}
 
 	return r.GetLoyaltyProgramByID(ctx, merchantID, loyaltyProgramID)
@@ -787,6 +904,16 @@ func (r *CustomersRepository) UpdateLoyaltyProgram(ctx context.Context, merchant
 
 	if req.Reward != nil && req.Reward.ProductIDs != nil {
 		if err := r.replaceLoyaltyProgramRewardProducts(ctx, loyaltyProgramID, *req.Reward.ProductIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	if req.Journey != nil {
+		cycle := 0
+		for _, st := range req.Journey.Steps {
+			cycle += st.OrdersRequired
+		}
+		if err := r.replaceJourneySteps(ctx, merchantID, loyaltyProgramID, req.Journey, cycle); err != nil {
 			return nil, err
 		}
 	}
@@ -910,16 +1037,13 @@ func (r *CustomersRepository) UpdateLoyaltyProgress(ctx context.Context, req *Lo
 	}
 
 	var targetValue int
-	var rewardType string
-	var rewardValue int
-	var rewardOrderType string
 
 	// 1. Fetch program
 	err := db.QueryRowContext(ctx, `
-        SELECT target_value, reward_type, reward_value, rewards_order_type
+        SELECT target_value
         FROM customer_loyalty_programs
         WHERE id = ? AND merchant_id = ? AND available = TRUE AND enabled = TRUE
-    `, req.LoyaltyProgramID, merchantID).Scan(&targetValue, &rewardType, &rewardValue, &rewardOrderType)
+    `, req.LoyaltyProgramID, merchantID).Scan(&targetValue)
 	if err != nil {
 		return 0, err
 	}
@@ -951,10 +1075,6 @@ func (r *CustomersRepository) UpdateLoyaltyProgress(ctx context.Context, req *Lo
 		}
 	}
 
-	oldRewards := oldValue / targetValue
-	newRewards := req.CurrentValue / targetValue
-	rewardToCreate := newRewards - oldRewards
-
 	if exists {
 		_, err = db.ExecContext(ctx, fmt.Sprintf(`
             UPDATE customer_loyalty_progress
@@ -974,40 +1094,28 @@ func (r *CustomersRepository) UpdateLoyaltyProgress(ctx context.Context, req *Lo
 		}
 	}
 
-	// rewards creation
-	if rewardToCreate > 0 {
-		for i := 0; i < rewardToCreate; i++ {
-			// CORRECTIF (bug preexistant identique aux deux dialectes) :
-			// customer_rewards n'a pas de colonne id (PK = reward_id
-			// auto-genere) — l'INSERT listant id echouait a l'execution dans
-			// les deux dialectes. Colonne fantome retiree ; a valider/deployer
-			// separement de la migration (meme precedent que GetUserByPIN,
-			// rapport 25).
-			_, err = db.ExecContext(ctx, fmt.Sprintf(`
-                INSERT INTO customer_rewards (customer_id, loyalty_program_id, reward_type, reward_order_type, reward_value, creation_date)
-                VALUES (?, ?, ?, ?, ?, %s)
-            `, dbx.UTCNow()), req.CustomerID, req.LoyaltyProgramID, rewardType, rewardOrderType, rewardValue)
-			if err != nil {
-				return 0, err
-			}
-		}
-	}
-
-	return rewardToCreate, nil
+	// Récompenses des paliers (programme) ou des étapes (parcours) franchis,
+	// avec leur configuration figée (issueProgramRewards).
+	return r.issueProgramRewards(ctx, req.LoyaltyProgramID, req.CustomerID, targetValue, oldValue, req.CurrentValue)
 }
 
+// UpdateLoyaltyReward marque une récompense utilisée ou non (back-office).
+// Seule une récompense du client indiqué, fiche active de l'établissement,
+// est modifiée. La remettre « non utilisée » la détache aussi de sa commande
+// (used_on_order_id) : sinon le recalcul de cette commande la croirait encore
+// consommée par elle (OrdersRepository.appliedRewardIDs).
 func (r *CustomersRepository) UpdateLoyaltyReward(ctx context.Context, req *LoyaltyRewardUpdateRequest, merchantID string) error {
-	// TODO : Vérifier que la reward appartient bien au client et au marchand avant de l'updater (sécurité)
 	db := dbx.GetDB(ctx, r.database)
 
 	_, err := db.ExecContext(ctx, fmt.Sprintf(`
         UPDATE customer_rewards
 		SET is_used = ?,
-			usage_date = CASE WHEN ? THEN %s ELSE NULL END
+			usage_date = CASE WHEN ? THEN %s ELSE NULL END,
+			used_on_order_id = CASE WHEN ? THEN used_on_order_id ELSE NULL END
 		WHERE reward_id = ?
 		  AND customer_id = ?
 		  AND customer_id IN (SELECT %s FROM customer WHERE merchant_id = ? AND enabled = TRUE)
-	`, dbx.UTCNow(), custCastChar("customer_id")), req.IsUsed, req.IsUsed, req.RewardID, req.CustomerID, merchantID)
+	`, dbx.UTCNow(), custCastChar("customer_id")), req.IsUsed, req.IsUsed, req.IsUsed, req.RewardID, req.CustomerID, merchantID)
 
 	return err
 }
@@ -1662,7 +1770,7 @@ func (r *CustomersRepository) UpdateLoyaltyFromOrder(ctx context.Context, orderI
 		// à ajouter, on ne touche à rien (comportement inchangé).
 		increment := 0
 		switch p.Type {
-		case "orders_count":
+		case "orders_count", programTypeJourney:
 			increment = 1
 		case "total_spent":
 			increment = price
@@ -1744,25 +1852,14 @@ func (r *CustomersRepository) UpdateLoyaltyFromOrder(ctx context.Context, orderI
 		}
 		currentValue := newValue - increment
 
-		// 9. Vérifier les paliers (Rewards)
-		if p.TargetValue > 0 {
-			rewardsAlready := currentValue / p.TargetValue // Division entière en Go
-			rewardsExpected := newValue / p.TargetValue
-			rewardsToAdd := rewardsExpected - rewardsAlready
-
-			for i := 0; i < rewardsToAdd; i++ {
-				// Meme correctif que UpdateLoyaltyProgress : pas de colonne id
-				// dans customer_rewards (PK reward_id auto-genere).
-				_, err = db.ExecContext(ctx, fmt.Sprintf(`
-					INSERT INTO customer_rewards(loyalty_program_id, customer_id, reward_type, reward_order_type, reward_value, creation_date)
-					VALUES (?, ?, ?, ?, ?, %s)
-				`, dbx.UTCNow()), p.ID, customerID, p.RewardType, p.RewardsOrderType, p.RewardValue)
-
-				if err != nil {
-					return err
-				}
-				log.Info("🎉 Nouvelle récompense ajoutée pour le client " + customerID)
-			}
+		// 9. Récompenses des paliers (programme) ou des étapes (parcours)
+		// franchis, avec leur configuration figée (issueProgramRewards).
+		n, err := r.issueProgramRewards(ctx, p.ID, customerID, p.TargetValue, currentValue, newValue)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			log.Info("🎉 Nouvelle(s) récompense(s) pour le client "+customerID, zap.Int("count", n), zap.String("loyalty_program_id", p.ID))
 		}
 	}
 

@@ -2200,6 +2200,10 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/{customer_id}/loyalty", customersH.GetCustomerLoyalty)                           // used by: back-office
 		r.Patch("/{customer_id}/loyalty/{loyalty_program_id}", customersH.UpdateLoyaltyProgress) // used by: back-office
 		r.Patch("/{customer_id}/rewards/{reward_id}", customersH.UpdateLoyaltyReward)            // used by: back-office
+		// Récompenses offertes / supprimées depuis la fiche client, ouvert à
+		// tout le personnel (D8 de docs/fidelite-parcours-et-cadeaux.md).
+		r.Post("/{customer_id}/rewards", customersH.CreateReward)                // used by: back-office | mobile-app
+		r.Delete("/{customer_id}/rewards/{reward_id}", customersH.DeleteReward) // used by: back-office | mobile-app
 	})
 
 	// --- COMPTES CLIENTS (avance et ardoise, docs/customer-accounts.md) ---

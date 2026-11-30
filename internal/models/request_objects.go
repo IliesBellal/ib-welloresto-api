@@ -460,6 +460,44 @@ type DBReward struct {
 	IsUsed             bool     `json:"is_used"`
 	ProductIDs         []string `json:"products,omitempty"`
 	ProgramName        *string  `json:"program_name,omitempty"` // optional human label
+	// ExpiresAt : date de fin (nil = sans date de fin, récompenses émises
+	// avant la règle des 90 jours, docs/fidelite-parcours-et-cadeaux.md D5).
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// AppliedToOrder : déjà consommée par la commande en cours de
+	// modification. Calculé par le serveur, jamais lu du client.
+	AppliedToOrder bool `json:"-"`
+}
+
+// NextReward : annonce « la prochaine fois » d'un programme de fidélité pour
+// la commande en cours (docs/fidelite-parcours-et-cadeaux.md §10). Earned :
+// cette commande, une fois clôturée, fait gagner la récompense ; sinon
+// Remaining dit ce qu'il restera ensuite (commandes ou centimes) avant elle.
+type NextReward struct {
+	ProgramID     string   `json:"program_id"`
+	ProgramName   string   `json:"program_name"`
+	Label         string   `json:"label"` // étape du parcours, sinon nom du programme
+	Earned        bool     `json:"earned"`
+	Remaining     int      `json:"remaining"`
+	RemainingUnit string   `json:"remaining_unit"` // orders ou cents
+	RewardType    string   `json:"reward_type"`
+	RewardValue   *int     `json:"reward_value,omitempty"`
+	ProductIDs    []string `json:"product_ids,omitempty"`
+	ValidityDays  int      `json:"validity_days"`
+	Step          int      `json:"step,omitempty"`  // parcours : étape (1 = première)
+	Steps         int      `json:"steps,omitempty"` // parcours : nombre d'étapes
+}
+
+// PricingCustomerReward décrit une récompense du client de la commande dans
+// la réponse du calcul de prix : appliquée ou non, et, pour un produit
+// offert, les produits qui la déclenchent (suggestion « Ajouter » en caisse
+// et « Choisir » sur ScanNOrder quand aucun n'est dans le panier).
+type PricingCustomerReward struct {
+	RewardID    string     `json:"reward_id"`
+	RewardType  string     `json:"reward_type"`
+	RewardValue *int       `json:"reward_value,omitempty"`
+	ProductIDs  []string   `json:"product_ids,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Applied     bool       `json:"applied"`
 }
 
 type PricingOrder struct {
@@ -503,6 +541,14 @@ type PricingResponse struct {
 	NotOrderableReason          string  `json:"not_orderable_reason,omitempty"`
 
 	AppliedDiscounts []string `json:"applied_discounts,omitempty"`
+
+	// CustomerRewards : récompenses disponibles du client de la commande,
+	// chargées par le serveur (jamais d'après une liste du client).
+	CustomerRewards []PricingCustomerReward `json:"customer_rewards,omitempty"`
+
+	// NextRewards : annonce « la prochaine fois » (page de suivi ScanNOrder,
+	// ticket et panier de la caisse).
+	NextRewards []NextReward `json:"next_rewards,omitempty"`
 }
 
 type UnavailableProductInfo struct {
@@ -667,7 +713,6 @@ type MerchantParametersSettings struct {
 	AutoAcceptSnoDeliveryOrders       *bool   `json:"auto_accept_sno_delivery_orders,omitempty"`
 	AutoAcceptSnoTakeAwayOrders       *bool   `json:"auto_accept_sno_take_away_orders,omitempty"`
 	SnoCourseDelayMinutes             *int    `json:"sno_course_delay_minutes,omitempty"` // suites Scan&Order sur place, 0 = manuel
-	AutomaticallyAddCustomerRewards   *bool   `json:"automatically_add_customer_rewards,omitempty"`
 	WarningNewOrderNotPaid            *bool   `json:"warning_new_order_not_paid,omitempty"`
 	EnableAdvanceOrders               *bool   `json:"enable_advance_orders,omitempty"`
 	AdvanceOrderDays                  *int    `json:"advance_order_days,omitempty"`

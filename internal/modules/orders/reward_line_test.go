@@ -11,9 +11,10 @@ import (
 // aussi renvoyé dans discount_id pour les POS qui ne connaissent pas reward_id
 // (clé de fusion des lignes du panier). Les lignes ne partagent pas de pointeur.
 func TestApplyRewards_FreeProductCarriesRewardID(t *testing.T) {
-	// applyRewards ignore une récompense dont la valeur est nulle ; elle devient
-	// le prix remisé de la ligne.
-	price := 1
+	// La valeur de la récompense ne compte pas pour un produit offert : la
+	// ligne passe à 0 € (avant, elle était facturée reward_value centimes et
+	// une valeur nulle était ignorée).
+	price := 10
 	rewards := []*models.DBReward{{
 		RewardID:    "85",
 		RewardType:  "free_product",
@@ -33,8 +34,8 @@ func TestApplyRewards_FreeProductCarriesRewardID(t *testing.T) {
 	if products[0].RewardID == nil || *products[0].RewardID != "85" {
 		t.Fatalf("reward line must carry reward_id 85, got %v", products[0].RewardID)
 	}
-	if products[0].DiscountedPrice == nil || *products[0].DiscountedPrice != 1 {
-		t.Fatalf("reward line must be discounted, got %v", products[0].DiscountedPrice)
+	if products[0].DiscountedPrice == nil || *products[0].DiscountedPrice != 0 {
+		t.Fatalf("reward line must be free, got %v", products[0].DiscountedPrice)
 	}
 	if products[1].RewardID != nil || products[1].DiscountID != nil || products[1].DiscountedPrice != nil {
 		t.Fatalf("the second unit must stay a normal line, got %+v", products[1])

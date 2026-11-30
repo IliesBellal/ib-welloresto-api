@@ -285,6 +285,12 @@ var (
 
 	ErrCartEmpty = errors.New("cart_is_empty")
 
+	// ErrRewardUnavailable : une ligne de la commande porte une récompense de
+	// fidélité qui vient d'être utilisée par une autre commande (deux
+	// commandes en même temps). Le client recalcule la commande et affiche le
+	// nouveau total (docs/fidelite-parcours-et-cadeaux.md §4).
+	ErrRewardUnavailable = errors.New("reward_unavailable")
+
 	ErrInternalServerError = errors.New("internal_server_error")
 
 	ErrNoCashRegisterOpen = errors.New("no_cash_register_open")
@@ -1752,6 +1758,12 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 		status = http.StatusUnauthorized
 		errorStatus = "cart_is_empty"
 		errorMsg = "Cart is empty"
+
+	case errors.Is(err, ErrRewardUnavailable):
+		status = http.StatusConflict
+		errorStatus = "reward_unavailable"
+		errorMsg = "A loyalty reward of this order has just been used by another order."
+		userMessage = "Une récompense de fidélité de cette commande vient d'être utilisée sur une autre commande. Recalculez la commande."
 
 	case errors.Is(err, ErrRefoundMustBeGreaterThanZero):
 		status = http.StatusBadRequest

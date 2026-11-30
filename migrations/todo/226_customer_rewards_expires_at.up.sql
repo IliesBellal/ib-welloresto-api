@@ -1,0 +1,14 @@
+-- Date de fin des récompenses de fidélité (docs/fidelite-parcours-et-cadeaux.md,
+-- décisions D5 et D6).
+--
+--   expires_at  NULL = sans date de fin. C'est le cas de toutes les
+--               récompenses existantes, qui s'appliquent automatiquement dès
+--               la sortie du code (D5). Les récompenses émises ensuite par un
+--               programme valent 90 jours (models.RewardValidity, D6).
+--
+-- Le calcul du prix (OrdersRepository.GetRewards) et la création de commande
+-- ignorent une récompense dont expires_at est passé.
+--
+-- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code lit la colonne).
+-- Rejouable.
+ALTER TABLE customer_rewards ADD COLUMN IF NOT EXISTS expires_at timestamptz NULL;

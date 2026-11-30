@@ -169,6 +169,18 @@ func (s *CustomersService) CreateLoyaltyProgram(ctx context.Context, token strin
 		return nil, err
 	}
 
+	if req != nil && (req.Target.Type == programTypeJourney || req.Journey != nil) {
+		// Parcours : la longueur d'un tour fait office d'objectif, la
+		// première étape renseigne les colonnes de récompense du programme.
+		cycle, err := validateJourneyPayload(req.Journey)
+		if err != nil {
+			return nil, err
+		}
+		req.Target.Type = programTypeJourney
+		req.Target.Value = cycle
+		req.Reward.Type = req.Journey.Steps[0].RewardType
+		req.Reward.Value = req.Journey.Steps[0].RewardValue
+	}
 	if err := validateCreateLoyaltyProgramRequest(req); err != nil {
 		return nil, err
 	}
@@ -185,6 +197,11 @@ func (s *CustomersService) UpdateLoyaltyProgram(ctx context.Context, token, loya
 
 	if err := validateUpdateLoyaltyProgramRequest(req); err != nil {
 		return nil, err
+	}
+	if req.Journey != nil {
+		if _, err := validateJourneyPayload(req.Journey); err != nil {
+			return nil, err
+		}
 	}
 
 	return s.customerRepo.UpdateLoyaltyProgram(ctx, user.MerchantID, loyaltyProgramID, req)
@@ -208,6 +225,10 @@ func (s *CustomersService) UpdateLoyaltyProgress(ctx context.Context, token stri
 	n, err := s.customerRepo.UpdateLoyaltyProgress(ctx, req, user.MerchantID)
 	if err != nil {
 		return nil, err
+	}
+	if s.auditService != nil {
+		_ = s.auditService.LogChange(ctx, user.MerchantID, user.UserID, "loyalty_progress_updated", models.ResourceCustomer, req.CustomerID, nil,
+			map[string]interface{}{"loyalty_program_id": req.LoyaltyProgramID, "current_value": req.CurrentValue, "created_rewards": n})
 	}
 
 	return map[string]interface{}{"status": "success", "created_rewards": n}, nil
@@ -430,5 +451,52 @@ func validateUpdateLoyaltyProgramRequest(req *UpdateLoyaltyProgramRequest) error
 		}
 	}
 
+	return nil
+}
+
+// CreateReward offre une récompense à un client depuis sa fiche (caisse ou
+// back-office). Ouvert à tout le personnel qui a accès à la fiche (D8) ;
+// tracé dans l'audit.
+func (s *CustomersService) CreateReward(ctx context.Context, customerID string, req *CreateRewardRequest) (string, error) {
+	user, err := middleware.UserFromContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if req == nil {
+		return "", fmt.Errorf("%w: request is required", models.ErrInvalidRequestBody)
+	}
+	if err := validateRewardConfig(req.RewardType, req.RewardValue, req.MinOrderValue, req.MaxDiscountValue, req.ProductIDs); err != nil {
+		return "", fmt.Errorf("%w: %v", models.ErrInvalidRequestBody, err)
+	}
+	if req.ValidityDays != nil && (*req.ValidityDays < 0 || *req.ValidityDays > 3650) {
+		return "", fmt.Errorf("%w: validity_days must be between 0 and 3650", models.ErrInvalidRequestBody)
+	}
+	if len(strings.TrimSpace(req.Note)) > 255 {
+		return "", fmt.Errorf("%w: note: at most 255 characters", models.ErrInvalidRequestBody)
+	}
+	rewardID, err := s.customerRepo.CreateManualReward(ctx, user.MerchantID, user.UserID, customerID, req)
+	if err != nil {
+		return "", err
+	}
+	if s.auditService != nil {
+		_ = s.auditService.LogChange(ctx, user.MerchantID, user.UserID, "loyalty_reward_created", models.ResourceCustomer, customerID, nil,
+			map[string]interface{}{"reward_id": rewardID, "reward": req})
+	}
+	return rewardID, nil
+}
+
+// RevokeReward supprime une récompense non utilisée d'un client (D8, tracé).
+func (s *CustomersService) RevokeReward(ctx context.Context, customerID, rewardID string) error {
+	user, err := middleware.UserFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.customerRepo.RevokeReward(ctx, user.MerchantID, user.UserID, customerID, rewardID); err != nil {
+		return err
+	}
+	if s.auditService != nil {
+		_ = s.auditService.LogChange(ctx, user.MerchantID, user.UserID, "loyalty_reward_revoked", models.ResourceCustomer, customerID,
+			map[string]interface{}{"reward_id": rewardID}, nil)
+	}
 	return nil
 }

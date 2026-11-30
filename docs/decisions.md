@@ -1,3 +1,15 @@
+### Fidélité, lot 1 — récompenses chargées par le serveur, produit offert gratuit (2026-11-30)
+
+Décisions d'Ilies (D1 à D11) et détail : `docs/fidelite-parcours-et-cadeaux.md` (§8 pour ce lot).
+- `automatically_add_customer_rewards` supprimé : le calcul du prix lit lui-même les récompenses du client (caisse et ScanNOrder), la liste `available_rewards` du client est ignorée.
+- Produit offert à 0 € sur l'unité éligible la moins chère (stratégie isolée, changeable plus tard), minimum de commande sans l'unité offerte.
+- Consommation et restitution décidées par le serveur d'après les lignes, à la création et à la modification ; `reward_unavailable` (409) si la récompense vient d'être utilisée ailleurs.
+- Réductions en montant et en % posées dans le prix des lignes, au prorata de leur montant (aucun taux de TVA privilégié, comme les remises de caisse), une par commande ; plus de paiement `REWARD` ; ScanNOrder garde au moins 0,50 € (Stripe). Voir §9 du document.
+- ScanNOrder sur place : réservation de la table, sinon téléphone saisi.
+- `customer_rewards.expires_at` (90 jours à l'émission, vide pour l'existant).
+
+Migrations : 226 et 228 avant le code, 227 après. Statut : commité sur la branche de travail, non déployé.
+
 ### Webhooks Stripe et Deliveroo en mode observation, connexion et ancien code PHP (2026-10-28)
 
 **Webhooks Stripe et Deliveroo.** Aucune signature n'était vérifiée : un faux `checkout.session.completed` pouvait marquer une commande payée. **Décision d'Ilies** : même « soft run » que Uber Eats (entrée du 2026-10-08), aucune interruption possible. Chaque webhook est journalisé (erreur si secret absent, en-tête absent ou signature fausse ; information si vérifiée) et **toujours traité**.
