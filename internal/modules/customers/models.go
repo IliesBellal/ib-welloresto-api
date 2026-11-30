@@ -11,6 +11,13 @@ type LoyaltyProgress struct {
 	TargetValue      int    `json:"target_value"`
 	Name             string `json:"name"`
 	Description      string `json:"description"`
+	// Parcours (Type = journey) : nombre d'étapes, étape visée (1 = première),
+	// son libellé et les commandes qu'il reste pour l'atteindre. NextStep est
+	// absent quand un parcours sans boucle est terminé.
+	StepsCount      int    `json:"steps_count,omitempty"`
+	NextStep        *int   `json:"next_step,omitempty"`
+	NextStepLabel   string `json:"next_step_label,omitempty"`
+	OrdersRemaining *int   `json:"orders_remaining,omitempty"`
 }
 
 type loyaltyProgram struct {
@@ -34,6 +41,19 @@ type LoyaltyReward struct {
 	// ExpiresAt : date de fin ; null = sans date de fin (récompenses émises
 	// avant la règle des 90 jours, docs/fidelite-parcours-et-cadeaux.md D5).
 	ExpiresAt *time.Time `json:"expires_at"`
+	// Historique (§10) : origine (program ou manual), motif, auteur d'une
+	// récompense manuelle, suppression, utilisation, produits offerts.
+	Status          string     `json:"status"` // available, used, expired, revoked
+	Source          string     `json:"source"`
+	ProgramName     string     `json:"program_name,omitempty"`
+	JourneyStep     *int       `json:"journey_step,omitempty"`
+	Note            *string    `json:"note,omitempty"`
+	CreatedByUserID *string    `json:"created_by_user_id,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
+	UsageDate       *time.Time `json:"usage_date,omitempty"`
+	UsedOnOrderID   *string    `json:"used_on_order_id,omitempty"`
+	MinOrderValue   int        `json:"min_order_value"`
+	ProductIDs      []string   `json:"product_ids"`
 }
 
 type CustomerLoyalty struct {
@@ -72,6 +92,8 @@ type LoyaltyProgram struct {
 	Available   bool                       `json:"available"`
 	Target      LoyaltyProgramTarget       `json:"target"`
 	Reward      LoyaltyProgramRewardConfig `json:"reward"`
+	// Journey : étapes d'un parcours (Target.Type = journey).
+	Journey *LoyaltyJourney `json:"journey,omitempty"`
 }
 
 type LoyaltyProgramsData struct {
@@ -102,6 +124,8 @@ type CreateLoyaltyProgramRequest struct {
 	Available   *bool                       `json:"available,omitempty"`
 	Target      LoyaltyProgramTargetPayload `json:"target"`
 	Reward      LoyaltyProgramRewardPayload `json:"reward"`
+	// Journey : étapes, obligatoires quand Target.Type = journey.
+	Journey *LoyaltyJourneyPayload `json:"journey,omitempty"`
 }
 
 type LoyaltyProgramTargetUpdatePayload struct {
@@ -127,6 +151,8 @@ type UpdateLoyaltyProgramRequest struct {
 	Available   *bool                              `json:"available,omitempty"`
 	Target      *LoyaltyProgramTargetUpdatePayload `json:"target,omitempty"`
 	Reward      *LoyaltyProgramRewardUpdatePayload `json:"reward,omitempty"`
+	// Journey : remplace toutes les étapes du parcours.
+	Journey *LoyaltyJourneyPayload `json:"journey,omitempty"`
 }
 
 // --- update progress ---

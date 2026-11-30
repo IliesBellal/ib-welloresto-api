@@ -119,6 +119,10 @@ type CustomerRequest struct {
 	BusinessName     *string    `json:"customer_business_name"`
 	Birthdate        *string    `json:"customer_birthdate"`
 	AvailableRewards []DBReward `json:"available_rewards"`
+	// ExcludedRewardIDs : récompenses que le client garde pour plus tard (bouton
+	// « Garder pour plus tard » en caisse et sur ScanNOrder) : le calcul du prix
+	// ne les applique pas, elles restent disponibles.
+	ExcludedRewardIDs []string `json:"excluded_reward_ids,omitempty"`
 
 	TemporaryPhone     *string `json:"temporary_phone"`
 	TemporaryPhoneCode *string `json:"temporary_phone_code"`

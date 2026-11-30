@@ -468,6 +468,25 @@ type DBReward struct {
 	AppliedToOrder bool `json:"-"`
 }
 
+// NextReward : annonce « la prochaine fois » d'un programme de fidélité pour
+// la commande en cours (docs/fidelite-parcours-et-cadeaux.md §10). Earned :
+// cette commande, une fois clôturée, fait gagner la récompense ; sinon
+// Remaining dit ce qu'il restera ensuite (commandes ou centimes) avant elle.
+type NextReward struct {
+	ProgramID     string   `json:"program_id"`
+	ProgramName   string   `json:"program_name"`
+	Label         string   `json:"label"` // étape du parcours, sinon nom du programme
+	Earned        bool     `json:"earned"`
+	Remaining     int      `json:"remaining"`
+	RemainingUnit string   `json:"remaining_unit"` // orders ou cents
+	RewardType    string   `json:"reward_type"`
+	RewardValue   *int     `json:"reward_value,omitempty"`
+	ProductIDs    []string `json:"product_ids,omitempty"`
+	ValidityDays  int      `json:"validity_days"`
+	Step          int      `json:"step,omitempty"`  // parcours : étape (1 = première)
+	Steps         int      `json:"steps,omitempty"` // parcours : nombre d'étapes
+}
+
 // PricingCustomerReward décrit une récompense du client de la commande dans
 // la réponse du calcul de prix : appliquée ou non, et, pour un produit
 // offert, les produits qui la déclenchent (suggestion « Ajouter » en caisse
@@ -526,6 +545,10 @@ type PricingResponse struct {
 	// CustomerRewards : récompenses disponibles du client de la commande,
 	// chargées par le serveur (jamais d'après une liste du client).
 	CustomerRewards []PricingCustomerReward `json:"customer_rewards,omitempty"`
+
+	// NextRewards : annonce « la prochaine fois » (page de suivi ScanNOrder,
+	// ticket et panier de la caisse).
+	NextRewards []NextReward `json:"next_rewards,omitempty"`
 }
 
 type UnavailableProductInfo struct {

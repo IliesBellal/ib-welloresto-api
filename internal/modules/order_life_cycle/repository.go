@@ -3245,7 +3245,8 @@ func (c *lineRewardClaim) statusFor(productID string) lineRewardStatus {
 }
 
 // loadLineRewardClaims lit les récompenses parmi ids qui appartiennent à
-// customerID et à un programme de merchantID. Sans client,
+// customerID et à merchantID ; produits offerts : ceux de la récompense, sinon
+// ceux de son programme. Sans client,
 // aucune : une ligne ne peut porter une récompense que pour le client de la
 // commande.
 func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, merchantID string, orderID *string, customerID string, ids []string) (map[string]*lineRewardClaim, error) {
@@ -3258,15 +3259,17 @@ func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, me
 		SELECT cr.reward_id::text,
 		       cr.reward_type,
 		       COALESCE(cr.used_on_order_id = ?, FALSE),
-		       (cr.is_used = FALSE AND cr.usage_date IS NULL AND (cr.expires_at IS NULL OR cr.expires_at > `+dbx.UTCNow()+`)),
-		       COALESCE(string_agg(clprp.product_id, ','), '')
+		       (cr.is_used = FALSE AND cr.usage_date IS NULL AND cr.revoked_at IS NULL
+		        AND (cr.expires_at IS NULL OR cr.expires_at > `+dbx.UTCNow()+`)),
+		       COALESCE(
+		           (SELECT string_agg(crp.product_id, ',') FROM customer_reward_products crp WHERE crp.reward_id = cr.reward_id),
+		           (SELECT string_agg(clprp.product_id, ',') FROM customer_loyalty_program_reward_products clprp WHERE clprp.loyalty_program_id = cr.loyalty_program_id),
+		           '')
 		FROM customer_rewards cr
-		INNER JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
-		LEFT JOIN customer_loyalty_program_reward_products clprp ON clprp.loyalty_program_id = cr.loyalty_program_id
+		LEFT JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
 		WHERE cr.reward_id = ANY(?)
-		  AND clp.merchant_id = ?
-		  AND cr.customer_id = ?
-		GROUP BY cr.reward_id, cr.reward_type, cr.used_on_order_id, cr.is_used, cr.usage_date, cr.expires_at`,
+		  AND COALESCE(cr.merchant_id, clp.merchant_id) = ?
+		  AND cr.customer_id = ?`,
 		orderID, ids, merchantID, customerID)
 	if err != nil {
 		return nil, err

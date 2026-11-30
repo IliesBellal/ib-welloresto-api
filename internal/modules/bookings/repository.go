@@ -1057,6 +1057,22 @@ func (r *BookingsRepository) SetBookingSeatedWithOrder(ctx context.Context, merc
 	return err
 }
 
+// AttachBookingCustomerToOrder rattache a la commande le client de la
+// reservation installee sur sa table, si la commande n'en a pas
+// (docs/fidelite-parcours-et-cadeaux.md, C3) : sa fidelite progresse et ses
+// recompenses pourront s'appliquer a la modification. Une commande qui a deja
+// un client n'est jamais modifiee.
+func (r *BookingsRepository) AttachBookingCustomerToOrder(ctx context.Context, merchantID, bookingID, orderID string) error {
+	_, err := dbx.GetDB(ctx, r.database).ExecContext(ctx, `
+        UPDATE orders o
+        SET customer_id = b.customer_id
+        FROM bookings b
+        WHERE o.order_id = ? AND o.merchant_id = ? AND o.customer_id IS NULL
+          AND b.booking_id = ? AND b.merchant_id = o.merchant_id AND b.customer_id IS NOT NULL
+    `, orderID, merchantID, bookingID)
+	return err
+}
+
 // FindSeatedBookingByOrderID retrouve la resa seated liee a une commande
 // (posee par SetBookingSeatedWithOrder). "" est retourne (sans erreur) si
 // aucune resa n'est liee ou si elle n'est plus au statut seated.

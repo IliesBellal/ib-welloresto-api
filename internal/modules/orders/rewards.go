@@ -302,3 +302,109 @@ func customerRewardsSummary(rewards []*models.DBReward, applied map[string]bool)
 	}
 	return out
 }
+
+// loyaltyOutlookStep : étape d'un parcours, pour l'annonce.
+type loyaltyOutlookStep struct {
+	Label          string
+	OrdersRequired int
+	RewardType     string
+	RewardValue    int
+	ValidityDays   int
+	ProductIDs     []string
+}
+
+// loyaltyOutlook : programme de l'établissement et progression du client,
+// pour l'annonce « la prochaine fois » (OrdersRepository.GetLoyaltyOutlook).
+type loyaltyOutlook struct {
+	ID          string
+	Name        string
+	Type        string // orders_count, total_spent, products_count, journey
+	TargetValue int
+	OrderTypes  string
+	RewardType  string
+	RewardValue int
+	ProductIDs  []string
+	Loop        bool
+	Current     int
+	Steps       []loyaltyOutlookStep
+}
+
+// computeNextRewards calcule, pour chaque programme qui compte cette commande,
+// ce qu'elle fera gagner une fois clôturée, ou ce qu'il restera ensuite avant
+// la prochaine récompense. Même incrément que
+// CustomersRepository.UpdateLoyaltyFromOrder : 1 par commande (orders_count,
+// journey), le montant payé (total_spent). products_count n'est pas annoncé.
+func computeNextRewards(programs []loyaltyOutlook, orderType string, ttc int) []models.NextReward {
+	defaultValidity := int(models.RewardValidity.Hours() / 24)
+	out := []models.NextReward{}
+	for _, p := range programs {
+		if !models.RewardAllowsOrderType(p.OrderTypes, orderType) {
+			continue
+		}
+		old := p.Current
+		switch p.Type {
+		case "journey":
+			if len(p.Steps) == 0 {
+				continue
+			}
+			required := make([]int, len(p.Steps))
+			for i, st := range p.Steps {
+				required[i] = st.OrdersRequired
+			}
+			nr := models.NextReward{ProgramID: p.ID, ProgramName: p.Name, RemainingUnit: "orders", Steps: len(p.Steps)}
+			var step int
+			if reached := models.JourneyStepsReached(required, p.Loop, old, old+1); len(reached) > 0 {
+				step = reached[len(reached)-1]
+				nr.Earned = true
+			} else {
+				next, remaining, ok := models.JourneyNextStep(required, p.Loop, old+1)
+				if !ok {
+					continue // parcours terminé
+				}
+				step, nr.Remaining = next, remaining
+			}
+			st := p.Steps[step]
+			nr.Step = step + 1
+			nr.Label = st.Label
+			if nr.Label == "" {
+				nr.Label = p.Name
+			}
+			nr.RewardType = st.RewardType
+			if st.RewardType != "free_product" {
+				v := st.RewardValue
+				nr.RewardValue = &v
+			}
+			nr.ProductIDs = st.ProductIDs
+			nr.ValidityDays = st.ValidityDays
+			out = append(out, nr)
+
+		case "orders_count", "total_spent":
+			if p.TargetValue <= 0 {
+				continue
+			}
+			inc, unit := 1, "orders"
+			if p.Type == "total_spent" {
+				inc, unit = ttc, "cents"
+			}
+			if inc <= 0 {
+				continue
+			}
+			nv := old + inc
+			nr := models.NextReward{
+				ProgramID: p.ID, ProgramName: p.Name, Label: p.Name, RemainingUnit: unit,
+				RewardType: p.RewardType, ProductIDs: p.ProductIDs, ValidityDays: defaultValidity,
+			}
+			if p.RewardType != "free_product" {
+				v := p.RewardValue
+				nr.RewardValue = &v
+			}
+			if nv/p.TargetValue > old/p.TargetValue {
+				nr.Earned = true
+			} else {
+				nr.Remaining = p.TargetValue - nv%p.TargetValue
+			}
+			out = append(out, nr)
+		}
+	}
+	return out
+}

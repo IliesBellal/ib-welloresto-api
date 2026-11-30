@@ -230,6 +230,72 @@ func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 		}
 	})
 
+	t.Run("récompense offerte à la main (sans programme) et « garder pour plus tard »", func(t *testing.T) {
+		other := newCustomer("+33612000083")
+		manual := strconv.FormatInt(mustID("manual reward", `
+			INSERT INTO customer_rewards (customer_id, loyalty_program_id, merchant_id, source, reward_type, reward_value, creation_date)
+			VALUES ($1, NULL, $2, 'manual', 'free_product', 0, now()) RETURNING reward_id`, other, merchantA), 10)
+		mustExec("manual reward product", `INSERT INTO customer_reward_products (reward_id, product_id) VALUES ($1, $2)`, manual, dear)
+		defer func() {
+			_, _ = db.ExecContext(ctx, `DELETE FROM customer_reward_products WHERE reward_id = $1`, manual)
+			_, _ = db.ExecContext(ctx, `DELETE FROM customer_rewards WHERE reward_id = $1`, manual)
+		}()
+
+		resp := price(&models.OrderRequest{OrderType: "IN", Products: cart(), Customer: &models.CustomerRequest{CustomerID: cid(other)}})
+		lines := offeredLines(resp)
+		// Le produit de la récompense (fondant) prime sur ceux d'un programme.
+		if len(lines) != 1 || lines[0].ProductID != dear || *lines[0].RewardID != manual {
+			t.Fatalf("the manual reward must free its own product, got %+v", lines)
+		}
+
+		kept := price(&models.OrderRequest{OrderType: "IN", Products: cart(), Customer: &models.CustomerRequest{CustomerID: cid(other), ExcludedRewardIDs: []string{manual}}})
+		if len(offeredLines(kept)) != 0 || kept.OrderRequest.Order.TTC != 1100 {
+			t.Fatalf("a reward kept for later must not apply, got TTC %d", kept.OrderRequest.Order.TTC)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE customer_rewards SET revoked_at = now() WHERE reward_id = $1`, manual); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		revoked := price(&models.OrderRequest{OrderType: "IN", Products: cart(), Customer: &models.CustomerRequest{CustomerID: cid(other)}})
+		if len(offeredLines(revoked)) != 0 {
+			t.Fatal("a revoked reward must not apply")
+		}
+	})
+
+	t.Run("annonce « la prochaine fois » d'un parcours", func(t *testing.T) {
+		const journeyID = "itest-rwdsrv-journey"
+		mustExec("journey", `
+			INSERT INTO customer_loyalty_programs (id, merchant_id, name, description, type, target_value, reward_type, reward_value, journey_end)
+			VALUES ($1, $2, 'Parcours', 'd', 'journey', 2, 'free_product', 0, 'loop')`, journeyID, merchantA)
+		step1 := mustID("step 1", `
+			INSERT INTO customer_loyalty_program_steps (loyalty_program_id, position, label, orders_required, reward_type, reward_value, validity_days)
+			VALUES ($1, 1, 'Entrée offerte', 1, 'free_product', 0, 30) RETURNING id`, journeyID)
+		mustExec("step 2", `
+			INSERT INTO customer_loyalty_program_steps (loyalty_program_id, position, label, orders_required, reward_type, reward_value, validity_days)
+			VALUES ($1, 2, 'Dessert offert', 1, 'free_product', 0, 60)`, journeyID)
+		mustExec("step 1 product", `INSERT INTO customer_loyalty_program_step_products (step_id, product_id) VALUES ($1, $2)`, step1, cheap)
+		defer func() {
+			_, _ = db.ExecContext(ctx, `DELETE FROM customer_loyalty_program_step_products WHERE step_id IN (SELECT id FROM customer_loyalty_program_steps WHERE loyalty_program_id = $1)`, journeyID)
+			_, _ = db.ExecContext(ctx, `DELETE FROM customer_loyalty_program_steps WHERE loyalty_program_id = $1`, journeyID)
+			_, _ = db.ExecContext(ctx, `DELETE FROM customer_loyalty_programs WHERE id = $1`, journeyID)
+		}()
+
+		resp := price(&models.OrderRequest{OrderType: "IN", Products: cart(), Customer: &models.CustomerRequest{CustomerID: cid(customer)}})
+		var got *models.NextReward
+		for i := range resp.NextRewards {
+			if resp.NextRewards[i].ProgramID == journeyID {
+				got = &resp.NextRewards[i]
+			}
+		}
+		if got == nil || !got.Earned || got.Step != 1 || got.Label != "Entrée offerte" || got.ValidityDays != 30 ||
+			len(got.ProductIDs) != 1 || got.ProductIDs[0] != cheap {
+			t.Fatalf("first order must announce step 1, got %+v (all: %+v)", got, resp.NextRewards)
+		}
+		anonymous := price(&models.OrderRequest{OrderType: "IN", Products: cart()})
+		if len(anonymous.NextRewards) != 0 {
+			t.Fatalf("no announcement without customer, got %+v", anonymous.NextRewards)
+		}
+	})
+
 	t.Run("la récompense qui expire le plus tôt passe d'abord", func(t *testing.T) {
 		soon := newReward(customer, programA, "free_product", "now() + interval '10 days'", false)
 		resp := price(&models.OrderRequest{OrderType: "IN", Products: cart(), Customer: &models.CustomerRequest{CustomerID: cid(customer)}})

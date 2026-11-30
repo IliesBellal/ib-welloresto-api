@@ -472,6 +472,14 @@ func (s *OrdersService) ComputePricing(ctx context.Context, req *models.PricingR
 	// --- Step 13: Estimated distribution time ---
 	estimatedTime, _ := s.ordersRepo.GetEstimatedDistributionTime(ctx, req, countProducts)
 
+	// --- Step 14: Annonce « la prochaine fois » (jamais bloquant) ---
+	var nextRewards []models.NextReward
+	if outlook, err := s.ordersRepo.GetLoyaltyOutlook(ctx, req); err != nil {
+		s.logPricingStageError(ctx, "load_loyalty_outlook", err, zap.String("merchant_id", req.MerchantID))
+	} else if len(outlook) > 0 {
+		nextRewards = computeNextRewards(outlook, req.Order.OrderType, req.Order.TTC)
+	}
+
 	// --- Final response ---
 	return &models.PricingResponse{
 		Status:                      "success",
@@ -481,6 +489,7 @@ func (s *OrdersService) ComputePricing(ctx context.Context, req *models.PricingR
 		NotOrderableReason:          req.NotOrderableReason,
 		MinimumCartForDeliveryOrder: float64(req.MinimumCartForDeliveryOrder),
 		CustomerRewards:             customerRewards,
+		NextRewards:                 nextRewards,
 	}, nil
 }
 
