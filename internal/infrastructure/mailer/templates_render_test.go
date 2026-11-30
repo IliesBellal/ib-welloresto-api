@@ -46,6 +46,12 @@ func templateFixtures() map[string]interface{} {
 			ReviewURL:      "https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4",
 			UnsubscribeURL: "https://scannorder.welloresto.fr/desinscription/avis/abc",
 		},
+		"loyalty_message.html": LoyaltyMessageEmailData{
+			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille", Subject: "Une récompense vous attend",
+			Title: "Merci, Camille !", Sub: "Une récompense vous attend chez " + brand.Name,
+			Rewards: []LoyaltyMessageReward{{Label: "Dessert offert", Until: "jusqu'au 28/01/2027"}},
+			Body:    "Elle s'appliquera toute seule à votre prochaine commande.", UnsubscribeURL: "https://scannorder.welloresto.fr/stop/abc",
+		},
 		"customer_account_statement.html": CustomerAccountEmailData{
 			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille", BalanceLabel: "Ardoise 35,00 €",
 			AmountDue: "35,00 €", PeriodLabel: "du 01/09/2026 au 17/11/2026", PaymentURL: "https://api.welloresto.fr/pay/account/abc",

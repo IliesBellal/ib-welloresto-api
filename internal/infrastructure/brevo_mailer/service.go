@@ -478,6 +478,21 @@ func (b *BrevoMailer) SendReviewRequest(to string, data mailer.ReviewRequestEmai
 	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
 }
 
+// SendLoyaltyMessage envoie un message de fidélité (annonce ou rappel) au nom
+// de l'établissement (docs/fidelite-parcours-et-cadeaux.md §11), de façon
+// synchrone, et renvoie le messageId Brevo.
+func (b *BrevoMailer) SendLoyaltyMessage(to string, data mailer.LoyaltyMessageEmailData) (string, error) {
+	html, err := b.renderTemplate("loyalty_message.html", data)
+	if err != nil {
+		return "", fmt.Errorf("failed to render loyalty message template: %w", err)
+	}
+	subject := data.Subject
+	if data.TestNotice != "" {
+		subject = "[Test] " + subject
+	}
+	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
+}
+
 // renderTemplate parses and executes a template using the mailer package's embedded templates
 func (b *BrevoMailer) renderTemplate(templateName string, data interface{}) (string, error) {
 	// Use the helper function from the mailer package which has access to the embedded FS

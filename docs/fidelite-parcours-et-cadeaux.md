@@ -364,7 +364,92 @@ Après mise à jour de toutes les caisses : `RewardLineInDiscountID = false`.
 
 ### 10.10 Reste à faire
 
-- Lot 4 : avantages permanents (statuts), rappels avant expiration aux clients consentants (D10), statistiques des programmes.
-- Annonce « la prochaine fois » par SMS ou e-mail.
+- ~~Lot 4 : rappels avant expiration aux clients consentants (D10), statistiques des programmes.~~ Fait (§11). Avantages permanents (statuts) : non commencés.
+- ~~Annonce « la prochaine fois » par SMS ou e-mail.~~ Fait (§11), à l'émission de la récompense.
 - Vérifier sur staging une vraie session Stripe Checkout avec une ligne à 0 € (§9.2).
 - `RewardLineInDiscountID = false` après mise à jour des caisses.
+
+## 11. Lot 4 : messages aux clients et statistiques (2026-11-30, non déployé)
+
+Sans les avantages permanents (statuts), laissés de côté.
+
+### 11.1 Messages de fidélité (module `loyaltymessages`, migration 230)
+
+Deux messages, envoyés par la tâche `RunLoyaltyMessages` (toutes les 15 minutes) :
+
+| Message | Quand | Texte (SMS) |
+|---|---|---|
+| **Annonce** | Une récompense vient d'être émise (programme, parcours ou cadeau de l'équipe), depuis moins de 48 h | « Bistro Martin : merci ! A votre prochaine visite : Dessert offert (jusqu'au 28/01). Stop : https://scannorder.welloresto.fr/stop/… » |
+| **Rappel** | Une récompense non utilisée finit dans `reminder_days_before` jours (7 par défaut, 1 à 30), émise depuis plus de 48 h | « Bistro Martin : votre récompense arrive à sa fin : Dessert offert (jusqu'au 28/01). A bientôt ! Stop : … » |
+
+L'e-mail (`loyalty_message.html`) reprend le même contenu aux couleurs de l'établissement, avec le lien « Ne plus recevoir ces messages ».
+
+**Réglages par établissement** (`merchant_loyalty_settings`, back-office : Clients › Fidélité › Messages). **Tout est coupé par défaut** :
+- `announcement_enabled`, `reminder_enabled`, `reminder_days_before` ;
+- `sms_enabled` : **le paramètre d'envoi par SMS** demandé. Il n'existait pas pour la fidélité : seul `merchant_marketing_settings.sms_enabled` existe, réglage général des SMS de l'établissement, **vrai par défaut**. Un SMS de fidélité exige les deux : le réglage de la fidélité, coupé par défaut parce que l'établissement paie chaque SMS, et les SMS de l'établissement. Sans l'un des deux, ou sans mobile valide (pas de fixe), le message part par e-mail.
+- `GET /customers/loyalty-settings` (tous), `PUT` et `POST /customers/loyalty-settings/test` (e-mail de test à l'utilisateur connecté) avec la permission `customers.manage`.
+
+**Règles d'envoi** :
+- **Clients consentants seulement** (`advertising_consent`, D10), y compris pour l'annonce : elle invite à revenir, c'est de la prospection. Jamais une fiche Uber Eats ou Deliveroo, jamais une fiche dont l'e-mail est celui d'un membre de l'équipe (comme pour les demandes d'avis). Établissement suspendu ou résilié : rien.
+- **Un message par client** et par passage, qui regroupe ses récompenses dues. Un lot plein garde le dernier client pour le passage suivant, pour ne pas lui envoyer deux messages.
+- **Plage d'envoi** : du lundi au samedi, de 9 h à 20 h, heure de l'établissement (règle des opérateurs pour le SMS commercial ; jours fériés non gérés). Hors plage, la récompense attend.
+- **Plafond** : pas de rappel si un message de fidélité est parti chez ce client depuis moins de 7 jours (forme proposée de P6 dans `campagnes-marketing.md`). Le rappel attend alors, tant que la récompense n'est pas finie. L'annonce n'a pas de plafond : elle suit une commande du client.
+- **Jamais deux fois** : la ligne `loyalty_messages` et le marquage `announced_at` / `reminded_at` sont écrits dans une transaction, avant l'envoi. Un envoi en échec n'est pas retenté. Un client non consentant ou sans contact est marqué (`skipped_*`) et n'est plus relu.
+- **SMS** : texte en GSM-7 (accents hors alphabet GSM remplacés, emojis retirés) pour rester à 160 caractères par segment ; un message fait souvent 2 segments à cause du lien. Envoyé par `merchantsms.SendTransactional` (type `transactional`, expéditeur de l'établissement, compté dans `merchant_sms_monthly`).
+- **Lien « Stop »** (`/stop/{jeton}` sur ScanNOrder, page `LoyaltyOptOutPage`) : jeton aléatoire de 16 octets, court pour le SMS. Il retire `advertising_consent` de la fiche du client **chez cet établissement seulement** ; « Annuler » le rend. Routes publiques `GET/POST /scannorder/loyalty-messages/{token}[/opt-out|/opt-in]`, 30 requêtes par minute et par visiteur.
+
+**Pourquoi pas le mot-clé STOP** : avec le type `marketing`, Brevo ajoute la mention STOP et met le numéro sur liste noire **pour tout le compte**, partagé par tous les établissements. Un STOP chez un restaurant couperait ses SMS chez tous les autres, et peut-être les SMS de service (§6.1 de `campagnes-marketing.md`). Le lien « Stop » retire l'accord chez un seul établissement. À revoir avec le sous-compte Brevo marketing (P11) et la validation juridique (Q7).
+
+### 11.2 Statistiques (`GET /customers/loyalty-stats?from=&to=`)
+
+Période de 1 à 366 jours (dates incluses, heure de Paris), 90 derniers jours par défaut. Back-office : Clients › Fidélité › Statistiques (30 jours, 90 jours, 12 mois).
+- **Émises, utilisées, expirées, supprimées** sur la période ; **disponibles** aujourd'hui ; **taux d'utilisation** = utilisées / émises.
+- **Coût offert** : lignes des commandes closes de la période qui portent une récompense. Produit offert : son prix de base (`base_price`) ; réduction : sa part (`reward_discount`). Une commande annulée ne compte pas. Les lignes enregistrées avant la migration 228 ou par une caisse qui ne renvoie pas `reward_discount` comptent pour leur écart de prix complet.
+- **Retour à 30 et 60 jours** : parmi les récompenses émises sur la période depuis au moins 30 (60) jours, la part dont le client a passé une nouvelle commande close dans ce délai.
+- **Messages** : annonces et rappels envoyés, par canal, écartés (non consentants, sans contact), en échec.
+- **Par programme**, les cadeaux de l'équipe à part (« Offertes par l'équipe »), un programme supprimé gardant ses chiffres (« Programme supprimé »).
+
+### 11.3 Ordre de déploiement
+
+1. Migration `230_loyalty_messages` (en plus de 226, 228, 229 si elles ne sont pas passées). Sans elle, seuls la tâche (erreur journalisée à chaque passage) et les réglages échouent ; commandes et statistiques fonctionnent.
+2. API, puis ScanNOrder (page `/stop`) avant d'activer un établissement : un lien « Stop » doit fonctionner dès le premier message.
+3. Back-office. Activer établissement par établissement.
+
+### 11.4 Tests
+
+- Unitaires : `loyaltymessages/service_test.go` (plage d'envoi, libellés, SMS en GSM-7 avec lien, mobile ou fixe, regroupement, choix du canal, consentement, plateformes, e-mail de l'équipe, plafond, dimanche, échec non retenté, réglages, désinscription et annulation), `customers/loyalty_stats_test.go` (période, ordre des programmes), `mailer` (gabarit rendu).
+- Intégration Postgres : `TestLoyaltyMessages_Postgres` (sélection des annonces et des rappels, produits offerts, libellé d'étape, passage complet, plafond puis rappel, marquage, lien « Stop »), `TestLoyaltyStats_Postgres` (compteurs, coût offert hors commande annulée, retour à 30 et 60 jours, programmes, messages).
+- Back-office : `loyaltyService.test.ts`. ScanNOrder : `LoyaltyOptOutPage.test.tsx`, `server/app.test.mjs` (`/stop` en noindex, robots.txt).
+
+### 11.5 `RewardLineInDiscountID` : quand et comment le retirer
+
+**Ce qu'il fait.** Interrupteur de transition (`internal/models/reward_compat.go`, `true`). Tant qu'il est vrai, l'API recopie l'identifiant de récompense dans `discount_id` d'une ligne de récompense sans promotion, **dans ses réponses seulement** :
+- calcul du prix : `orders/rewards.go`, `markFreeProductUnit` (produit offert) et `markOrderRewardShare` (part d'une réduction) ;
+- lecture des commandes : `orders/orders_fetcher_builder.go`, `lineDiscountID`.
+
+Il n'est jamais écrit en base : à l'enregistrement, `resolveLineDiscounts` (`order_life_cycle/repository.go`) range l'identifiant dans `reward_id`. Il existe pour les caisses antérieures au champ `rewardId`, qui ne connaissent que `discount_id` : elles s'en servent pour ne pas fusionner la ligne offerte avec une ligne payée du même produit (`cart_merge_mixin.dart`), et pour la renvoyer telle quelle quand elles réenregistrent une commande.
+
+**Quand le retirer.** `rewardId` est entré dans la caisse au build **141** (version 1.7.6+141, commit `a0f128e` du 26/10/2026, présent sur `main`). Il peut passer à `false` quand plus aucune caisse active n'a un build inférieur :
+
+```sql
+SELECT merchant_id, app_version, version_code, MAX(last_used) AS dernier_usage
+FROM users_devices
+WHERE last_used > now() - INTERVAL '30 days'
+  AND version_code IS NOT NULL AND version_code < 141
+GROUP BY 1, 2, 3
+ORDER BY dernier_usage DESC;
+```
+
+(Les postes sans `version_code`, back-office ou anciennes caisses qui ne l'envoient pas, sont à vérifier à part.) ScanNOrder n'en dépend pas : son front lit `reward_id` depuis octobre, et la création ScanNOrder recalcule le prix côté serveur. La borne ne gère pas la fidélité.
+
+**Comment.**
+1. `reward_compat.go` : `false`, déployé seul. Une caisse oubliée se signale par un produit offert facturé ou fusionné, sans rien casser en base.
+2. Après une semaine sans incident : supprimer la constante et ses branches (`markFreeProductUnit` met toujours `DiscountID = nil`, `markOrderRewardShare` ne touche plus `DiscountID`, `lineDiscountID` renvoie la seule remise), les commentaires qui la citent (`create_order_models.go`, `resolveLineDiscounts`) et les tests qui vérifient la recopie (`orders/reward_line_test.go`, `orders/rewards_test.go`).
+3. Plus tard : le cas 3 de `resolveLineDiscounts` (récompense reçue dans `discount_id`) ne sert plus qu'à une très vieille caisse ; il peut partir avec l'étape 2 ou rester comme filet.
+
+**Risque si on le retire maintenant.** Nul pour ScanNOrder, la borne et les caisses de build 141 ou plus. Pour une caisse de build inférieur encore en service :
+- la ligne offerte (0 €) et une ligne payée du même produit ont la même clé : la caisse peut les **fusionner**, donc facturer le produit offert ou appliquer la gratuité à toutes les unités ;
+- en réenregistrant une commande, elle renvoie la ligne à 0 € **sans `reward_id` ni `discount_id`** : l'API ne la rattache plus à la récompense. La récompense est alors **rendue** (plus aucune ligne ne la porte) alors que le client a eu le produit gratuitement : elle peut être offerte une deuxième fois ;
+- l'affichage perd le lien « ligne remisée ».
+Tant que la requête ci-dessus renvoie des lignes, garder `true` : il ne coûte presque rien, et la seule limite connue (un identifiant à la fois remise et récompense de la même commande, attribué à la remise, journalisé) ne touche que ces anciennes caisses.
+
