@@ -60,8 +60,18 @@ type fakeAttrRepo struct {
 	getAttrErr     error
 	createAttrErr  error
 	createOptErr   error
+	linkErr        error
 	createdAttrs   int
 	createdOptions int
+	links          []string // "produit/attribut"
+}
+
+func (f *fakeAttrRepo) LinkAttributeToProduct(_ context.Context, productID, attrID string) error {
+	if f.linkErr != nil {
+		return f.linkErr
+	}
+	f.links = append(f.links, productID+"/"+attrID)
+	return nil
 }
 
 func (f *fakeAttrRepo) GetAttributeIDByModifierGroupID(_ context.Context, _, group string) (*string, error) {
@@ -174,6 +184,73 @@ func TestMapItems_articleInconnu_creeProduitEtMapping(t *testing.T) {
 	}
 	if len(products.created) != 1 || products.byItem["new-1"] != "900" {
 		t.Fatalf("le mapping doit être créé avec le produit : %+v", products.byItem)
+	}
+}
+
+// Commande 4EFF8 (établissement 244) : le groupe « Boisson », déjà mappé, est partagé par
+// deux menus. Chaque produit doit être rattaché au groupe, sinon la commande relue
+// n'affiche pas la boisson choisie.
+func TestMapItems_groupePartage_rattacheAChaqueProduit(t *testing.T) {
+	products := &fakeProductRepo{byItem: map[string]string{"menu-truffiere": "3264", "menu-monsieur": "3266"}}
+	attrs := &fakeAttrRepo{attrs: map[string]string{"Boisson": "attr-boisson"}, options: map[string]string{"coca": "O1", "lipton": "O2"}}
+	s := newTestService(products, &fakeCatalog{}, attrs)
+	order := parseOrder(t, `{"cart": {"items": [
+	  {"id": "menu-truffiere", "title": "Menu La Truffière", "quantity": 1, "price": {"unit_price": {"amount": 2190}},
+	   "selected_modifier_groups": [{"id": "Boisson", "title": "Boisson", "selected_items": [
+	     {"id": "coca", "title": "Coca-Cola", "quantity": 1, "price": {"unit_price": {"amount": 0}}}]}]},
+	  {"id": "menu-monsieur", "title": "Menu Le Monsieur", "quantity": 1, "price": {"unit_price": {"amount": 1790}},
+	   "selected_modifier_groups": [{"id": "Boisson", "title": "Boisson", "selected_items": [
+	     {"id": "lipton", "title": "Lipton Ice Tea", "quantity": 1, "price": {"unit_price": {"amount": 0}}}]}]}]}}`)
+
+	got, err := s.mapUberItemsToOrderProducts(context.Background(), "244", order.Cart.Items)
+
+	if err != nil || len(got) != 2 {
+		t.Fatalf("mapUberItemsToOrderProducts = (%+v, %v)", got, err)
+	}
+	if want := []string{"3264/attr-boisson", "3266/attr-boisson"}; strings.Join(attrs.links, ",") != strings.Join(want, ",") {
+		t.Fatalf("liens = %v, want %v", attrs.links, want)
+	}
+	if attrs.createdAttrs != 0 {
+		t.Fatal("le groupe existe déjà : rien à créer")
+	}
+}
+
+// Un groupe publié depuis le menu WelloResto (mg_<id>) est un groupe du catalogue de
+// l'établissement : l'import ne crée pas de lien, il ne doit pas rattacher de nouveau un
+// groupe que le restaurant a retiré d'un produit.
+func TestMapItems_groupePublieDepuisLeMenu_pasDeLien(t *testing.T) {
+	products := &fakeProductRepo{byItem: map[string]string{"55": "55"}}
+	attrs := &fakeAttrRepo{attrs: map[string]string{"mg_attr-1": "attr-1"}, options: map[string]string{"opt_7": "7"}}
+	s := newTestService(products, &fakeCatalog{}, attrs)
+	order := parseOrder(t, `{"cart": {"items": [{"id": "55", "title": "Burger", "quantity": 1, "price": {"unit_price": {"amount": 1200}},
+	  "selected_modifier_groups": [{"id": "mg_attr-1", "title": "Cuisson", "selected_items": [
+	    {"id": "opt_7", "title": "Saignant", "quantity": 1, "price": {"unit_price": {"amount": 0}}}]}]}]}}`)
+
+	got, err := s.mapUberItemsToOrderProducts(context.Background(), "212", order.Cart.Items)
+
+	if err != nil || len(got) != 1 || got[0].Config == nil {
+		t.Fatalf("got = (%+v, %v), want la ligne avec ses options", got, err)
+	}
+	if len(attrs.links) != 0 {
+		t.Fatalf("liens = %v, want aucun pour un groupe publié depuis le menu", attrs.links)
+	}
+}
+
+// Le lien en échec n'enlève rien à la commande : les options restent structurées
+// (elles sont enregistrées), sans commentaire de repli.
+func TestMapItems_lienEnEchec_laCommandeGardeSesOptions(t *testing.T) {
+	products := &fakeProductRepo{byItem: map[string]string{"pizza-1": "42"}}
+	attrs := &fakeAttrRepo{attrs: map[string]string{"grp-base": "A1"}, options: map[string]string{"opt-tomate": "O1", "opt-creme": "O2"}, linkErr: errors.New("conn reset")}
+	s := newTestService(products, &fakeCatalog{}, attrs)
+	order := parseOrder(t, `{"cart": {"items": [`+itemWithOptions+`]}}`)
+
+	got, err := s.mapUberItemsToOrderProducts(context.Background(), "212", order.Cart.Items)
+
+	if err != nil || len(got) != 1 {
+		t.Fatalf("la commande ne doit pas échouer : (%+v, %v)", got, err)
+	}
+	if p := got[0]; p.Config == nil || len(p.Config.Attributes[0].Options) != 2 || p.Comment != nil {
+		t.Fatalf("ligne = %+v, want les 2 options structurées et aucun commentaire", p)
 	}
 }
 

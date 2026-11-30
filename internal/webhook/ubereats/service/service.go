@@ -68,6 +68,7 @@ type AttributeMappingRepository interface {
 	GetAttributeIDByModifierGroupID(ctx context.Context, merchantID, groupID string) (*string, error)
 	CreateAttributeFromUberGroup(ctx context.Context, merchantID, name, productID string) (string, error)
 	CreateAttributeMapping(ctx context.Context, merchantID, attrID, groupID string) error
+	LinkAttributeToProduct(ctx context.Context, productID, attributeID string) error
 
 	GetOptionIDByUberItemID(ctx context.Context, attributeID, uberItemID string) (*string, error)
 	CreateOptionFromUber(ctx context.Context, attributeID, title string, price int) (string, error)

@@ -161,6 +161,72 @@ passe ensuite. **Ordre indifférent** : avant la migration un groupe inconnu pas
 texte ; après, il est créé et mappé normalement. Aucun index unique à ajouter : le verrou
 remplace celui que j'avais annoncé.
 
+### 5 bis. Options Uber Eats absentes de la commande relue (2026-11-30)
+
+**Constat.** Commande 4EFF8 (id 45496, établissement 244) : deux menus avec le groupe
+Uber « Boisson » (Coca-Cola, Lipton Ice Tea), relue avec `configuration.attributes = []`.
+Vérifié sur la prod : les deux choix sont bien dans `order_item_configuration`, le
+groupe existe et est mappé (`configurable_attributes.product_id = 3264`), mais
+`product_configurable_attribute` n'a **aucune** ligne pour 3264 ni 3266, et aucun
+`marketplace_import_degraded`.
+
+**Cause.** `CreateAttributeFromUberGroup` crée le groupe sans le rattacher au produit.
+`configurable_attributes.product_id` est une colonne héritée que rien ne lit : le lien
+produit ↔ groupe passe par `product_configurable_attribute`, et la lecture des commandes
+(`orders_fetcher_builder.go`, étapes « configuration ») part des groupes du produit.
+Sans lien, les options enregistrées sont invisibles, pour **toutes** les commandes Uber
+Eats avec options, même pour le produit qui a créé le groupe. Un groupe Uber (même
+`modifier_group_id`) sert en plus à plusieurs articles : le lien doit se faire par
+article, pas à la création du groupe. Deliveroo le faisait déjà
+(`ensureProductAttributeLink`).
+
+**Correction.**
+- `mapModifiers` appelle `LinkAttributeToProduct(produit, groupe)` pour chaque groupe
+  trouvé ou créé : `INSERT … ON CONFLICT DO NOTHING`, en dernière position
+  (`num_order`), **`enabled = FALSE`**. La lecture des commandes ne regarde pas
+  `enabled` (les options s'affichent), les menus (caisse, borne, ScanNOrder,
+  publication vers les plateformes) ne lisent que les liens actifs : le catalogue de
+  l'établissement ne change pas. Un lien existant n'est pas modifié.
+- Sauf pour un groupe publié depuis le menu WelloResto (`mg_<id>`,
+  `ubereats.PublishedGroupPrefix`) : c'est un groupe du catalogue, déjà rattaché à ses
+  produits par construction (le menu publié est lu depuis ces liens). Un lien retiré
+  dans le back-office avant la republication ne doit pas revenir à cause d'une
+  commande. La marque de l'attribut ne permet pas ce tri : sur staging, 6 groupes
+  `mg_` pointent vers des attributs `UBER_EATS`.
+- Le webhook Go n'a jamais créé ce lien (`git log -S product_configurable_attribute --
+  internal/webhook/ubereats` est vide) : le défaut touche toutes les commandes Uber Eats
+  avec options passées par un groupe créé par l'import.
+- Échec du lien : la commande garde ses options structurées (elles sont enregistrées),
+  événement `marketplace_import_degraded` avec `what = product_attribute_link`. Le
+  mapping se fait avant la transaction de la commande, en autocommit : un échec
+  n'annule rien.
+- **Pas de rattrapage des commandes passées** (décision d'Ilies, 2026-12-01) : une
+  migration de rattrapage a été écrite puis abandonnée, pour ne pas créer de données en
+  prod à partir de l'historique. Les commandes déjà passées restent sans options à la
+  relecture (elles sont enregistrées dans `order_item_configuration`). Une commande
+  future dont l'article réutilise un groupe déjà lié s'affiche complète ; le lien se
+  crée à la première commande qui passe par le couple article + groupe.
+- Aucune migration, aucun ordre de déploiement : le correctif prend effet au
+  déploiement de l'API.
+
+**Affichage.** Le groupe partagé porte toutes les options vues pour ce groupe chez
+l'établissement : la commande relue affiche toutes ces options, les choisies marquées
+`selected`. Même comportement que Deliveroo.
+
+**Contrôle en prod après déploiement** (lien créé pour les nouvelles commandes) :
+
+```sql
+SELECT o.order_id, o.creation_date, oi.product_id, oic.configuration_attribute_id,
+       (p.product_id IS NOT NULL) AS lie
+FROM orders o
+JOIN orderitems oi ON oi.order_id = o.order_id
+JOIN order_item_configuration oic ON oic.order_item_id = oi.order_item_id
+LEFT JOIN product_configurable_attribute p
+  ON p.product_id = oi.product_id::text AND p.configurable_attribute_id = oic.configuration_attribute_id
+WHERE o.brand = 'UBER_EATS'
+ORDER BY o.order_id DESC LIMIT 50;
+```
+
 ## 6. Lot 5 — le client ne bloque plus la commande (fait)
 
 - **Client facultatif.** Pour Uber Eats et Deliveroo, si l'enregistrement du client
@@ -278,6 +344,16 @@ logiciel. Si Uber l'a payée, le versement apparaît dans le relevé Uber.
   repli unique ; option dont le mapping échoue : aucune option orpheline et commande
   créée ; client non enregistrable : commande créée sans client, nom dans le
   commentaire, et erreur inchangée hors plateforme ; numéro temporaire enregistré.
+- §5 bis : groupe partagé par deux menus (commande 4EFF8) → un lien par produit ; groupe
+  `mg_` publié depuis le menu → aucun lien ; lien en échec → commande avec ses options,
+  sans commentaire (mutation vérifiée : sans l'appel, le test échoue).
+- §5 bis, intégration Postgres (exécutée sur staging le 2026-12-01) : commande 4EFF8 de
+  bout en bout (mapping → `orderitems` + `order_item_configuration` → relecture par
+  `GetOrdersByIDs`, le code de `GET /orders/{id}`) : chaque ligne a son groupe Boisson et
+  sa boisson choisie ; deux liens désactivés, aucun de plus à la deuxième commande.
+  Mutation vérifiée : sans le lien, la relecture donne `configuration = []`, comme en
+  prod. Aussi : un seul lien malgré 8 commandes simultanées ; groupe déjà mappé rattaché
+  au produit de la commande.
 - `idempotency` : succès puis doublon ignoré ; **échec puis nouvelle tentative traitée** ;
   panique ; doublon simultané ; Redis indisponible ; sans Redis.
 - `order_life_cycle` : texte de l'avertissement de rupture ; `IsMarketplaceBrand`.
@@ -310,3 +386,8 @@ logiciel. Si Uber l'a payée, le versement apparaît dans le relevé Uber.
 | 2026-11-07 | Annulation refusée ou en échec : clôture comme avant, diagnostic `payment_cancel_skipped` | la clôture ne doit jamais régresser ; un paiement sur registre fermé ne peut pas être annulé (lot C) |
 | 2026-11-07 | Commandes déjà closes non corrigées (dont 42077) | leur clôture journalière est scellée ; l'écart se régularise en comptabilité |
 | 2026-11-07 | Livraison échouée = annulation, même si Uber paie parfois | la réponse lue ne dit pas si le restaurant est payé ; cohérent avec le classement existant |
+| 2026-11-30 | Lien produit ↔ groupe Uber à chaque article, `ON CONFLICT DO NOTHING` | un groupe Uber sert à plusieurs articles ; ne pas réactiver un lien désactivé par le restaurant |
+| 2026-11-30 | Pas de lien pour un groupe `mg_` (menu publié) | ses liens sont gérés dans le back-office ; un lien retiré ne doit pas revenir |
+| 2026-11-30 | Lien en échec = événement de diagnostic, pas de repli en texte | les options sont enregistrées ; seul l'affichage manque |
+| 2026-12-01 | Lien créé désactivé (`enabled = FALSE`) | la lecture des commandes l'utilise, les menus l'ignorent : aucun effet sur le catalogue |
+| 2026-12-01 | Pas de rattrapage des commandes passées (migration abandonnée) | ne pas créer de données en prod à partir de l'historique (Ilies) |
