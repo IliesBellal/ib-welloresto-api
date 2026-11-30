@@ -6279,3 +6279,16 @@ Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) 
 
 Déploiement : migrations 226, 228, 229, puis API, puis les applications, puis 227. Statut : poussé sur les branches `staging` du back-office, de la caisse et de ScanNOrder ; API commitée sur `staging`, poussée après passage des migrations sur la base de staging.
 
+
+### Type d'établissement et consentement marketing modifiables au back-office (2026-11-30)
+
+Deux données choisies à l'inscription n'étaient plus modifiables ensuite.
+
+- **Type d'établissement** = `merchant.preset_code` (traditional, brasserie, pizzeria, fast_food, snack, bakery), exposé en `info.establishment_type` par `GET /pos/settings` et modifiable par `PATCH /pos/settings`, dans Paramètres > Établissement. Écarté : une nouvelle colonne `establishment_type`. Aucun code ne relit `preset_code` après l'inscription, donc le modifier ne réapplique pas le préréglage ; `preset_version` reste la version appliquée à l'inscription (commentaires de colonne : migration 230, sans effet sur le code).
+  - Vide = inchangé : le back-office renvoie tout le bloc `info`, y compris pour un établissement sans type (créé avant le parcours d'inscription). Un type ne s'efface pas.
+  - Code inconnu ou inactif dans `merchant_presets` : 400 `invalid_input`.
+  - `MerchantSettings.PresetCode` n'est jamais lu depuis le JSON : le bloc brut `merchant` du PATCH contournerait la validation.
+  - Le référencement ScanNOrder n'utilise pas ce type, seulement `scannorder_settings.seo_cuisine_type` (modifiable dans la page de référencement). Les deux restent séparés : format d'un côté (statistiques, baromètre), cuisine publiée de l'autre.
+- **Consentement marketing** = `users.accepts_marketing`, exposé et modifiable par `GET` / `PATCH /users/profile`, interrupteur « Conseils et actualités » dans Mon profil, enregistré dès le clic (un consentement se retire aussi simplement qu'il se donne, RGPD art. 7.3). Aucun envoi de l'API ne le lit aujourd'hui : les campagnes de [campagnes-marketing.md](campagnes-marketing.md) vont d'un établissement vers ses clients. Tout envoi marketing de Wello Resto aux restaurateurs devra filtrer `accepts_marketing = true`.
+
+Tests : `TestPOSService_EstablishmentType_Postgres` (vide ignoré, code valide, code inconnu refusé, bloc `merchant` sans effet, `preset_version` intact) et `TestUsersRepository_Postgres` (consentement donné, retiré, non touché par une autre mise à jour), passés sur staging. Back-office : `tsc`, `vitest` (413) et build. Statut : non commité.

@@ -460,7 +460,8 @@ func (r *UsersRepository) GetUserProfile(ctx context.Context, userID string) (*m
 	db := dbx.GetDB(ctx, r.database)
 
 	query := `
-		SELECT first_name, last_name, email, tel, address, street, city, zip_code, country, lat, lng, profile_picture, mfa_type, email_verified_at, tel_verified_at
+		SELECT first_name, last_name, email, tel, address, street, city, zip_code, country, lat, lng, profile_picture, mfa_type, email_verified_at, tel_verified_at,
+		       accepts_marketing
 		FROM users
 		WHERE user_id = ?
 		LIMIT 1
@@ -470,6 +471,7 @@ func (r *UsersRepository) GetUserProfile(ctx context.Context, userID string) (*m
 	var address, street, city, postalCode, country, avatar, mfaType sql.NullString
 	var lat, lng sql.NullFloat64
 	var emailVerifiedAt, phoneVerifiedAt sql.NullTime
+	var acceptsMarketing bool
 
 	if err := db.QueryRowContext(ctx, query, userID).Scan(
 		&firstName,
@@ -487,6 +489,7 @@ func (r *UsersRepository) GetUserProfile(ctx context.Context, userID string) (*m
 		&mfaType,
 		&emailVerifiedAt,
 		&phoneVerifiedAt,
+		&acceptsMarketing,
 	); err != nil {
 		return nil, err
 	}
@@ -507,6 +510,8 @@ func (r *UsersRepository) GetUserProfile(ctx context.Context, userID string) (*m
 		MFAType:       nullableString(mfaType),
 		EmailVerified: emailVerifiedAt.Valid,
 		PhoneVerified: phoneVerifiedAt.Valid,
+
+		AcceptsMarketing: acceptsMarketing,
 	}
 
 	return resp, nil
@@ -581,6 +586,10 @@ func (r *UsersRepository) UpdateUserProfile(ctx context.Context, userID string, 
 	if req.MFAType != nil {
 		updates = append(updates, "mfa_type = ?")
 		args = append(args, *req.MFAType)
+	}
+	if req.AcceptsMarketing != nil {
+		updates = append(updates, "accepts_marketing = ?")
+		args = append(args, *req.AcceptsMarketing)
 	}
 
 	if len(updates) == 0 {

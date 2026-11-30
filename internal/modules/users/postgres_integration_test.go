@@ -258,6 +258,26 @@ func TestUsersRepository_Postgres(t *testing.T) {
 		t.Fatal("expected email_verified to be reset after email change")
 	}
 
+	// Consentement marketing : donné puis retiré depuis Mon profil ; une mise
+	// à jour qui ne le porte pas le laisse tel quel.
+	for _, want := range []bool{true, false} {
+		if err := repo.UpdateUserProfile(ctx, userID, &models.UpdateUserProfileRequest{AcceptsMarketing: boolPtr(want)}); err != nil {
+			t.Fatalf("UpdateUserProfile(accepts_marketing=%v): %v", want, err)
+		}
+		if p, err := repo.GetUserProfile(ctx, userID); err != nil || p.AcceptsMarketing != want {
+			t.Fatalf("accepts_marketing = %v (err %v), want %v", p != nil && p.AcceptsMarketing, err, want)
+		}
+	}
+	if err := repo.UpdateUserProfile(ctx, userID, &models.UpdateUserProfileRequest{AcceptsMarketing: boolPtr(true)}); err != nil {
+		t.Fatalf("UpdateUserProfile(accepts_marketing=true): %v", err)
+	}
+	if err := repo.UpdateUserProfile(ctx, userID, &models.UpdateUserProfileRequest{City: strPtr("Lyon")}); err != nil {
+		t.Fatalf("UpdateUserProfile(city): %v", err)
+	}
+	if p, err := repo.GetUserProfile(ctx, userID); err != nil || !p.AcceptsMarketing {
+		t.Fatalf("accepts_marketing changed by an unrelated update (err %v)", err)
+	}
+
 	verif, err := repo.GetUserVerificationStatus(ctx, userID)
 	if err != nil {
 		t.Fatalf("GetUserVerificationStatus failed against postgres: %v", err)
