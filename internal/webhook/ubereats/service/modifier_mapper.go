@@ -8,6 +8,7 @@ import (
 
 	"welloresto-api/internal/helpers"
 	ordersModels "welloresto-api/internal/models"
+	"welloresto-api/internal/modules/ubereats"
 	ueModels "welloresto-api/internal/webhook/ubereats/models"
 )
 
@@ -43,6 +44,20 @@ func (s *Service) mapModifiers(ctx context.Context, merchantID, productID string
 		if attrID == "" {
 			degraded = append(degraded, optionsLine(group, group.SelectedItems))
 			continue
+		}
+
+		// Groupe créé par l'import (menu géré chez Uber) : il doit être rattaché à ce
+		// produit, sinon la commande relue n'affiche pas ses options. Un groupe Uber sert
+		// à plusieurs articles, le lien se fait donc à chaque article, pas seulement à la
+		// création du groupe. Un échec ne fait pas perdre la commande : les options
+		// restent enregistrées et le lien se crée à la commande suivante.
+		// Un groupe publié depuis le menu WelloResto (mg_<id>) appartient au catalogue
+		// de l'établissement, déjà rattaché à ses produits : un lien retiré depuis dans
+		// le back-office ne doit pas revenir à cause d'une commande.
+		if !strings.HasPrefix(group.ID, ubereats.PublishedGroupPrefix) {
+			if err := s.attributeMappingRepo.LinkAttributeToProduct(ctx, productID, attrID); err != nil {
+				recordDegraded(ctx, merchantID, "product_attribute_link", group.ID, group.Title, err)
+			}
 		}
 
 		var options []ordersModels.ConfigurationOption

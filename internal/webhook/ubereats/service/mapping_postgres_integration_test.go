@@ -42,6 +42,7 @@ func newMappingFixture(t *testing.T, merchantID string) (*Service, func(q string
 			`DELETE FROM integration_uber_eats_options_mapping WHERE merchant_id = $1`,
 			`DELETE FROM integration_uber_eats_attributes_mapping WHERE merchant_id = $1`,
 			`DELETE FROM integration_uber_eats_products_mapping WHERE merchant_id = $1`,
+			`DELETE FROM product_configurable_attribute WHERE configurable_attribute_id IN (SELECT id FROM configurable_attributes WHERE merchant_id = $1)`,
 			`DELETE FROM configurable_attribute_options WHERE configurable_attribute_id IN (SELECT id FROM configurable_attributes WHERE merchant_id = $1)`,
 			`DELETE FROM configurable_attributes WHERE merchant_id = $1`,
 			`DELETE FROM products WHERE merchant_id = $1`,
@@ -150,6 +151,12 @@ func TestUberMapping_Concurrent_Postgres(t *testing.T) {
 			count(`SELECT count(*) FROM integration_uber_eats_options_mapping WHERE merchant_id = $1`, merchantID) != 1 {
 			t.Errorf("groupe ou option créés en double : %d groupes", attrs)
 		}
+		// Un seul lien produit ↔ groupe malgré 8 commandes simultanées (ON CONFLICT).
+		if n := count(`SELECT count(*) FROM product_configurable_attribute pca
+			JOIN configurable_attributes ca ON ca.id = pca.configurable_attribute_id
+			WHERE ca.merchant_id = $1`, merchantID); n != 1 {
+			t.Errorf("%d liens produit ↔ groupe, want 1 (sinon la commande relue n'a pas ses options)", n)
+		}
 		var name, title string
 		if err := s.db.QueryRowContext(ctx, `SELECT name, title FROM configurable_attributes WHERE merchant_id = $1`, merchantID).Scan(&name, &title); err != nil {
 			t.Fatal(err)
@@ -218,5 +225,10 @@ func TestUberMapping_OptionFailure_Postgres(t *testing.T) {
 	}
 	if after := count(`SELECT count(*) FROM configurable_attribute_options WHERE configurable_attribute_id = '9100001'`); after != before {
 		t.Fatalf("une option orpheline a été laissée (%d avant, %d après)", before, after)
+	}
+	// Le groupe déjà mappé (rattaché au produit d'amorce) est rattaché au produit de la
+	// commande : c'est le cas du groupe Uber partagé par plusieurs articles.
+	if n := count(`SELECT count(*) FROM product_configurable_attribute WHERE configurable_attribute_id = '9100001' AND product_id = $1`, got[0].ProductID); n != 1 {
+		t.Fatalf("%d lien entre le produit %s et le groupe déjà mappé, want 1", n, got[0].ProductID)
 	}
 }

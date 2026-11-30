@@ -116,6 +116,32 @@ func (r *AttributeMappingRepository) CreateAttributeMapping(ctx context.Context,
 	return err
 }
 
+// LinkAttributeToProduct rattache le groupe au produit (product_configurable_attribute),
+// en dernière position. Sans ce lien, la lecture des commandes (qui part des groupes du
+// produit) ne retrouve pas les options choisies, pourtant enregistrées dans
+// order_item_configuration. configurable_attributes.product_id ne suffit pas : c'est
+// une colonne héritée que rien ne lit, et un groupe Uber (« Boisson ») sert à plusieurs
+// articles.
+//
+// Le lien est créé désactivé : la lecture des commandes ne regarde pas enabled (les
+// options s'affichent), alors que les menus (caisse, borne, ScanNOrder, publication
+// vers les plateformes) ne lisent que les liens actifs. Le catalogue de l'établissement
+// ne change donc pas. Un lien existant n'est pas modifié.
+func (r *AttributeMappingRepository) LinkAttributeToProduct(ctx context.Context, productID, attributeID string) error {
+	db := dbx.GetDB(ctx, r.database)
+
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO product_configurable_attribute (product_id, configurable_attribute_id, num_order, enabled)
+		SELECT ?, ?, COALESCE(MAX(num_order) + 1, 0), FALSE
+		FROM product_configurable_attribute WHERE product_id = ?
+		ON CONFLICT (configurable_attribute_id, product_id) DO NOTHING
+	`, productID, attributeID, productID)
+	if err != nil {
+		logger.FromContext(ctx).Error("Error linking Uber attribute to product: " + err.Error())
+	}
+	return err
+}
+
 // ---- Options ----
 func (r *AttributeMappingRepository) GetOptionIDByUberItemID(ctx context.Context, attributeID, uberItemID string) (*string, error) {
 	db := dbx.GetDB(ctx, r.database)

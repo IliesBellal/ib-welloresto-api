@@ -30,8 +30,13 @@ const (
 	PublishedMenuID = "main"
 
 	optionItemPrefix = "opt_"
-	groupPrefix      = "mg_"
+	groupPrefix      = PublishedGroupPrefix
 	categoryPrefix   = "cat-"
+
+	// PublishedGroupPrefix : préfixe des groupes d'options publiés depuis le menu
+	// WelloResto. Un tel groupe est un groupe du catalogue de l'établissement, déjà
+	// rattaché à ses produits : l'import des commandes ne touche pas à ses liens.
+	PublishedGroupPrefix = "mg_"
 
 	// uberLocale : langue des textes (clé « translations »).
 	uberLocale = "fr_fr"
