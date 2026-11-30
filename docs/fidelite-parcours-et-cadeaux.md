@@ -373,7 +373,7 @@ Après mise à jour de toutes les caisses : `RewardLineInDiscountID = false`.
 
 Sans les avantages permanents (statuts), laissés de côté.
 
-### 11.1 Messages de fidélité (module `loyaltymessages`, migration 230)
+### 11.1 Messages de fidélité (module `loyaltymessages`, migration 231)
 
 Deux messages, envoyés par la tâche `RunLoyaltyMessages` (toutes les 15 minutes) :
 
@@ -411,7 +411,7 @@ Période de 1 à 366 jours (dates incluses, heure de Paris), 90 derniers jours p
 
 ### 11.3 Ordre de déploiement
 
-1. Migration `230_loyalty_messages` (en plus de 226, 228, 229 si elles ne sont pas passées). Sans elle, seuls la tâche (erreur journalisée à chaque passage) et les réglages échouent ; commandes et statistiques fonctionnent.
+1. Migration `231_loyalty_messages` (en plus de 226, 228, 229, 230 si elles ne sont pas passées). Sans elle, seuls la tâche (erreur journalisée à chaque passage) et les réglages échouent ; commandes et statistiques fonctionnent.
 2. API, puis ScanNOrder (page `/stop`) avant d'activer un établissement : un lien « Stop » doit fonctionner dès le premier message.
 3. Back-office. Activer établissement par établissement.
 

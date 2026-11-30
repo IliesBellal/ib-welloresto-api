@@ -11,14 +11,14 @@ import (
 	"welloresto-api/internal/database/dbx/pgtest"
 )
 
-// Statistiques de la fidélité contre le vrai schéma (migrations 228 à 230).
+// Statistiques de la fidélité contre le vrai schéma (migrations 228 à 231).
 func TestLoyaltyStats_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
 
 	var ready bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('loyalty_messages') IS NOT NULL`).Scan(&ready); err != nil || !ready {
-		t.Skip("migration 230 non appliquée sur cette base")
+		t.Skip("migration 231 non appliquée sur cette base")
 	}
 
 	const merchantID = "999951"

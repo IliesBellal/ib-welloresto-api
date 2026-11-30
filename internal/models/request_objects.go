@@ -757,6 +757,11 @@ type MerchantSettings struct {
 	IsActive       *bool    `json:"is_active,omitempty"`
 	CreationDate   *string  `json:"creation_date,omitempty"`
 	WebSite        *string  `json:"web_site,omitempty"`
+	// PresetCode : merchant.preset_code, le type d'établissement. Jamais lu
+	// depuis le JSON (le bloc brut "merchant" du PATCH /pos/settings
+	// contournerait la validation) : seul info.establishment_type, validé par
+	// POSService.UpdateMerchantSettings, le renseigne.
+	PresetCode *string `json:"-"`
 }
 type UpdateMerchantSettingsRequest struct {
 	Merchant          *MerchantSettings           `json:"merchant,omitempty"`
@@ -822,6 +827,11 @@ type POSSettingsInfo struct {
 	TextColor    string  `json:"text_color"`
 	IsOpen       bool    `json:"is_open"`
 	LogoURL      string  `json:"logo_url"`
+	// EstablishmentType : type d'établissement (merchant.preset_code), choisi à
+	// l'inscription puis modifiable : traditional, brasserie, pizzeria,
+	// fast_food, snack, bakery (merchant_presets actifs). Vide si jamais
+	// renseigné (établissement créé avant le parcours d'inscription).
+	EstablishmentType string `json:"establishment_type"`
 }
 
 type POSSettingsInfoPatch struct {
@@ -841,6 +851,10 @@ type POSSettingsInfoPatch struct {
 	PrimaryColor *string  `json:"primary_color,omitempty"`
 	TextColor    *string  `json:"text_color,omitempty"`
 	IsOpen       *bool    `json:"is_open,omitempty"`
+	// EstablishmentType : vide = inchangé (le back-office renvoie tout le bloc
+	// info, y compris pour un établissement sans type) ; sinon un code
+	// merchant_presets actif, sous peine de 400.
+	EstablishmentType *string `json:"establishment_type,omitempty"`
 }
 
 type POSSettingsTimings struct {
@@ -984,6 +998,10 @@ type UserProfileResponse struct {
 	MFAType       string  `json:"mfa_type"`
 	EmailVerified bool    `json:"email_verified"`
 	PhoneVerified bool    `json:"phone_verified"`
+	// AcceptsMarketing : users.accepts_marketing, consentement aux conseils et
+	// actualités de Wello Resto, donné (ou non) à l'inscription et retirable à
+	// tout moment depuis Mon profil.
+	AcceptsMarketing bool `json:"accepts_marketing"`
 }
 
 type UpdateUserProfileRequest struct {
@@ -999,6 +1017,7 @@ type UpdateUserProfileRequest struct {
 	Lat        *float64 `json:"lat,omitempty"`
 	Lng        *float64 `json:"lng,omitempty"`
 	MFAType    *string  `json:"mfa_type,omitempty"`
+	AcceptsMarketing *bool `json:"accepts_marketing,omitempty"`
 }
 
 type UpdatePasswordRequest struct {
