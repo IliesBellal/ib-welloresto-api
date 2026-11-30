@@ -581,7 +581,7 @@ func (r *OrdersFetcher) FetchAndBuildOrders(ctx context.Context, merchantID stri
 				Price:                        unitBasePrice(basePrice, price),
 				PriceTakeAway:               &priceTakeAway.Int64,
 				PriceDelivery:                &priceDelivery.Int64,
-				DiscountID:                   lineDiscountID(discountID, rewardID),
+				DiscountID:                   helpers.NullInt64ToPtr(discountID),
 				RewardID:                     helpers.NullInt64ToPtr(rewardID),
 				DiscountName:                 helpers.NullStringToPtr(discountName),
 				DiscountedPrice:              lineDiscountedPrice(basePrice, price, discountID, rewardID),
@@ -1084,17 +1084,6 @@ func lineDiscountedPrice(basePrice, price, discountID, rewardID sql.NullInt64) *
 		return &paid
 	}
 	return nil
-}
-
-// lineDiscountID est le discount_id renvoyé pour une ligne de commande : la
-// remise, et — tant que models.RewardLineInDiscountID vaut true — à défaut
-// l'identifiant de sa récompense « produit offert », que les POS pas encore
-// à jour rechargent dans discount_id (clé de fusion des lignes du panier).
-func lineDiscountID(discountID, rewardID sql.NullInt64) *int64 {
-	if !discountID.Valid && models.RewardLineInDiscountID {
-		return helpers.NullInt64ToPtr(rewardID)
-	}
-	return helpers.NullInt64ToPtr(discountID)
 }
 
 func nullInt64ToIntPtr(v sql.NullInt64) *int {

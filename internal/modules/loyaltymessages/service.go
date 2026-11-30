@@ -69,8 +69,8 @@ func NewService(repo *Repository, mail Mailer, sms SMSSender, brands BrandResolv
 	}
 }
 
-// tokenPattern : jeton du lien « ne plus recevoir » (16 octets en base64url,
-// court pour tenir dans un SMS).
+// tokenPattern : jeton du lien « ne plus recevoir » des e-mails (16 octets en
+// base64url). Un SMS n'a pas de lien : son jeton ne sert qu'à l'unicité.
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{20,64}$`)
 
 func newToken() (string, error) {
@@ -81,8 +81,8 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// stopURL : page ScanNOrder « ne plus recevoir », hors slug (elle fonctionne
-// pour un établissement sans ScanNOrder).
+// stopURL : page ScanNOrder « ne plus recevoir » des e-mails, hors slug
+// (elle fonctionne pour un établissement sans ScanNOrder).
 func (s *Service) stopURL(token string) string {
 	return s.baseURL + "/stop/" + url.PathEscape(token)
 }
@@ -145,7 +145,7 @@ func (s *Service) SaveSettings(ctx context.Context, merchantID string, settings 
 // sous le plafond de fréquence, la récompense attend le passage suivant.
 func (s *Service) Run(ctx context.Context) (RunResult, error) {
 	var res RunResult
-	if s.baseURL == "" || (s.mail == nil && s.sms == nil) {
+	if !s.emailReady() && s.sms == nil {
 		return res, ErrNotConfigured
 	}
 	now := s.now()
@@ -194,6 +194,12 @@ func groupByCustomer(due []dueReward) [][]dueReward {
 	return out
 }
 
+// emailReady : e-mail possible (mailer et adresse ScanNOrder du lien « ne
+// plus recevoir »).
+func (s *Service) emailReady() bool {
+	return s.mail != nil && s.baseURL != ""
+}
+
 // channelFor choisit le canal : SMS si l'établissement l'a activé (fidélité
 // et SMS de l'établissement) et que le client a un mobile, sinon e-mail.
 func (s *Service) channelFor(c dueReward) (channel, to string) {
@@ -202,7 +208,7 @@ func (s *Service) channelFor(c dueReward) (channel, to string) {
 			return ChannelSMS, phone
 		}
 	}
-	if s.mail != nil && !c.StaffEmail {
+	if s.emailReady() && !c.StaffEmail {
 		if email := validEmail(c.Email); email != "" {
 			return ChannelEmail, email
 		}
@@ -259,7 +265,7 @@ func (s *Service) handle(ctx context.Context, kind string, rewards []dueReward, 
 	var messageID string
 	var sendErr error
 	if channel == ChannelSMS {
-		sendErr = s.sms.SendTransactional(ctx, c.MerchantID, to, smsText(kind, c.MerchantName, rewards, loc, s.stopURL(token)))
+		sendErr = s.sms.SendTransactional(ctx, c.MerchantID, to, smsText(kind, c.MerchantName, rewards, loc))
 	} else {
 		data := emailContent(kind, c.FirstName, c.MerchantName, rewards, loc)
 		data.Brand = s.brand(ctx, c.MerchantID, c.MerchantName)
