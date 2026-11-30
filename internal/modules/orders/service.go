@@ -723,6 +723,12 @@ func (s *OrdersService) generateProductKey(p models.OrderProductPayload) string 
 	if p.RewardID != nil {
 		rewardID = "|reward:" + *p.RewardID
 	}
+	// Deux unités d'un même produit qui reçoivent une part différente d'une
+	// réduction de fidélité restent sur deux lignes : c'est la seule façon
+	// d'être exact au centime (ticket, TVA, Stripe Checkout).
+	if p.RewardDiscount != nil {
+		rewardID += "|share:" + strconv.Itoa(*p.RewardDiscount)
+	}
 
 	raw := p.ProductID +
 		discountID +
@@ -775,27 +781,35 @@ func applyPromoOptionPrices(sp *models.OrderProductPayload, promoOptions []model
 // (buildSelectedProducts) et les promotions déjà appliquées. Renvoie le
 // résumé des récompenses pour la réponse (customer_rewards).
 //
-// Règles (docs/fidelite-parcours-et-cadeaux.md §4) :
+// Règles (docs/fidelite-parcours-et-cadeaux.md §4 et §9) :
 //   - produit offert : une unité par récompense, à 0 €, choisie par
-//     pickFreeProductUnit (la moins chère, d'abord hors promotion, D4). Le
-//     minimum de commande se calcule sans l'unité offerte. Rien n'est ajouté
-//     au panier : sans produit éligible, la récompense reste disponible et
-//     figure non appliquée dans le résumé (suggestion côté caisse et
-//     ScanNOrder) ;
-//   - réduction en montant ou en pourcentage : suspendue tant que
-//     orderLevelRewardsEnabled vaut false (voir rewards.go, C7) ;
+//     pickFreeProductUnit (la moins chère, d'abord hors promotion, D4). Rien
+//     n'est ajouté au panier : sans produit éligible, la récompense reste
+//     disponible et figure non appliquée dans le résumé ;
+//   - réduction en montant ou en pourcentage : une par commande, calculée
+//     après les produits offerts et répartie dans le prix des unités au
+//     prorata de leur montant (allocateOrderReward, D12) ; plus de paiement
+//     REWARD. Le total, la TVA de chaque taux, les lignes Stripe Checkout et
+//     le montant du terminal restent ainsi cohérents ;
+//   - le minimum de commande se calcule sur ce que le client paie encore ;
+//     sur ScanNOrder, la commande garde au moins onlinePaymentMinimum
+//     (paiement Stripe) ;
 //   - au plus max_rewards_per_order récompenses, dans l'ordre de GetRewards.
 func (s *OrdersService) applyRewards(req *models.PricingRequest, products []models.OrderProductPayload, rewards []*models.DBReward) []models.PricingCustomerReward {
 	req.Order.UsedRewards = []*models.UsedReward{}
 	applied := map[string]bool{}
 
-	rewardBaseAmount := s.computeRewardBaseAmount(products)
-	freedAmount := 0         // prix des unités offertes, hors suppléments
-	rewardPaymentAmount := 0 // réductions sur le total (suspendues)
+	floor := 0
+	if req.IsSNO {
+		floor = onlinePaymentMinimum
+	}
+	cart := cartAmount(products)
+	rewarded := 0 // retiré du panier par les récompenses déjà appliquées
 	usedRewardsCount := 0
+	orderLevelApplied := false
 
 	for _, rwd := range rewards {
-		if rwd == nil || rewardBaseAmount <= 0 {
+		if rwd == nil {
 			continue
 		}
 		if !models.RewardAllowsOrderType(rwd.RewardOrderType, req.Order.OrderType) {
@@ -804,6 +818,7 @@ func (s *OrdersService) applyRewards(req *models.PricingRequest, products []mode
 		if rwd.MaxRewardsPerOrder > 0 && usedRewardsCount >= rwd.MaxRewardsPerOrder {
 			continue
 		}
+		toPay := cart - rewarded
 
 		switch {
 		case rwd.RewardType == "free_product":
@@ -811,35 +826,46 @@ func (s *OrdersService) applyRewards(req *models.PricingRequest, products []mode
 			if idx < 0 {
 				continue
 			}
-			unitPrice := effectiveUnitPrice(products[idx])
-			if rwd.MinOrderValue > 0 && rewardBaseAmount-freedAmount-rewardPaymentAmount-unitPrice < rwd.MinOrderValue {
+			left := toPay - effectiveUnitPrice(products[idx])
+			if left < rwd.MinOrderValue || left < floor || left < 0 {
 				continue
 			}
+			rewarded += effectiveUnitPrice(products[idx])
 			markFreeProductUnit(&products[idx], rwd.RewardID)
-			freedAmount += unitPrice
 
-		case orderLevelRewardsEnabled && isOrderLevelReward(rwd.RewardType):
-			if rwd.RewardValue == nil || *rwd.RewardValue <= 0 {
+		case isOrderLevelReward(rwd.RewardType):
+			if orderLevelApplied || rwd.RewardValue == nil || *rwd.RewardValue <= 0 {
 				continue
 			}
-			if rwd.MinOrderValue > 0 && rewardBaseAmount < rwd.MinOrderValue {
+			if toPay <= 0 || toPay < rwd.MinOrderValue {
 				continue
 			}
-			discountAmount := *rwd.RewardValue
+			amount := *rwd.RewardValue
 			if rwd.RewardType != "fixed_discount" {
-				discountAmount = (rewardBaseAmount * (*rwd.RewardValue)) / 100
+				amount = toPay * (*rwd.RewardValue) / 100
 			}
-			if rwd.MaxDiscountValue != nil && discountAmount > *rwd.MaxDiscountValue {
-				discountAmount = *rwd.MaxDiscountValue
+			if rwd.MaxDiscountValue != nil && *rwd.MaxDiscountValue > 0 && amount > *rwd.MaxDiscountValue {
+				amount = *rwd.MaxDiscountValue
 			}
-			remaining := rewardBaseAmount - freedAmount - rewardPaymentAmount
-			if discountAmount > remaining {
-				discountAmount = remaining
+			if amount > toPay-floor {
+				amount = toPay - floor
 			}
-			if discountAmount <= 0 {
+			if amount <= 0 {
 				continue
 			}
-			rewardPaymentAmount += discountAmount
+			shares := allocateOrderReward(products, amount)
+			total := 0
+			for i, share := range shares {
+				if share > 0 {
+					markOrderRewardShare(&products[i], rwd.RewardID, share)
+					total += share
+				}
+			}
+			if total == 0 {
+				continue
+			}
+			rewarded += total
+			orderLevelApplied = true
 
 		default:
 			continue
@@ -850,69 +876,9 @@ func (s *OrdersService) applyRewards(req *models.PricingRequest, products []mode
 		req.Order.UsedRewards = append(req.Order.UsedRewards, &models.UsedReward{RewardID: rwd.RewardID})
 	}
 
-	if rewardPaymentAmount > 0 {
-		added := false
-		for i := range req.Order.Payments {
-			if req.Order.Payments[i].MOP == "REWARD" {
-				req.Order.Payments[i].Amount += rewardPaymentAmount
-				added = true
-				break
-			}
-		}
-		if !added {
-			req.Order.Payments = append(req.Order.Payments, models.PaymentPayload{
-				Amount: rewardPaymentAmount,
-				MOP:    "REWARD",
-			})
-		}
-	}
-
 	return customerRewardsSummary(rewards, applied)
 }
 
-func (s *OrdersService) computeRewardBaseAmount(products []models.OrderProductPayload) int {
-	total := 0
-
-	for _, p := range products {
-		unit := p.Price
-		if p.DiscountedPrice != nil {
-			unit = *p.DiscountedPrice
-		}
-
-		qty := p.Quantity
-		if qty <= 0 {
-			qty = 1
-		}
-
-		lineTotal := unit * qty
-
-		for _, e := range p.Extra {
-			lineTotal += e.Price * qty
-		}
-
-		if p.Config != nil && p.Config.Attributes != nil {
-			for _, attr := range p.Config.Attributes {
-				for _, opt := range attr.Options {
-					optionQty := opt.Quantity
-					if opt.Selected && optionQty == 0 {
-						optionQty = 1
-					}
-					if optionQty > 0 {
-						lineTotal += opt.ExtraPrice * optionQty * qty
-					}
-				}
-			}
-		}
-
-		total += lineTotal
-	}
-
-	if total < 0 {
-		return 0
-	}
-
-	return total
-}
 
 func (s *OrdersService) groupProducts(products []models.OrderProductPayload) []models.OrderProductPayload {
 	out := []models.OrderProductPayload{}

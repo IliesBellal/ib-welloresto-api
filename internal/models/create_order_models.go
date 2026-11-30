@@ -133,11 +133,19 @@ type OrderProductPayload struct {
 	Description     *string                  `json:"description,omitempty"`
 	DiscountID      *string                  `json:"discount_id"`
 	DiscountName    *string                  `json:"discount_name"`
-	// RewardID : récompense de fidélité « produit offert » portée par la ligne
+	// RewardID : récompense de fidélité portée par la ligne
 	// (customer_rewards.reward_id), distincte de DiscountID qui ne désigne
-	// qu'une remise. Voir RewardLineInDiscountID pour la transition des POS
-	// qui ne connaissent pas encore ce champ.
-	RewardID        *string                  `json:"reward_id,omitempty"`
+	// qu'une remise. Produit offert : une seule ligne, sans remise.
+	// Réduction en montant ou en % : toutes les lignes qui en reçoivent une
+	// part, une promotion éventuelle restant dans DiscountID. Voir
+	// RewardLineInDiscountID pour la transition des POS qui ne connaissent
+	// pas encore ce champ.
+	RewardID *string `json:"reward_id,omitempty"`
+	// RewardDiscount : part d'une réduction de fidélité en montant ou en %
+	// retirée du prix unitaire de la ligne (centimes, déjà déduite de
+	// DiscountedPrice). Sert à ne pas la compter dans la promotion de la
+	// ligne (discount_redemptions). orderitems.reward_discount.
+	RewardDiscount *int `json:"reward_discount,omitempty"`
 	DelayID         *string                  `json:"delay_id"`
 	ProductName     string                   `json:"product_name"`
 	TvaRate         float64                  `json:"tva_rate"`

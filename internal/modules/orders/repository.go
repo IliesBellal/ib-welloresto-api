@@ -1161,7 +1161,6 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 			WHERE cr.reward_id = ANY(?)
 			  AND cr.customer_id = ?
 			  AND clp.merchant_id = ?
-			  AND cr.reward_type = 'free_product'
 		`, applied, customerID, req.MerchantID)
 		if err != nil {
 			logger.FromContext(ctx).Error(err.Error())
@@ -1217,17 +1216,18 @@ func (r *OrdersRepository) GetRewards(ctx context.Context, req *models.PricingRe
 	return out, nil
 }
 
-// appliedRewardIDs renvoie les récompenses « produit offert » déjà consommées
-// par la commande que la requête est en train de recalculer.
+// appliedRewardIDs renvoie les récompenses déjà consommées par la commande
+// que la requête est en train de recalculer et portées par ses lignes
+// (produit offert, ou réduction répartie sur les lignes).
 //
 // Le POS n'envoie pas l'identifiant de la commande au recalcul, mais l'
 // order_item_id de ses lignes déjà enregistrées : la base dit alors quelle
 // récompense chacune porte (orderitems.reward_id). Rien n'est cru sur parole :
 // la ligne doit appartenir au marchand, la récompense doit avoir été
 // consommée par la commande de cette ligne et appartenir au client de la
-// commande, et seul le produit offert est repris (une réduction en montant ou
-// en pourcentage passe par un paiement REWARD déjà enregistré, qu'un
-// recalcul ne doit pas doubler).
+// commande. Une réduction d'une ancienne commande, passée par un paiement
+// REWARD, n'est portée par aucune ligne : elle n'est pas reprise (le
+// recalcul ne doit pas la doubler).
 func (r *OrdersRepository) appliedRewardIDs(ctx context.Context, req *models.PricingRequest, customerID string) ([]string, error) {
 	itemIDs := positiveIntIDs(req.Order.Products)
 	if len(itemIDs) == 0 {
@@ -1240,7 +1240,6 @@ func (r *OrdersRepository) appliedRewardIDs(ctx context.Context, req *models.Pri
 		WHERE oi.order_item_id = ANY(?)
 		  AND oi.merchant_id = ?
 		  AND cr.customer_id = ?
-		  AND cr.reward_type = 'free_product'
 	`, itemIDs, req.MerchantID, customerID)
 	if err != nil {
 		return nil, err

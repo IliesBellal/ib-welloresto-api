@@ -5,20 +5,19 @@ import (
 	"strconv"
 	"strings"
 
+	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/models"
 )
 
 // Règles des récompenses de fidélité au calcul du prix.
 // Référence : docs/fidelite-parcours-et-cadeaux.md §4 (décisions D3, D4, D7).
 
-// orderLevelRewardsEnabled : les réductions en montant ou en pourcentage
-// (fixed_discount, percent_discount) sont suspendues. Elles passent par un
-// paiement REWARD ajouté à la commande, que ScanNOrder supprime avant
-// l'encaissement (le client payait le plein tarif et perdait sa récompense)
-// et que la caisse n'envoie pas. Tant que la remise n'est pas répartie sur
-// les lignes (C7), elles ne sont ni appliquées ni consommées : le client les
-// garde. Repasser à true avec ce chantier.
-const orderLevelRewardsEnabled = false
+// onlinePaymentMinimum : montant minimal (centimes) qu'une commande ScanNOrder
+// doit garder après ses récompenses. Elle est payée par Stripe Checkout, dont
+// le montant minimal de paiement en euros est 0,50 €. Une commande à 0 €
+// passerait par le parcours « sans paiement » de Stripe, que le webhook de
+// ScanNOrder ne gère pas.
+const onlinePaymentMinimum = 50
 
 // isOrderLevelReward dit si une récompense est une réduction sur le total
 // (montant ou pourcentage), par opposition au produit offert.
@@ -30,13 +29,124 @@ func isOrderLevelReward(rewardType string) bool {
 	return false
 }
 
-// rewardCanApply dit si une récompense de ce type peut être appliquée
-// aujourd'hui par applyRewards.
+// rewardCanApply dit si applyRewards sait appliquer une récompense de ce type.
 func rewardCanApply(rewardType string) bool {
-	if rewardType == "free_product" {
-		return true
+	return rewardType == "free_product" || isOrderLevelReward(rewardType)
+}
+
+// unitAmount : ce que coûte une unité du panier (centimes) — prix après
+// promotion, suppléments et options payantes, comme computeTotals l'additionne
+// (tout au taux de TVA de la ligne).
+func unitAmount(p models.OrderProductPayload) int {
+	amount := effectiveUnitPrice(p)
+	for _, e := range p.Extra {
+		amount += e.Price
 	}
-	return orderLevelRewardsEnabled && isOrderLevelReward(rewardType)
+	if p.Config != nil {
+		for _, a := range p.Config.Attributes {
+			for _, o := range a.Options {
+				if o.Selected {
+					amount += o.ExtraPrice
+				}
+			}
+		}
+	}
+	return amount
+}
+
+// cartAmount : montant des unités du panier (une unité par ligne, découpées
+// par buildSelectedProducts), hors frais de livraison.
+func cartAmount(products []models.OrderProductPayload) int {
+	total := 0
+	for _, p := range products {
+		qty := p.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		total += unitAmount(p) * qty
+	}
+	return total
+}
+
+// allocateOrderReward répartit une réduction en montant ou en pourcentage
+// (centimes) sur les unités du panier, au prorata de ce que coûte chaque
+// unité (unitAmount) : chaque taux de TVA en reçoit sa part, comme les
+// remises de caisse (fiscal.BuildTaxDetails, CGI art. 267) et les promotions
+// des plateformes (marketplacepromo). Aucun taux n'est privilégié.
+//
+// La part d'une unité est plafonnée à son prix après promotion : les
+// suppléments et options payantes ne sont jamais réduits, et aucun prix ne
+// devient négatif. Ce qu'une unité plafonnée ne peut pas absorber est
+// réparti, au même prorata, sur les autres. Au centime près par la méthode du
+// plus grand reste (helpers.AllocateLargestRemainder) : la somme des parts
+// vaut le montant, sauf si les unités ne peuvent pas l'absorber (la somme est
+// alors leur capacité).
+func allocateOrderReward(products []models.OrderProductPayload, amount int) []int {
+	shares := make([]int, len(products))
+	if amount <= 0 {
+		return shares
+	}
+	active := make([]int, 0, len(products))
+	for i, p := range products {
+		if p.RewardID == nil && effectiveUnitPrice(p) > 0 && unitAmount(p) > 0 {
+			active = append(active, i)
+		}
+	}
+	remaining := int64(amount)
+	for remaining > 0 && len(active) > 0 {
+		weights := make([]int64, len(active))
+		for k, i := range active {
+			weights[k] = int64(unitAmount(products[i]))
+		}
+		alloc := helpers.AllocateLargestRemainder(remaining, weights)
+		if alloc == nil {
+			break
+		}
+		overflow := false
+		for k, i := range active {
+			if alloc[k] > int64(effectiveUnitPrice(products[i])) {
+				overflow = true
+				break
+			}
+		}
+		if !overflow {
+			for k, i := range active {
+				shares[i] = int(alloc[k])
+			}
+			return shares
+		}
+		// Les unités dont la part dépasse le prix reçoivent leur prix entier ;
+		// le reste est réparti à nouveau sur les autres.
+		next := active[:0:0]
+		for k, i := range active {
+			if capacity := int64(effectiveUnitPrice(products[i])); alloc[k] >= capacity {
+				shares[i] = int(capacity)
+				remaining -= capacity
+			} else {
+				next = append(next, i)
+			}
+		}
+		active = next
+	}
+	return shares
+}
+
+// markOrderRewardShare retire share du prix de l'unité et l'attribue à la
+// récompense. Une promotion de l'unité reste dans DiscountID ; pendant la
+// transition (models.RewardLineInDiscountID), une unité sans promotion répète
+// aussi la récompense dans discount_id pour les caisses qui ne lisent pas
+// reward_id.
+func markOrderRewardShare(p *models.OrderProductPayload, rewardID string, share int) {
+	price := effectiveUnitPrice(*p) - share
+	p.DiscountedPrice = &price
+	s := share
+	p.RewardDiscount = &s
+	rid := rewardID
+	p.RewardID = &rid
+	if models.RewardLineInDiscountID && p.DiscountID == nil {
+		did := rewardID
+		p.DiscountID = &did
+	}
 }
 
 // sortRewardsByPriority range les récompenses dans l'ordre où applyRewards
@@ -170,8 +280,7 @@ func markFreeProductUnit(p *models.OrderProductPayload, rewardID string) {
 }
 
 // customerRewardsSummary décrit pour la réponse du calcul de prix les
-// récompenses du client qui peuvent s'appliquer aujourd'hui, appliquées ou
-// non (les réductions suspendues n'y figurent pas).
+// récompenses du client, appliquées ou non.
 func customerRewardsSummary(rewards []*models.DBReward, applied map[string]bool) []models.PricingCustomerReward {
 	out := make([]models.PricingCustomerReward, 0, len(rewards))
 	for _, rw := range rewards {

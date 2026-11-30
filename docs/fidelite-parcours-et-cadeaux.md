@@ -1,6 +1,6 @@
 # Fidélité : parcours de récompenses et gestion depuis la fiche client
 
-> Statut : **lot 1 codé dans l'API, non déployé** (2026-11-30, §8). Le reste est en conception (2026-11-28, mis à jour le 2026-11-29). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
+> Statut : **lot 1 codé dans l'API, réductions réparties comprises (C7), non déployé** (2026-11-30, §8 et §9). Le reste est en conception (2026-11-28, mis à jour le 2026-11-29). Document de référence pour les quatre dépôts : API, caisse Flutter, back-office, ScanNOrder.
 > Objectif : remercier le client à chaque commande en lui annonçant sa prochaine récompense (« la prochaine fois, entrée offerte », puis « dessert offert », puis un statut « –10 % »), le reconnaître partout, appliquer ses récompenses sans effort, et permettre à l'équipe de gérer sa fidélité depuis sa fiche.
 > Périmètre ScanNOrder : **sur place et à emporter**. La livraison viendra plus tard.
 
@@ -19,6 +19,7 @@
 | D9 | ScanNOrder : **aucun changement** sur la reconnaissance par le téléphone saisi, sans vérification (risque accepté, `comptes-client.md` §4.3). | 2026-11-29 |
 | D10 | Rappel avant expiration : **seulement aux clients consentants** (`advertising_consent`), sous le plafond de fréquence des campagnes. | 2026-11-29 |
 | D11 | Réductions consommées sur ScanNOrder sans avoir été déduites (C7) : **pas de rattrapage**, on corrige pour l'avenir. | 2026-11-29 |
+| D12 | Réduction en montant ou en % : **posée dans le prix des lignes, au prorata de leur montant**, sans privilégier un taux de TVA (§9). Compatible Stripe dans tous les types de commande. Question d'Ilies (« prioriser les lignes à TVA haute ? ») : non, voir §9.1. | 2026-11-30 |
 
 ## 1. Ce que ça va donner
 
@@ -67,7 +68,7 @@ Après la commande, la page de suivi et le SMS de confirmation affichent « Merc
 | C4 | **Le modèle ne permet ni parcours ni récompense à la main.** Une récompense doit appartenir à un programme : `loyalty_program_id` est obligatoire, et le calcul du prix lit le minimum, le plafond et les produits offerts **dans le programme**. Il n'y a pas d'étapes ordonnées, pas d'avantage permanent, pas de date de fin. | Impossible de créer une récompense depuis la fiche client sans programme. Modifier un programme modifie aussi les récompenses déjà émises. |
 | C5 | **Aucun message « la prochaine fois »** (page de suivi, SMS, ticket). Le hook `useLoyaltyPrograms` de ScanNOrder n'est utilisé nulle part. | Le client ne sait pas qu'il a quelque chose à gagner. |
 | C6 | **Constat erroné, corrigé le 2026-11-30** : `PATCH /customers/{id}/rewards/{reward_id}` vérifie déjà que la récompense appartient au client, fiche active de l'établissement ; seul le commentaire TODO était périmé. Vrai défaut trouvé à la place : remettre une récompense « non utilisée » la laissait rattachée à sa commande (`used_on_order_id`). | Corrigé (§8). |
-| C7 | **Les réductions en montant ou en % ne sont pas de vraies remises.** `applyRewards` les ajoute comme un **paiement `REWARD`**, sans toucher aux lignes ni au total TTC. ScanNOrder vide ensuite les paiements (`order.Payments = []`) mais consomme la récompense (`UsedRewards`). Lecture du code, déjà signalée au §12 de `promotions-moteur-chantier.md`, non reproduite par un test. | Sur ScanNOrder, le client perd sa récompense et paie le plein tarif. Partout, la TVA est calculée sur le prix avant réduction. |
+| C7 | **Corrigé le 2026-11-30 (§9).** **Les réductions en montant ou en % n'étaient pas de vraies remises.** `applyRewards` les ajoute comme un **paiement `REWARD`**, sans toucher aux lignes ni au total TTC. ScanNOrder vide ensuite les paiements (`order.Payments = []`) mais consomme la récompense (`UsedRewards`). Lecture du code, déjà signalée au §12 de `promotions-moteur-chantier.md`, non reproduite par un test. | Sur ScanNOrder, le client perd sa récompense et paie le plein tarif. Partout, la TVA est calculée sur le prix avant réduction. |
 | C8 | **« Produit offert » n'est pas gratuit.** La ligne est facturée `reward_value` centimes, et une valeur de 0 est ignorée (`applyRewards`). Le back-office masque ce champ pour un produit offert et envoie la valeur restée dans le formulaire (10 par défaut). | Un produit « offert » est facturé quelques centimes, ou n'est pas appliqué du tout. |
 
 ## 4. Les règles proposées
@@ -209,35 +210,77 @@ Branche `ccr-d65ab2b1-mldfzk`. Aucune modification de la caisse, du back-office 
 | Minimum de commande | Calculé avec le produit offert | Calculé sans l'unité offerte |
 | Ordre des récompenses | Aléatoire (parcours d'une map) | Déjà sur la commande modifiée, puis celle qui expire le plus tôt, puis la plus ancienne, puis l'identifiant (`sortRewardsByPriority`) |
 | Types de commande | Recherche de sous-chaîne | Mot entier (`models.RewardAllowsOrderType`) |
-| Réductions en montant et en % (C7) | Paiement `REWARD` supprimé par ScanNOrder : client au plein tarif, récompense consommée | **Suspendues** (`orderLevelRewardsEnabled = false`) : ni appliquées ni consommées, le client les garde jusqu'à la vraie remise répartie sur les lignes |
-| Consommation (C1) | D'après `used_rewards` envoyé par le client (vide en caisse) | D'après les lignes : `resolveLineDiscounts` contrôle chaque `reward_id` (client de la commande, programme de l'établissement, produit offert par le programme, une ligne par récompense) puis `consumeLineRewards` consomme. Récompense utilisée ailleurs ou expirée entre-temps : `409 reward_unavailable` en caisse, statut `reward_unavailable` sur ScanNOrder (avant : `error_003`), détecté avant toute écriture |
-| Modification de commande | Rien consommé ni rendu | Une ligne offerte ajoutée consomme sa récompense, une ligne retirée la rend |
+| Réductions en montant et en % (C7) | Paiement `REWARD` supprimé par ScanNOrder : client au plein tarif, récompense consommée | **Posées dans le prix des lignes**, au prorata (§9). Plus de paiement `REWARD` |
+| Consommation (C1) | D'après `used_rewards` envoyé par le client (vide en caisse) | D'après les lignes : `resolveLineDiscounts` contrôle chaque `reward_id` (client de la commande, programme de l'établissement ; produit offert : produit du programme, une seule ligne ; réduction : plusieurs lignes, promotion gardée) puis `consumeLineRewards` consomme une fois. Récompense utilisée ailleurs ou expirée entre-temps : `409 reward_unavailable` en caisse, statut `reward_unavailable` sur ScanNOrder (avant : `error_003`), détecté avant toute écriture |
+| Modification de commande | Rien consommé ni rendu | Une récompense ajoutée est consommée ; une récompense que plus aucune ligne ne porte est rendue (pour une réduction, seulement si des lignes la portaient avant : une ancienne réduction payée en `REWARD` n'est jamais rendue) |
 | Réponse du calcul de prix | — | `customer_rewards` : récompenses du client qui peuvent s'appliquer, `applied`, produits offerts et date de fin (pour la suggestion « Ajouter » / « Choisir ») |
 | ScanNOrder sur place (C2) | Client saisi remplacé par celui de la réservation, ou par aucun | `resolveOrderCustomer`, au calcul en direct et à la création : réservation en cours sur la table, sinon téléphone saisi. Les clients bloqués restent non contrôlés sur place (`docs/CUSTOMER_BLOCKING.md`) |
 | Date de fin (D5, D6) | Aucune | `customer_rewards.expires_at` : 90 jours à l'émission (programme ou avancement manuel), vide pour les récompenses existantes. Exposée par `GET /customers/{id}/loyalty` |
 | Récompense remise « non utilisée » au back-office | Restait rattachée à sa commande | Détachée (`used_on_order_id` vidé) |
 
-Conséquence voulue (D5) : dès la sortie, les récompenses « produit offert » accumulées s'appliquent en caisse et sur ScanNOrder. La caisse les affiche déjà comme une ligne remisée, sans libellé « Offert (fidélité) » tant qu'elle n'est pas mise à jour.
+Conséquence voulue (D5) : dès la sortie, les récompenses accumulées (produits offerts et réductions) s'appliquent en caisse et sur ScanNOrder. La caisse les affiche déjà comme une ligne remisée, sans libellé « Offert (fidélité) » tant qu'elle n'est pas mise à jour.
 
 ### Ordre de déploiement
 
-1. Migration `226_customer_rewards_expires_at` (le code lit la colonne).
+1. Migrations `226_customer_rewards_expires_at` (le code lit la colonne) et `228_orderitems_reward_discount` (le code écrit la colonne).
 2. Code.
 3. Migration `227_drop_automatically_add_customer_rewards` (l'ancien code lit la colonne).
 
 ### Tests
 
-- Unitaires : `orders/rewards_test.go` (prix 0, unité la moins chère et indépendance à l'ordre, promotion, minimum, types de commande, réductions suspendues, plafond, résumé, priorité, regroupement des lignes).
+- Unitaires : `orders/rewards_test.go` (prix 0, unité la moins chère et indépendance à l'ordre, promotion, minimum, types de commande, plafond, résumé, priorité, regroupement des lignes) et `orders/rewards_order_level_test.go` (§9).
 - Intégration Postgres :
   - `TestPricingLoadsCustomerRewardsServerSide_Postgres` (chargement serveur, liste ignorée, expirée, utilisée, autre établissement, Uber Eats, priorité) ;
   - `TestResolveLineDiscounts_Postgres` (contrôle des lignes) ;
   - `TestRewardConsumption_Postgres` (création, double usage, annulation, modification) ;
   - `TestResolveOrderCustomer_DineIn_Postgres` ;
   - `TestGetRewards_OwnershipEnforced_Postgres` et `TestRewardKeptWhenEditingOrder_Postgres` (mis à jour) ;
-  - assertions ajoutées à `TestCustomersRepository_Postgres` (90 jours, détachement).
-- Lancés sur une base locale montée depuis `staging_schema_dump.sql` et les migrations. Les échecs restants (tables `roles` et forfaits absents de cette base, TVA figée d'une commande de plateforme) sont identiques avant et après le lot.
+  - assertions ajoutées à `TestCustomersRepository_Postgres` (90 jours, détachement) ;
+  - `TestOrderLevelRewardOnLines_Postgres` (§9).
+- Lancés sur une base locale montée depuis `staging_schema_dump.sql` et les migrations. Les échecs restants (tables `roles` et forfaits absents de cette base, TVA figée d'une commande de plateforme, deux ventilations de ticket du module `receipt`) sont identiques avant et après le lot : vérifiés aussi sur le code d'origine.
 
 ### Reste du lot 1
 
-- Réductions réparties sur les lignes (C7), puis `orderLevelRewardsEnabled = true`.
 - Rattacher le client de la réservation à la commande créée en caisse (C3).
+
+## 9. Réductions réparties sur les lignes (C7, 2026-11-30, non déployé)
+
+### 9.1 Règle : au prorata, aucun taux privilégié (D12)
+
+Une réduction de fidélité en montant ou en % porte sur toute l'addition. Elle est retirée du prix des unités **au prorata de ce que coûte chaque unité** (prix après promotion, suppléments et options), donc au prorata de chaque taux de TVA.
+
+**Pourquoi pas les lignes à TVA haute d'abord.** Mettre la réduction d'abord sur le vin à 20 % plutôt que sur la pizza à 10 % baisserait la TVA due sans que rien dans la vente ne le justifie :
+- en TVA, chaque bien est imposé sur son prix, à son taux ;
+- une somme globale se ventile entre les taux par une méthode réaliste et justifiable ;
+- le prorata est cette méthode pour une remise sur toute l'addition.
+
+C'est déjà la règle du dépôt pour les remises de caisse (`models.IsDiscountMOP`, CGI art. 267, `fiscal.BuildTaxDetails`, `docs/EXPORT_COMPTABLE_MODES_CLOTURE.md`). Les promotions des plateformes (`internal/webhook/marketplacepromo`, `docs/marketplace-promotions-tva.md`) la suivent aussi. Je n'ai pas trouvé le paragraphe exact du BOFiP sur une remise globale à plusieurs taux : à faire confirmer par l'expert-comptable.
+
+**Calcul** (`orders/rewards.go`, `allocateOrderReward`) :
+- montant : la valeur pour une réduction en montant ; pour un pourcentage, le pourcentage de ce que le client paie encore après ses produits offerts. Il est plafonné par `max_discount_value` ;
+- répartition au plus grand reste (`helpers.AllocateLargestRemainder`) : exacte au centime ;
+- la part d'une unité ne dépasse jamais son prix après promotion : suppléments et options payantes ne sont jamais réduits, et aucun prix ne devient négatif. Ce qu'une unité plafonnée ne peut pas absorber (formule à 0 € avec options, par exemple) va aux autres, au même prorata ;
+- une seule réduction par commande, appliquée après les produits offerts. Le minimum de commande se calcule sur ce que le client paie encore ;
+- deux unités d'un même produit qui reçoivent une part différente (centime impair) restent sur deux lignes (`generateProductKey`).
+
+### 9.2 Compatibilité Stripe, dans tous les types de commande
+
+La réduction est dans le prix des lignes, donc tout ce qui lit les lignes ou le TTC est cohérent sans changement : TVA de chaque taux, ticket, clôtures fiscales, export comptable, Stripe Checkout (lignes = prix après réduction + options), terminal de paiement (TTC).
+- Sur place, à emporter, livraison : même calcul. Les frais de livraison ne sont jamais réduits.
+- Plus de paiement `REWARD` : rien à supprimer dans ScanNOrder, rien à encaisser en caisse.
+- ScanNOrder (payé par Stripe) : la commande garde au moins 0,50 € (`onlinePaymentMinimum`, montant minimal de paiement Stripe en euros, à revérifier dans la documentation Stripe). Cela vaut pour la réduction et pour un produit offert qui laisserait moins. Une commande à 0 € passerait par le parcours « sans paiement » de Stripe, que le webhook de ScanNOrder ne gère pas. En caisse, une réduction peut couvrir toute la commande.
+- Une ligne à 0 € (produit offert, unité entièrement couverte) est admise par Stripe Checkout (prix à 0, documentation « no-cost orders »). À vérifier une fois sur staging avec une vraie session.
+- Test : `TestApplyRewards_OrderRewardExactToTheCentAndStripeMatchesTTC` refait les lignes de Stripe Checkout et vérifie qu'elles valent le TTC.
+
+### 9.3 Lignes, consommation, statistiques
+
+- **Lignes.** Chaque ligne qui reçoit une part porte `reward_id` et `reward_discount`, la part en centimes (migration 228). La promotion d'une ligne reste dans `discount_id` : une ligne peut porter une promotion et une réduction de fidélité, jamais un produit offert et une promotion. Pendant la transition (`models.RewardLineInDiscountID`), une ligne sans promotion répète la réduction dans `discount_id` pour les caisses qui ne lisent pas `reward_id`.
+- **Consommation.** Une seule fois, quel que soit le nombre de lignes. Une réduction déjà portée par les lignes d'une commande modifiée y est réappliquée, répartie de nouveau sur les lignes du moment. Rendue quand plus aucune ligne ne la porte.
+- **Statistiques des promotions.** `discount_redemptions` compte la promotion sans la part fidélité (prix de catalogue − prix − `reward_discount`).
+
+### 9.4 À faire côté caisse (Flutter)
+
+- **Renvoyer `reward_discount`** reçu du calcul de prix à la création et à la modification. Sans lui, `reward_discount` vaut 0 : TVA, total et consommation restent justes, mais la part fidélité d'une ligne en promotion compte dans la promotion (statistiques seulement).
+- **Fusion des lignes du panier.** Vérifier que deux lignes du même produit et de la même récompense, à des prix différents, ne fusionnent pas (`cart_merge_mixin.dart` compare `rewardId`, pas le prix).
+- **Libellé** « Réduction fidélité » sur les lignes concernées.
+- **Ancienne version de caisse** (sans `reward_id`) : la réduction n'est rattachée que par les lignes sans promotion (`discount_id` répété). Si toutes les lignes étaient en promotion, elle ne serait pas consommée.

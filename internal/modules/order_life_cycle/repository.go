@@ -1580,7 +1580,7 @@ func (r *OrdersLifeCycleRepository) createOrder(ctx context.Context, req *models
 	// used_on_order_id ne vaut jamais rien et la restitution automatique en
 	// cas d'annulation (CustomersRepository.ReactivateRewards,
 	// DenyOrderLocal) n'a rien à retrouver.
-	if err := r.consumeLineRewards(ctx, orderID, req.Order.Products, false); err != nil {
+	if err := r.consumeLineRewards(ctx, orderID, req.Order.Products, false, nil); err != nil {
 		log.Error("consumeLineRewards failure " + err.Error())
 		return nil, err
 	}
@@ -1844,6 +1844,12 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 			return fmt.Errorf("read order customer: %w", err)
 		}
 	}
+	// Récompenses portées par les lignes avant la modification : seules
+	// celles-là peuvent être rendues si plus aucune ligne ne les porte.
+	rewardsOnLines, err := r.orderLineRewardIDs(ctx, *req.Order.OrderID)
+	if err != nil {
+		return fmt.Errorf("read order line rewards: %w", err)
+	}
 	if err := r.resolveLineDiscounts(ctx, req.MerchantID, req.Order.OrderID, customerID, req.Order.Products); err != nil {
 		return err
 	}
@@ -1877,8 +1883,8 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 	// dans aucun dialecte — les deux chemins (item existant / nouveau) sont
 	// donc séparés côté PG, à comportement identique.
 	upsertItemQuery := `
-		INSERT INTO orderitems (order_item_id, order_id, product_id, merchant_id, quantity, discount_id, reward_id, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, ordered_on)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
+		INSERT INTO orderitems (order_item_id, order_id, product_id, merchant_id, quantity, discount_id, reward_id, reward_discount, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, ordered_on)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
 		ON DUPLICATE KEY UPDATE
 			-- Remet isDistributed et le statut de production à zéro seulement si la
 			-- quantité distribuée ne correspond plus à la nouvelle quantité commandée
@@ -1892,19 +1898,20 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 			price           = VALUES(price),
 			discount_id     = VALUES(discount_id),
 			reward_id       = VALUES(reward_id),
+			reward_discount = VALUES(reward_discount),
 			delay_id        = VALUES(delay_id),
 			is_upsell       = VALUES(is_upsell),
 			cost_price_unit   = VALUES(cost_price_unit),
 			cost_price_reason = VALUES(cost_price_reason),
 			ordered_on      = VALUES(ordered_on)`
 	insertItemQuery := `
-		INSERT INTO orderitems (order_id, product_id, merchant_id, quantity, discount_id, reward_id, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, course, ordered_on)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ` + dbx.UTCNow() + `)`
+		INSERT INTO orderitems (order_id, product_id, merchant_id, quantity, discount_id, reward_id, reward_discount, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, course, ordered_on)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ` + dbx.UTCNow() + `)`
 	if dbx.ActiveDialect() == dbx.Postgres {
 		upsertItemQuery = `
-		INSERT INTO orderitems (order_item_id, order_id, product_id, merchant_id, quantity, discount_id, reward_id, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, ordered_on)
+		INSERT INTO orderitems (order_item_id, order_id, product_id, merchant_id, quantity, discount_id, reward_id, reward_discount, base_price, price, delay_id, is_upsell, cost_price_unit, cost_price_reason, ordered_on)
 		OVERRIDING SYSTEM VALUE
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
 		ON CONFLICT (order_item_id, order_id, product_id) DO UPDATE SET
 			isDistributed = CASE WHEN orderitems.distributed_quantity = EXCLUDED.quantity THEN orderitems.isDistributed ELSE FALSE END,
 			production_status = CASE WHEN orderitems.distributed_quantity = EXCLUDED.quantity THEN orderitems.production_status ELSE 'CREATION' END,
@@ -1914,6 +1921,7 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 			price           = EXCLUDED.price,
 			discount_id     = EXCLUDED.discount_id,
 			reward_id       = EXCLUDED.reward_id,
+			reward_discount = EXCLUDED.reward_discount,
 			delay_id        = EXCLUDED.delay_id,
 			is_upsell       = EXCLUDED.is_upsell,
 			cost_price_unit   = EXCLUDED.cost_price_unit,
@@ -1942,7 +1950,7 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 			// (RETURNING côté PG, LastInsertId côté MySQL).
 			newID, err := db.InsertReturningID(ctx, insertItemQuery, "order_item_id",
 				req.Order.OrderID, p.ProductID, req.MerchantID,
-				p.Quantity, p.DiscountID, p.RewardID, p.Price, finalPrice, p.DelayID, p.IsUpsell, costPriceUnit, costPriceReason,
+				p.Quantity, p.DiscountID, p.RewardID, rewardDiscountOf(p), p.Price, finalPrice, p.DelayID, p.IsUpsell, costPriceUnit, costPriceReason,
 				courseForInsert(&req.Order, p))
 			if err != nil {
 				return fmt.Errorf("product insert failed (product_id=%s): %w", p.ProductID, err)
@@ -1954,12 +1962,12 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 		} else {
 			if _, err := db.ExecContext(ctx, upsertItemQuery,
 				p.OrderItemID, req.Order.OrderID, p.ProductID, req.MerchantID,
-				p.Quantity, p.DiscountID, p.RewardID, p.Price, finalPrice, p.DelayID, p.IsUpsell, costPriceUnit, costPriceReason); err != nil {
+				p.Quantity, p.DiscountID, p.RewardID, rewardDiscountOf(p), p.Price, finalPrice, p.DelayID, p.IsUpsell, costPriceUnit, costPriceReason); err != nil {
 				return fmt.Errorf("product upsert failed (product_id=%s): %w", p.ProductID, err)
 			}
 		}
 
-		r.upsertOrderItemDiscountRedemption(ctx, *req.Order.OrderID, *p.OrderItemID, req.MerchantID, p.DiscountID, p.Price, finalPrice)
+		r.upsertOrderItemDiscountRedemption(ctx, *req.Order.OrderID, *p.OrderItemID, req.MerchantID, p.DiscountID, p.Price, finalPrice+rewardDiscountOf(p))
 
 		// ── C. Nettoyage des sous-éléments de cet item ───────────────────────────
 		// On supprime systématiquement extras / withouts / configs ET le commentaire
@@ -2169,7 +2177,7 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 	// 10. Récompenses de fidélité : consomme celles des lignes ajoutées, rend
 	// celles dont la ligne offerte a été retirée (avant, UpdateOrder ne
 	// consommait ni ne rendait rien).
-	if err := r.consumeLineRewards(ctx, *req.Order.OrderID, req.Order.Products, true); err != nil {
+	if err := r.consumeLineRewards(ctx, *req.Order.OrderID, req.Order.Products, true, rewardsOnLines); err != nil {
 		return err
 	}
 
@@ -2183,6 +2191,15 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 	return nil
 }
 
+// rewardDiscountOf : part d'une réduction de fidélité retirée du prix
+// unitaire de la ligne (orderitems.reward_discount), 0 sans réduction.
+func rewardDiscountOf(p *models.OrderProductPayload) int {
+	if p.RewardDiscount == nil || *p.RewardDiscount < 0 {
+		return 0
+	}
+	return *p.RewardDiscount
+}
+
 // requestCustomerID : client de la commande tel que l'appelant l'a résolu
 // (ScanNOrder par le téléphone, la caisse par sa recherche). Vide pour un
 // nouveau client, qui n'a pas de récompense.
@@ -2191,6 +2208,26 @@ func requestCustomerID(req *models.RequestObject) string {
 		return ""
 	}
 	return strings.TrimSpace(*req.Order.Customer.CustomerID)
+}
+
+// orderLineRewardIDs : récompenses que portent les lignes enregistrées d'une
+// commande (orderitems.reward_id).
+func (r *OrdersLifeCycleRepository) orderLineRewardIDs(ctx context.Context, orderID string) ([]string, error) {
+	rows, err := dbx.GetDB(ctx, r.database).QueryContext(ctx, `
+		SELECT DISTINCT reward_id::text FROM orderitems WHERE order_id = ? AND reward_id IS NOT NULL`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // orderCustomerID lit le client enregistré d'une commande (vide si aucun).
@@ -2810,6 +2847,7 @@ func (r *OrdersLifeCycleRepository) insertOrderItems(ctx context.Context, req *m
 			Quantity:        p.Quantity,
 			DiscountID:      p.DiscountID,
 			RewardID:        p.RewardID,
+			RewardDiscount:  rewardDiscountOf(&p),
 			Price:           finalPrice,        // Final price to apply
 			BasePrice:       p.Price,           // Original price before discounts
 			DiscountedPrice: p.DiscountedPrice, // Discounted price (optional)
@@ -2839,9 +2877,9 @@ func (r *OrdersLifeCycleRepository) InsertOrderItem(ctx context.Context, item *m
 	db := dbx.GetDB(ctx, r.database)
 
 	lastID, err := db.InsertReturningID(ctx, `
-		INSERT INTO orderitems (order_id, product_id, merchant_id, quantity, discount_id, reward_id, base_price, price, ordered_on, delay_id, is_upsell, cost_price_unit, cost_price_reason, course)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, `+dbx.UTCNow()+`, ?, ?, ?, ?, ?)
-		`, "order_item_id", item.OrderID, item.ProductID, item.MerchantID, item.Quantity, item.DiscountID, item.RewardID, item.BasePrice, item.Price, item.DelayID, item.IsUpsell, item.CostPriceUnit, item.CostPriceReason, item.Course)
+		INSERT INTO orderitems (order_id, product_id, merchant_id, quantity, discount_id, reward_id, reward_discount, base_price, price, ordered_on, delay_id, is_upsell, cost_price_unit, cost_price_reason, course)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, `+dbx.UTCNow()+`, ?, ?, ?, ?, ?)
+		`, "order_item_id", item.OrderID, item.ProductID, item.MerchantID, item.Quantity, item.DiscountID, item.RewardID, item.RewardDiscount, item.BasePrice, item.Price, item.DelayID, item.IsUpsell, item.CostPriceUnit, item.CostPriceReason, item.Course)
 	if err != nil {
 		return 0, err
 	}
@@ -2858,7 +2896,7 @@ func (r *OrdersLifeCycleRepository) InsertOrderItem(ctx context.Context, item *m
 			log.Warn("insertOrderItemComment failed", zap.String("order_item_id", *item.OrderItemID), zap.Error(err))
 		}
 
-		r.upsertOrderItemDiscountRedemption(ctx, item.OrderID, *item.OrderItemID, item.MerchantID, item.DiscountID, item.BasePrice, item.Price)
+		r.upsertOrderItemDiscountRedemption(ctx, item.OrderID, *item.OrderItemID, item.MerchantID, item.DiscountID, item.BasePrice, item.Price+item.RewardDiscount)
 	})
 
 	return lastID, nil
@@ -2866,6 +2904,9 @@ func (r *OrdersLifeCycleRepository) InsertOrderItem(ctx context.Context, item *m
 
 // upsertOrderItemDiscountRedemption tient discount_redemptions à jour pour UNE
 // ligne de commande (PROMPT 21 Phase 3 — table de liaison commande×remise).
+// price est le prix après la promotion seule : l'appelant y rajoute la part
+// d'une réduction de fidélité (orderitems.reward_discount), qui n'est pas la
+// promotion.
 // Non bloquant : une erreur ici ne doit jamais faire échouer l'écriture de la
 // ligne de commande elle-même, seulement être loguée.
 //
@@ -3066,13 +3107,17 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 	if err != nil {
 		return fmt.Errorf("resolve reward_id: %w", err)
 	}
-	onLine := map[string]bool{} // récompense déjà attribuée à une ligne
+	onLine := map[string]bool{} // produit offert déjà attribué à une ligne
 	status := func(id string, p *models.OrderProductPayload) lineRewardStatus {
 		if onLine[id] {
 			return lineRewardDrop
 		}
 		return claims[id].statusFor(p.ProductID)
 	}
+	// Un produit offert ne va que sur une ligne, sans remise ; une réduction
+	// en montant ou en % se répartit sur plusieurs lignes et garde leur
+	// promotion.
+	exclusive := func(id string) bool { return claims[id].isFreeProduct() }
 
 	for i := range products {
 		p := &products[i]
@@ -3080,13 +3125,17 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 			id := *p.RewardID
 			switch status(id, p) {
 			case lineRewardOK:
+				if !exclusive(id) {
+					break // réduction : la promotion éventuelle reste ci-dessous
+				}
 				onLine[id] = true
 				if p.Quantity > 1 {
 					log.Warn("reward line with quantity > 1: a reward frees one unit",
 						zap.String("reward_id", id), zap.String("product_id", p.ProductID), zap.Int("quantity", p.Quantity))
 				}
-				// Une ligne est une récompense OU une remise, jamais les deux.
+				// Un produit offert est une récompense OU une remise, jamais les deux.
 				p.DiscountID = nil
+				p.RewardDiscount = nil
 				continue
 			case lineRewardUnavailable:
 				log.Warn("reward_id no longer available for this order",
@@ -3103,6 +3152,8 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 		}
 		id := *p.DiscountID
 		switch {
+		case p.RewardID != nil && *p.RewardID == id:
+			p.DiscountID = nil // écho de la récompense, déjà traitée
 		case discountIDs[id]:
 			if claims[id].statusFor(p.ProductID) == lineRewardOK {
 				log.Warn("discount_id is both a merchant discount and a reward of this order, kept as discount",
@@ -3111,7 +3162,14 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 		default:
 			switch status(id, p) {
 			case lineRewardOK:
-				onLine[id] = true
+				if p.RewardID != nil {
+					// La ligne porte déjà une récompense : celle-ci est abandonnée.
+					p.DiscountID = nil
+					break
+				}
+				if exclusive(id) {
+					onLine[id] = true
+				}
 				p.RewardID, p.DiscountID = &id, nil
 			case lineRewardUnavailable:
 				log.Warn("reward (sent as discount_id) no longer available for this order",
@@ -3122,6 +3180,22 @@ func (r *OrdersLifeCycleRepository) resolveLineDiscounts(ctx context.Context, me
 					zap.String("discount_id", id), zap.String("product_id", p.ProductID))
 				p.DiscountID = nil
 			}
+		}
+	}
+	// Part de réduction : seulement sur une ligne qui porte une réduction en
+	// montant ou en %, entre 0 et le prix de catalogue de la ligne.
+	for i := range products {
+		p := &products[i]
+		if p.RewardDiscount == nil {
+			continue
+		}
+		if p.RewardID == nil || claims[*p.RewardID] == nil || claims[*p.RewardID].isFreeProduct() || *p.RewardDiscount <= 0 {
+			p.RewardDiscount = nil
+			continue
+		}
+		if *p.RewardDiscount > p.Price {
+			v := p.Price
+			p.RewardDiscount = &v
 		}
 	}
 	return nil
@@ -3136,16 +3210,32 @@ const (
 	lineRewardUnavailable                         // du client, mais utilisée ailleurs ou expirée
 )
 
-// lineRewardClaim : récompense « produit offert » déclarée par une ligne,
-// lue en base pour le client et l'établissement de la commande.
+// lineRewardClaim : récompense déclarée par une ligne, lue en base pour le
+// client et l'établissement de la commande.
 type lineRewardClaim struct {
+	rewardType  string
 	onThisOrder bool            // déjà consommée par la commande modifiée
 	available   bool            // non utilisée, non expirée
 	products    map[string]bool // produits offerts par son programme
 }
 
+func (c *lineRewardClaim) isFreeProduct() bool {
+	return c != nil && c.rewardType == "free_product"
+}
+
+// statusFor : un produit offert doit offrir le produit de la ligne ; une
+// réduction en montant ou en % vaut pour toute ligne.
 func (c *lineRewardClaim) statusFor(productID string) lineRewardStatus {
-	if c == nil || !c.products[strings.TrimSpace(productID)] {
+	if c == nil {
+		return lineRewardDrop
+	}
+	switch c.rewardType {
+	case "free_product":
+		if !c.products[strings.TrimSpace(productID)] {
+			return lineRewardDrop
+		}
+	case "fixed_discount", "percent_discount", "percentage_discount":
+	default:
 		return lineRewardDrop
 	}
 	if c.onThisOrder || c.available {
@@ -3154,8 +3244,8 @@ func (c *lineRewardClaim) statusFor(productID string) lineRewardStatus {
 	return lineRewardUnavailable
 }
 
-// loadLineRewardClaims lit les récompenses « produit offert » parmi ids qui
-// appartiennent à customerID et à un programme de merchantID. Sans client,
+// loadLineRewardClaims lit les récompenses parmi ids qui appartiennent à
+// customerID et à un programme de merchantID. Sans client,
 // aucune : une ligne ne peut porter une récompense que pour le client de la
 // commande.
 func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, merchantID string, orderID *string, customerID string, ids []string) (map[string]*lineRewardClaim, error) {
@@ -3166,6 +3256,7 @@ func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, me
 	}
 	rows, err := dbx.GetDB(ctx, r.database).QueryContext(ctx, `
 		SELECT cr.reward_id::text,
+		       cr.reward_type,
 		       COALESCE(cr.used_on_order_id = ?, FALSE),
 		       (cr.is_used = FALSE AND cr.usage_date IS NULL AND (cr.expires_at IS NULL OR cr.expires_at > `+dbx.UTCNow()+`)),
 		       COALESCE(string_agg(clprp.product_id, ','), '')
@@ -3173,10 +3264,9 @@ func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, me
 		INNER JOIN customer_loyalty_programs clp ON clp.id = cr.loyalty_program_id
 		LEFT JOIN customer_loyalty_program_reward_products clprp ON clprp.loyalty_program_id = cr.loyalty_program_id
 		WHERE cr.reward_id = ANY(?)
-		  AND cr.reward_type = 'free_product'
 		  AND clp.merchant_id = ?
 		  AND cr.customer_id = ?
-		GROUP BY cr.reward_id, cr.used_on_order_id, cr.is_used, cr.usage_date, cr.expires_at`,
+		GROUP BY cr.reward_id, cr.reward_type, cr.used_on_order_id, cr.is_used, cr.usage_date, cr.expires_at`,
 		orderID, ids, merchantID, customerID)
 	if err != nil {
 		return nil, err
@@ -3185,7 +3275,7 @@ func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, me
 	for rows.Next() {
 		var id, products string
 		c := &lineRewardClaim{products: map[string]bool{}}
-		if err := rows.Scan(&id, &c.onThisOrder, &c.available, &products); err != nil {
+		if err := rows.Scan(&id, &c.rewardType, &c.onThisOrder, &c.available, &products); err != nil {
 			return nil, err
 		}
 		for _, pid := range strings.Split(products, ",") {
@@ -3201,15 +3291,18 @@ func (r *OrdersLifeCycleRepository) loadLineRewardClaims(ctx context.Context, me
 // consumeLineRewards consomme, pour la commande orderID, les récompenses que
 // portent ses lignes (déjà contrôlées par resolveLineDiscounts) : marquées
 // utilisées et rattachées à la commande, ce qui permet leur restitution en
-// cas d'annulation (CustomersRepository.ReactivateRewards). En modification
-// (release), rend aussi les récompenses « produit offert » que la commande
-// avait consommées et qu'aucune ligne ne porte plus. Les réductions en
-// montant ou en pourcentage, passées par un paiement REWARD, ne sont jamais
-// rendues ici.
+// cas d'annulation (CustomersRepository.ReactivateRewards). Une réduction
+// portée par plusieurs lignes n'est consommée qu'une fois.
+//
+// En modification (release), rend aussi les récompenses que la commande avait
+// consommées et qu'aucune ligne ne porte plus : un produit offert, ou une
+// réduction que portaient des lignes avant la modification (wasOnLines). Une
+// réduction consommée par une ancienne commande via un paiement REWARD (aucune
+// ligne ne la porte) n'est jamais rendue ici.
 //
 // Une récompense utilisée par une autre commande entre le contrôle et
 // l'écriture donne ErrRewardUnavailable.
-func (r *OrdersLifeCycleRepository) consumeLineRewards(ctx context.Context, orderID string, products []models.OrderProductPayload, release bool) error {
+func (r *OrdersLifeCycleRepository) consumeLineRewards(ctx context.Context, orderID string, products []models.OrderProductPayload, release bool, wasOnLines []string) error {
 	db := dbx.GetDB(ctx, r.database)
 	ids := make([]string, 0)
 	seen := map[string]bool{}
@@ -3245,8 +3338,8 @@ func (r *OrdersLifeCycleRepository) consumeLineRewards(ctx context.Context, orde
 		UPDATE customer_rewards
 		SET is_used = FALSE, usage_date = NULL, used_on_order_id = NULL
 		WHERE used_on_order_id = ?
-		  AND reward_type = 'free_product'
-		  AND NOT (reward_id::text = ANY(?))`, orderID, ids); err != nil {
+		  AND (reward_type = 'free_product' OR reward_id::text = ANY(?))
+		  AND NOT (reward_id::text = ANY(?))`, orderID, append([]string{}, wasOnLines...), ids); err != nil {
 		return fmt.Errorf("release removed rewards: %w", err)
 	}
 	return nil

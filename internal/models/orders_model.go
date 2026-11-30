@@ -103,7 +103,8 @@ type OrderItemInsert struct {
 	MerchantID      string
 	Quantity        int
 	DiscountID      *string
-	RewardID        *string // récompense « produit offert » (orderitems.reward_id)
+	RewardID        *string // récompense de fidélité de la ligne (orderitems.reward_id)
+	RewardDiscount  int     // part d'une réduction de fidélité retirée du prix unitaire (orderitems.reward_discount)
 	Price           int     // Final price (discounted_price if provided, otherwise base_price)
 	BasePrice       int  // Original price before discounts
 	DiscountedPrice *int // Discounted price (optional)

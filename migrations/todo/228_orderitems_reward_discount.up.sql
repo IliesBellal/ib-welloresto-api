@@ -1,0 +1,16 @@
+-- Part d'une réduction de fidélité en montant ou en % retirée du prix d'une
+-- ligne (docs/fidelite-parcours-et-cadeaux.md §9, C7).
+--
+--   reward_discount  centimes retirés du prix unitaire par la réduction de
+--                    fidélité de la ligne (orderitems.reward_id), déjà déduits
+--                    de orderitems.price. 0 sans réduction. Sert à ne pas
+--                    compter cette part dans la promotion de la ligne
+--                    (discount_redemptions.amount_applied_cents).
+--
+-- La réduction est posée dans le prix des lignes, au prorata de leur montant,
+-- et non plus comme un paiement REWARD : TVA, ticket, clôtures, Stripe et
+-- export comptable lisent déjà orderitems.price.
+--
+-- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code écrit la colonne).
+-- Rejouable.
+ALTER TABLE orderitems ADD COLUMN IF NOT EXISTS reward_discount integer NOT NULL DEFAULT 0;

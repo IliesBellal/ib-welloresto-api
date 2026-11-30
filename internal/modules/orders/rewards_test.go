@@ -164,27 +164,6 @@ func TestApplyRewards_OrderTypeMatchesWholeWords(t *testing.T) {
 	}
 }
 
-func TestApplyRewards_OrderLevelRewardsSuspended(t *testing.T) {
-	if orderLevelRewardsEnabled {
-		t.Skip("order-level rewards enabled: covered by their own tests")
-	}
-	for _, typ := range []string{"fixed_discount", "percent_discount", "percentage_discount"} {
-		rw := &models.DBReward{RewardID: "1", RewardType: typ, RewardValue: intPtr(300)}
-		req := newPricingReq("TAKE_AWAY")
-		products := []models.OrderProductPayload{unit("7", 1500)}
-		summary := (&OrdersService{}).applyRewards(req, products, []*models.DBReward{rw})
-		if len(req.Order.UsedRewards) != 0 {
-			t.Fatalf("%s must not be consumed while suspended, got %+v", typ, req.Order.UsedRewards)
-		}
-		if len(req.Order.Payments) != 0 {
-			t.Fatalf("%s must not add a REWARD payment while suspended, got %+v", typ, req.Order.Payments)
-		}
-		if len(summary) != 0 {
-			t.Fatalf("%s must not be offered while suspended, got %+v", typ, summary)
-		}
-	}
-}
-
 func TestApplyRewards_MaxRewardsPerOrder(t *testing.T) {
 	a, b := freeProduct("1", "7"), freeProduct("2", "7")
 	a.MaxRewardsPerOrder, b.MaxRewardsPerOrder = 1, 1

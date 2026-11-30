@@ -37,7 +37,7 @@ func TestResolveLineDiscounts_Postgres(t *testing.T) {
 	const (
 		rewardOK          = 987001 // free_product disponible
 		rewardOld         = 987002 // free_product, POS pas à jour (discount_id)
-		rewardFixed       = 987004 // fixed_discount : jamais une ligne
+		rewardFixed       = 987004 // fixed_discount : réduction répartie sur plusieurs lignes
 		rewardCollision   = 987003 // aussi une remise du marchand
 		rewardUpdate      = 987005 // free_product rattachée à la commande (modification)
 		rewardSolo        = 987006 // free_product, reward_id explicite sans écho
@@ -154,6 +154,7 @@ func TestResolveLineDiscounts_Postgres(t *testing.T) {
 
 	str := func(s string) *string { return &s }
 	id := func(n int) *string { return str(strconv.Itoa(n)) }
+	intp := func(n int) *int { return &n }
 	repo := NewOrdersLifeCycleRepository(db, nil)
 
 	type want struct{ discount, reward *string }
@@ -181,15 +182,15 @@ func TestResolveLineDiscounts_Postgres(t *testing.T) {
 		{ProductID: "6", DiscountID: str("not-a-number")},                  // 5. ni legacy ni numérique
 		{ProductID: "7", RewardID: str("abc")},                             // 6. reward_id invalide
 		{ProductID: "8", DiscountID: id(rewardCollision)},                  // 7. remise ET récompense : reste une remise
-		{ProductID: "9", DiscountID: id(rewardFixed)},                      // 8. fixed_discount : jamais une ligne
+		{ProductID: "9", DiscountID: id(rewardFixed)},                      // 8. réduction, POS pas à jour
 		{ProductID: "10"}, // 9. rien
-		{ProductID: "11", DiscountID: str("99999999999")},                         // 10. hors integer
-		{ProductID: "12", RewardID: id(rewardFixed), DiscountID: id(rewardFixed)}, // 11. reward_id explicite de type fixed_discount
-		{ProductID: "13", RewardID: id(rewardOK), DiscountID: id(discountMine)},   // 12. récompense déjà sur la ligne 0 : la remise reste
-		{ProductID: "14", RewardID: id(987098), DiscountID: id(987098)},           // 13. reward_id explicite inconnu
-		{ProductID: "15", RewardID: id(rewardSolo)},                               // 14. reward_id explicite valide, sans écho
-		{ProductID: "2", RewardID: id(rewardWrongProd)},                           // 15. produit non offert par le programme
-		{ProductID: "1", RewardID: id(rewardOtherClient)},                         // 16. récompense d'un autre client
+		{ProductID: "11", DiscountID: str("99999999999")},                                                               // 10. hors integer
+		{ProductID: "12", Price: 500, RewardID: id(rewardFixed), DiscountID: id(rewardFixed), RewardDiscount: intp(50)}, // 11. réduction sur une 2e ligne
+		{ProductID: "13", RewardID: id(rewardOK), DiscountID: id(discountMine)},                                         // 12. récompense déjà sur la ligne 0 : la remise reste
+		{ProductID: "14", RewardID: id(987098), DiscountID: id(987098)},                                                 // 13. reward_id explicite inconnu
+		{ProductID: "15", RewardID: id(rewardSolo)},                                                                     // 14. reward_id explicite valide, sans écho
+		{ProductID: "2", RewardID: id(rewardWrongProd)},                                                                 // 15. produit non offert par le programme
+		{ProductID: "1", RewardID: id(rewardOtherClient)},                                                               // 16. récompense d'un autre client
 	}
 	if err := repo.resolveLineDiscounts(ctx, merchantID, nil, customerID, products); err != nil {
 		t.Fatalf("resolveLineDiscounts (create): %v", err)
@@ -202,15 +203,43 @@ func TestResolveLineDiscounts_Postgres(t *testing.T) {
 	check("5 non numérique", products[5], want{nil, nil})
 	check("6 reward_id invalide", products[6], want{nil, nil})
 	check("7 collision", products[7], want{id(rewardCollision), nil})
-	check("8 fixed_discount", products[8], want{nil, nil})
+	check("8 réduction (discount_id)", products[8], want{nil, id(rewardFixed)})
 	check("9 rien", products[9], want{nil, nil})
 	check("10 hors integer", products[10], want{nil, nil})
-	check("11 reward_id explicite fixed_discount", products[11], want{nil, nil})
+	check("11 réduction sur plusieurs lignes", products[11], want{nil, id(rewardFixed)})
+	if products[11].RewardDiscount == nil || *products[11].RewardDiscount != 50 {
+		t.Fatalf("11: reward_discount must be kept, got %v", products[11].RewardDiscount)
+	}
+	if products[8].RewardDiscount != nil {
+		t.Fatalf("8: no share sent, none kept, got %v", *products[8].RewardDiscount)
+	}
 	check("12 une récompense ne va que sur une ligne", products[12], want{id(discountMine), nil})
 	check("13 reward_id explicite inconnu", products[13], want{nil, nil})
 	check("14 reward_id explicite valide", products[14], want{nil, id(rewardSolo)})
 	check("15 produit non offert", products[15], want{nil, nil})
 	check("16 autre client", products[16], want{nil, nil})
+
+	// --- Réduction sur une ligne en promotion : la promotion reste ; une part
+	// sans réduction valable est retirée, une part trop grande plafonnée. ---
+	mixed := []models.OrderProductPayload{
+		{ProductID: "2", Price: 800, RewardID: id(rewardFixed), DiscountID: id(discountMine), RewardDiscount: intp(80)},
+		{ProductID: "3", Price: 500, RewardID: id(rewardOld), RewardDiscount: intp(40)},      // produit offert : pas de part
+		{ProductID: "4", Price: 300, DiscountID: id(discountMine), RewardDiscount: intp(30)}, // sans récompense
+		{ProductID: "5", Price: 300, RewardID: id(rewardFixed), RewardDiscount: intp(900)},   // plafonnée au prix
+	}
+	if err := repo.resolveLineDiscounts(ctx, merchantID, nil, customerID, mixed); err != nil {
+		t.Fatalf("resolveLineDiscounts (mixed): %v", err)
+	}
+	check("réduction + promotion", mixed[0], want{id(discountMine), id(rewardFixed)})
+	if mixed[0].RewardDiscount == nil || *mixed[0].RewardDiscount != 80 {
+		t.Fatalf("share on a promoted line must be kept, got %v", mixed[0].RewardDiscount)
+	}
+	if mixed[1].RewardDiscount != nil || mixed[2].RewardDiscount != nil {
+		t.Fatalf("a share without a valid reduction must be dropped, got %v / %v", mixed[1].RewardDiscount, mixed[2].RewardDiscount)
+	}
+	if mixed[3].RewardDiscount == nil || *mixed[3].RewardDiscount != 300 {
+		t.Fatalf("a share above the catalogue price must be capped, got %v", mixed[3].RewardDiscount)
+	}
 
 	// --- Sans client : aucune récompense ne peut aller sur une ligne. ---
 	lone := []models.OrderProductPayload{{ProductID: "1", DiscountID: id(rewardOld)}, {ProductID: "3", RewardID: id(rewardOK)}}

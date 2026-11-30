@@ -16,8 +16,8 @@ import (
 // automatically_add_customer_rewards, plus de liste venue du client) :
 // non utilisées, non expirées, d'un programme de l'établissement.
 //
-// Prérequis : migrations 189 (orderitems.reward_id) et 226
-// (customer_rewards.expires_at).
+// Prérequis : migrations 189 (orderitems.reward_id), 226
+// (customer_rewards.expires_at) et 228 (orderitems.reward_discount).
 func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
@@ -135,7 +135,7 @@ func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 	usable := newReward(customer, programA, "free_product", "NULL", false)
 	_ = newReward(customer, programA, "free_product", "now() - interval '1 day'", false) // expirée
 	_ = newReward(customer, programA, "free_product", "NULL", true)                      // déjà utilisée
-	_ = newReward(customer, programA, "fixed_discount", "NULL", false)                   // suspendue (C7)
+	fixed := newReward(customer, programA, "fixed_discount", "NULL", false)              // 3 € répartis sur les lignes (C7)
 	_ = newReward(customer, programB, "free_product", "NULL", false)                     // programme d'un autre établissement
 	foreign := newReward(otherCustomer, programA, "free_product", "NULL", false)
 
@@ -178,11 +178,14 @@ func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 		if got := resp.OrderRequest.Order.UsedRewards; len(got) != 1 || got[0].RewardID != usable {
 			t.Fatalf("used_rewards = %+v, want only %s", got, usable)
 		}
-		if len(resp.CustomerRewards) != 1 || resp.CustomerRewards[0].RewardID != usable || !resp.CustomerRewards[0].Applied {
-			t.Fatalf("customer_rewards must list only the usable reward, applied; got %+v", resp.CustomerRewards)
+		// Le programme limite à une récompense par commande : la réduction
+		// reste disponible, proposée non appliquée.
+		if len(resp.CustomerRewards) != 2 || resp.CustomerRewards[0].RewardID != usable || !resp.CustomerRewards[0].Applied ||
+			resp.CustomerRewards[1].RewardID != fixed || resp.CustomerRewards[1].Applied {
+			t.Fatalf("customer_rewards = %+v, want %s applied then %s available", resp.CustomerRewards, usable, fixed)
 		}
 		if len(resp.OrderRequest.Order.Payments) != 0 {
-			t.Fatalf("no REWARD payment while order-level rewards are suspended, got %+v", resp.OrderRequest.Order.Payments)
+			t.Fatalf("no REWARD payment any more, got %+v", resp.OrderRequest.Order.Payments)
 		}
 	})
 
@@ -201,11 +204,22 @@ func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 			INSERT INTO products (merchant_Id, name, price, price_take_away, price_delivery, category, status, tva_in_id, tva_delivery_id, tva_take_away_id)
 			VALUES ($1, 'itest-rwdsrv-cafe', 200, 200, 200, 'itest', '1', 9331, 9333, 9332) RETURNING product_id`, merchantA), 10)
 		resp := price(&models.OrderRequest{OrderType: "IN", Products: []models.OrderProductPayload{{ProductID: other, Quantity: 1}}, Customer: &models.CustomerRequest{CustomerID: cid(customer)}})
-		if len(offeredLines(resp)) != 0 || resp.OrderRequest.Order.TTC != 200 {
-			t.Fatalf("nothing may be offered, got TTC %d", resp.OrderRequest.Order.TTC)
+		// Le produit offert est proposé sans rien ajouter ; la réduction de
+		// 3 €, elle, s'applique (plafonnée au café, commande de caisse).
+		if resp.OrderRequest.Order.TTC != 0 {
+			t.Fatalf("TTC = %d, want 0 (3 € reduction on a 2 € coffee)", resp.OrderRequest.Order.TTC)
 		}
-		if len(resp.CustomerRewards) != 1 || resp.CustomerRewards[0].Applied || len(resp.CustomerRewards[0].ProductIDs) != 2 {
-			t.Fatalf("the reward must be offered with its two products, got %+v", resp.CustomerRewards)
+		var proposed, reduction bool
+		for _, r := range resp.CustomerRewards {
+			if r.RewardID == usable && !r.Applied && len(r.ProductIDs) == 2 {
+				proposed = true
+			}
+			if r.RewardID == fixed && r.Applied {
+				reduction = true
+			}
+		}
+		if !proposed || !reduction {
+			t.Fatalf("free product proposed and reduction applied expected, got %+v", resp.CustomerRewards)
 		}
 	})
 
@@ -222,7 +236,7 @@ func TestPricingLoadsCustomerRewardsServerSide_Postgres(t *testing.T) {
 		if got := resp.OrderRequest.Order.UsedRewards; len(got) != 1 || got[0].RewardID != soon {
 			t.Fatalf("the reward expiring first must be used, used_rewards = %+v, want %s", got, soon)
 		}
-		if len(resp.CustomerRewards) != 2 || resp.CustomerRewards[0].RewardID != soon || resp.CustomerRewards[0].ExpiresAt == nil {
+		if len(resp.CustomerRewards) != 3 || resp.CustomerRewards[0].RewardID != soon || resp.CustomerRewards[0].ExpiresAt == nil {
 			t.Fatalf("customer_rewards must list the expiring reward first, got %+v", resp.CustomerRewards)
 		}
 	})
