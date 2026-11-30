@@ -67,6 +67,9 @@ type TasksManager struct {
 	// ReviewRequests — demandes d'avis Google par e-mail (RunReviewRequests).
 	// Nil tant que SetupRoutes ne l'a pas branché.
 	ReviewRequests ReviewRequestsRunner
+	// LoyaltyMessages — annonces et rappels de fidélité (RunLoyaltyMessages).
+	// Nil tant que SetupRoutes ne l'a pas branché.
+	LoyaltyMessages LoyaltyMessagesRunner
 	Logger   *zap.Logger
 }
 

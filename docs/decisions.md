@@ -6279,3 +6279,16 @@ Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) 
 
 Déploiement : migrations 226, 228, 229, puis API, puis les applications, puis 227. Statut : poussé sur les branches `staging` du back-office, de la caisse et de ScanNOrder ; API commitée sur `staging`, poussée après passage des migrations sur la base de staging.
 
+### Fidélité, lot 4 : messages aux clients et statistiques (2026-11-30)
+
+Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) §11. Avantages permanents (statuts) laissés de côté.
+
+- **Annonce à l'émission de la récompense**, pas à chaque commande : un message seulement quand le client a gagné quelque chose (coût des SMS, fatigue). La progression reste sur le ticket et la page de suivi.
+- **Consentement exigé aussi pour l'annonce** (D10 étendu) : elle invite à revenir. Lien « Stop » qui retire `advertising_consent` chez un seul établissement, plutôt que le STOP Brevo (liste noire du compte partagé par tous les établissements).
+- **Paramètre SMS propre à la fidélité, coupé par défaut**, en plus du réglage général des SMS de l'établissement (vrai par défaut) : l'établissement paie chaque SMS. Sans SMS, e-mail.
+- **Plafond de 7 jours pour le rappel seulement** ; plage d'envoi du lundi au samedi, 9 h-20 h.
+- **Statistiques** : coût offert lu sur les lignes des commandes closes (`base_price`, `reward_discount`), retour à 30 et 60 jours mesuré par une nouvelle commande close.
+- **`RewardLineInDiscountID`** : garder `true` tant qu'une caisse active a un build inférieur à 141 (requête dans §11.5).
+
+Déploiement : migration 230 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
+

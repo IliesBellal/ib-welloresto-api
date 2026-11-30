@@ -1,0 +1,14 @@
+{{/* Message de fidélité : récompense qui attend le client (annonce) ou qui
+arrive à sa fin (rappel), docs/fidelite-parcours-et-cadeaux.md §11. Envoyé
+seulement aux clients consentants (D10). Lien « ne plus recevoir » propre à
+l'établissement. */}}
+{{ template "doc_start" (dict "Title" .Subject "Pre" .Sub) }}
+{{ template "head_merchant" .Brand }}
+{{ template "notice" .TestNotice }}
+{{ template "hero" (dict "Pill" "Fidélité" "Tone" "ok" "Title" .Title "Sub" .Sub) }}
+{{ if .Rewards }}{{ template "facts_start" }}{{ range $i, $r := .Rewards }}{{ template "fact" (dict "First" (eq $i 0) "K" $r.Label "V" $r.Until) }}{{ end }}{{ template "facts_end" }}{{ end }}
+{{ if .Body }}{{ template "p_open" }}{{ .Body }}{{ template "p_close" }}{{ end }}
+{{ template "sign" (dict "Hello" "À très bientôt," "Name" .Brand.Name) }}
+{{ template "small_open" }}Vous ne souhaitez plus recevoir les messages de {{ .MerchantName }} ? <a href="{{ .UnsubscribeURL }}" target="_blank" style="color:#5b6680; text-decoration:underline;">Ne plus recevoir ces messages</a>.{{ template "p_close" }}
+{{ template "foot_merchant" (dict "Brand" .Brand "Mail" "loyalty_message") }}
+{{ template "doc_end" }}

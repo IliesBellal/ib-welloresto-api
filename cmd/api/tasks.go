@@ -180,6 +180,10 @@ func SetupTasks(
 	// Demandes d'avis Google par e-mail, 1 h 30 après la clôture des commandes
 	// ScanNOrder, de 9 h à 21 h heure de l'établissement (docs/scannorder-seo.md).
 	add("@every 15m", taskManager.RunReviewRequests)
+	// Fidélité : annonce des récompenses émises et rappel avant leur fin, du
+	// lundi au samedi de 9 h à 20 h, pour les établissements qui les ont
+	// activés (docs/fidelite-parcours-et-cadeaux.md §11).
+	add("@every 15m", taskManager.RunLoyaltyMessages)
 
 	// Démarrage du Cron en arrière-plan
 	c.Start()

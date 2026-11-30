@@ -347,6 +347,30 @@ type ReviewRequestEmailData struct {
 	TestNotice     string // envoi de test depuis le back-office, vide sinon
 }
 
+// LoyaltyMessageEmailData : message de fidélité au client d'un établissement
+// (docs/fidelite-parcours-et-cadeaux.md §11) : récompense qui l'attend
+// (annonce) ou qui arrive à sa fin (rappel). Envoyé seulement aux clients
+// consentants, avec un lien « ne plus recevoir » propre à l'établissement.
+type LoyaltyMessageEmailData struct {
+	Brand          MerchantBrand
+	MerchantName   string
+	CustomerName   string // prénom, vide si inconnu
+	Subject        string
+	Title          string
+	Sub            string
+	Rewards        []LoyaltyMessageReward
+	Body           string
+	UnsubscribeURL string // page ScanNOrder « ne plus recevoir »
+	TestNotice     string // envoi de test depuis le back-office, vide sinon
+}
+
+// LoyaltyMessageReward : une ligne du message (« Dessert offert », « jusqu'au
+// 28/01/2027 »).
+type LoyaltyMessageReward struct {
+	Label string
+	Until string
+}
+
 // CustomerAccountEmailData : relevé de compte client ou relance d'ardoise
 // (docs/customer-accounts.md). Montants déjà formatés.
 type CustomerAccountEmailData struct {
