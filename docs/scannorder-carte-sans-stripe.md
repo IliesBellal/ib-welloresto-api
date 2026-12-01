@@ -126,6 +126,18 @@ ORDER BY m.fullname;
 3. Front ScanNOrder et back-office (ils lisent les nouveaux champs ; un front
    ancien reste fonctionnel, la commande refusée remonte en erreur générique).
 
+## Configuration lue sans commande en ligne (2026-11-27)
+
+`GET /integrations/scannorder` renvoyait un objet vide (`{platform, active:false}`)
+dès que `activated` était faux, une règle du 2026-05-11 antérieure à cette décision.
+Pour un établissement sans Stripe, le back-office enregistrait bien bannière, logo
+et couleur (le `PATCH` répondait 200 avec les bonnes valeurs), mais les relisait
+vides après un rafraîchissement et affichait les valeurs par défaut. L'écran
+Intégrations perdait aussi `access_url` et `storefront_enabled`. La configuration
+complète est désormais renvoyée dès que la ligne `scannorder_settings` existe ;
+`active`, `online_ordering_enabled` et `stripe_account_status` disent toujours si
+la commande est possible. Seule l'absence de ligne donne encore l'objet vide.
+
 ## Limites connues
 
 - `PATCH /pos/settings/scannorder` et le webhook Stripe n'invalident pas le cache
