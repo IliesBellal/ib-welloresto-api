@@ -344,7 +344,7 @@ type ReviewRequestEmailData struct {
 	CustomerName   string // prénom, vide si inconnu
 	ReviewURL      string // formulaire d'avis Google de l'établissement
 	UnsubscribeURL string // page ScanNOrder « ne plus recevoir »
-	TestNotice     string // envoi de test depuis le back-office, vide sinon
+	// Pas de TestNotice : l'envoi de test doit être identique au mail client.
 }
 
 // LoyaltyMessageEmailData : message de fidélité au client d'un établissement

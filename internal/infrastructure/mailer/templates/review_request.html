@@ -4,7 +4,6 @@ sur les avis : aucune contrepartie, aucun tri des clients selon leur
 satisfaction. Lien de désinscription propre à l'établissement. */}}
 {{ template "doc_start" (dict "Title" "Votre avis compte" "Pre" (printf "Comment s'est passée votre commande chez %s ?" .MerchantName)) }}
 {{ template "head_merchant" .Brand }}
-{{ template "notice" .TestNotice }}
 {{ $title := "Merci pour votre commande" }}{{ if .CustomerName }}{{ $title = printf "Merci pour votre commande, %s" .CustomerName }}{{ end }}
 {{ template "hero" (dict "Title" $title "Sub" "Votre avis compte") }}
 {{ template "p_open" }}Nous espérons que votre commande chez <strong style="color:#050817;">{{ .MerchantName }}</strong> vous a plu. Pourriez-vous partager votre avis sur Google ? Cela ne prend qu'une minute et aide d'autres clients à nous découvrir.{{ template "p_close" }}

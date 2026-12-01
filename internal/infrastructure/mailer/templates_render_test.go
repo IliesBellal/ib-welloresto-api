@@ -328,12 +328,11 @@ func TestReviewRequestTemplate(t *testing.T) {
 	}
 
 	data.CustomerName = ""
-	data.TestNotice = "Ceci est un e-mail de test."
 	html, err = RenderTemplate("review_request.html", data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(html, ">Merci pour votre commande<") || !strings.Contains(html, "Ceci est un e-mail de test.") {
-		t.Error("variante sans prénom / envoi de test incorrecte")
+	if !strings.Contains(html, ">Merci pour votre commande<") {
+		t.Error("variante sans prénom incorrecte")
 	}
 }

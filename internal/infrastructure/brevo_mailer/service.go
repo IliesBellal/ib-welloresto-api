@@ -472,9 +472,6 @@ func (b *BrevoMailer) SendReviewRequest(to string, data mailer.ReviewRequestEmai
 		return "", fmt.Errorf("failed to render review request template: %w", err)
 	}
 	subject := "Votre avis sur " + data.MerchantName + " ?"
-	if data.TestNotice != "" {
-		subject = "[Test] " + subject
-	}
 	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
 }
 

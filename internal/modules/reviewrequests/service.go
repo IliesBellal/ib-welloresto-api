@@ -217,8 +217,11 @@ func (s *Service) brand(ctx context.Context, merchantID, name string) mailer.Mer
 	return mailer.NewMerchantBrand(name, "", "", "")
 }
 
-// SendTest envoie à l'utilisateur connecté la demande telle que ses clients la
-// recevront, marquée « test ». Rien n'est enregistré.
+// SendTest envoie à l'utilisateur connecté la demande exactement telle que ses
+// clients la reçoivent (même objet, même contenu, sans bandeau « test » qui
+// fausserait l'aperçu et le classement par la messagerie). Seuls diffèrent le
+// prénom (absent, comme pour un client sans prénom) et le lien de
+// désinscription (factice). Rien n'est enregistré.
 func (s *Service) SendTest(ctx context.Context, merchantID, to string) error {
 	if s.mail == nil || s.baseURL == "" {
 		return ErrNotConfigured
@@ -239,7 +242,6 @@ func (s *Service) SendTest(ctx context.Context, merchantID, to string) error {
 		MerchantName:   name,
 		ReviewURL:      reviewURL,
 		UnsubscribeURL: s.unsubscribeURL("exemple"),
-		TestNotice:     "E-mail de test : vos clients reçoivent le même, avec leur prénom, environ 1 h 30 après la clôture de leur commande.",
 	})
 	return err
 }
