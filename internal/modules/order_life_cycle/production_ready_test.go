@@ -81,6 +81,31 @@ func TestResolveProductionReadyAt(t *testing.T) {
 	}
 }
 
+func TestValidDelayedProductionReadyAt(t *testing.T) {
+	// Cuisine auto 23:45, livraison après minuit.
+	auto := time.Date(2026, 11, 16, 23, 45, 0, 0, time.UTC)
+	at := func(day, h, m int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, time.UTC) }
+
+	cases := []struct {
+		name   string
+		wanted time.Time
+		want   bool
+	}{
+		{"reculée de 15 min, passe minuit", at(17, 0, 0), true},
+		{"égale à l'auto : pas un recul", auto, false},
+		{"plus tôt : pas un recul", at(16, 23, 30), false},
+		{"recul maximal accepté", at(17, 11, 45), true},
+		{"recul au-delà de 12 h refusé (mauvais jour)", at(17, 23, 40), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := validDelayedProductionReadyAt(auto, c.wanted); got != c.want {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestApplyManualProductionReadyAtWithoutAuto(t *testing.T) {
 	manual := time.Date(2026, 11, 16, 18, 0, 0, 0, time.UTC)
 	got, isManual := applyManualProductionReadyAt(nil, &manual)
@@ -130,9 +155,9 @@ func TestResolveRequestProductionReadyAt(t *testing.T) {
 			t.Fatalf("got %v / %v", got, manual)
 		}
 	})
-	t.Run("plateforme : toujours auto", func(t *testing.T) {
-		got, manual := resolveRequestProductionReadyAt(ctx, req(models.BrandUberEats, strPtr("2026-11-16T18:05:00Z")), auto, &existing)
-		if manual || !got.(time.Time).Equal(auto) {
+	t.Run("plateforme : heure enregistrée gardée (webhook sans override)", func(t *testing.T) {
+		got, manual := resolveRequestProductionReadyAt(ctx, req(models.BrandUberEats, nil), auto, &existing)
+		if !manual || !got.(time.Time).Equal(existing) {
 			t.Fatalf("got %v / %v", got, manual)
 		}
 	})

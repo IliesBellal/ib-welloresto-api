@@ -416,6 +416,21 @@ func (s *UberEatsService) SetOrderReady(ctx context.Context, userID, _, orderID 
 	return nil
 }
 
+// UpdateReadyTime prévient Uber Eats que la commande orderID (notre order_id)
+// sera prête à readyAt : le livreur est envoyé en conséquence. Appelé quand le
+// restaurant recule l'heure cuisine depuis la page production.
+func (s *UberEatsService) UpdateReadyTime(ctx context.Context, orderID string, readyAt time.Time) error {
+	token, err := s.GetValidToken(ctx)
+	if err != nil {
+		return fmt.Errorf("token error: %v", err)
+	}
+	meta, err := s.repo.GetOrderMetadata(ctx, orderID)
+	if err != nil {
+		return err
+	}
+	return s.client.UpdateReadyTime(ctx, meta.BrandOrderID, token, readyAt)
+}
+
 // RecoverOrderState est un wrapper helper pour appeler FinishOrderIfDoesNotExist avec les bons params
 func (s *UberEatsService) RecoverOrderState(ctx context.Context, orderID string) {
 

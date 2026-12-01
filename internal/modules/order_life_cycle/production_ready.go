@@ -17,15 +17,18 @@ import (
 )
 
 // Heure cuisine manuelle (docs/order-lifecycle.md, « Heure cuisine
-// manuelle ») : le personnel peut AVANCER la deadline cuisine d'une commande
-// (production_ready_at) sans toucher à son heure de livraison, pour produire
-// ensemble des commandes proches. orders.production_ready_manual dit que la
-// valeur en base est ce choix et non le calcul automatique
-// (resolveProductionReadyAt).
+// manuelle ») : depuis la page production, le personnel change la deadline
+// cuisine (production_ready_at) d'une commande, toutes plateformes comprises.
 //
-// v1 : on ne peut que l'avancer (jamais plus tard que l'heure calculée, ce
-// qui retarderait la livraison), et pas sur une commande Uber Eats / Deliveroo
-// (l'heure de retrait y appartient à la plateforme).
+//   - Plus tôt que l'heure calculée : la livraison ne bouge pas, on produit
+//     juste en avance (regrouper des commandes proches).
+//     orders.production_ready_manual dit que la valeur en base est ce choix et
+//     non le calcul automatique (resolveProductionReadyAt).
+//   - Plus tard : la commande sera prête plus tard, l'heure promise
+//     (estimated_ready, delivery_arrival_at) recule donc du même écart et la
+//     cuisine reste en calcul automatique. Uber Eats est prévenu
+//     (update-ready-time) ; Deliveroo n'offre aucune route pour ça à une
+//     intégration POS, son livreur garde l'heure d'origine.
 
 // platingBuffer : durée tampon, en dur et identique pour toutes les commandes
 // programmées, entre la fin de cuisson (production_ready_at) et l'heure
@@ -36,24 +39,31 @@ import (
 // (resolveProductionReadyAt).
 const platingBuffer = 4 * time.Minute
 
-// maxProductionReadyAdvance borne l'avance possible. Bien au-delà de tout
-// regroupement réel : sert surtout à refuser une heure tombée sur le mauvais
-// jour (passage de minuit mal géré par un client : 23h45 envoyé pour le
-// lendemain au lieu de la veille, soit ~24 h d'écart).
-const maxProductionReadyAdvance = 12 * time.Hour
+// maxProductionReadyShift borne l'écart possible avec l'heure calculée, dans
+// les deux sens. Bien au-delà de tout usage réel : sert surtout à refuser une
+// heure tombée sur le mauvais jour (passage de minuit mal géré par un client :
+// 23h45 envoyé pour le lendemain au lieu de la veille, soit ~24 h d'écart).
+const maxProductionReadyShift = 12 * time.Hour
 
-// ErrProductionReadyOutOfRange : heure cuisine manuelle plus tardive que
-// l'heure calculée, ou trop en avance.
+// platformNotifyTimeout borne l'appel à la plateforme pendant que la caisse
+// attend la réponse (elle abandonne à 10 s).
+const platformNotifyTimeout = 5 * time.Second
+
+// ErrProductionReadyOutOfRange : heure cuisine à plus de
+// maxProductionReadyShift de l'heure calculée.
 var ErrProductionReadyOutOfRange = fmt.Errorf("%w: heure cuisine hors bornes", models.ErrInvalidInput)
 
-// ErrProductionReadyMarketplace : commande d'une plateforme (v1).
-var ErrProductionReadyMarketplace = fmt.Errorf("%w: heure cuisine non modifiable sur une commande plateforme", models.ErrInvalidInput)
-
 // validManualProductionReadyAt dit si manual peut remplacer l'heure calculée
-// auto : strictement plus tôt, au plus maxProductionReadyAdvance avant. Une
+// auto : strictement plus tôt, au plus maxProductionReadyShift avant. Une
 // heure égale à l'heure calculée n'est pas un choix manuel (retour à l'auto).
 func validManualProductionReadyAt(auto, manual time.Time) bool {
-	return manual.Before(auto) && !manual.Before(auto.Add(-maxProductionReadyAdvance))
+	return manual.Before(auto) && !manual.Before(auto.Add(-maxProductionReadyShift))
+}
+
+// validDelayedProductionReadyAt dit si wanted recule la commande : strictement
+// plus tard que l'heure calculée auto, au plus maxProductionReadyShift après.
+func validDelayedProductionReadyAt(auto, wanted time.Time) bool {
+	return wanted.After(auto) && !wanted.After(auto.Add(maxProductionReadyShift))
 }
 
 // applyManualProductionReadyAt renvoie la deadline cuisine à enregistrer et
@@ -71,10 +81,6 @@ func applyManualProductionReadyAt(auto interface{}, manual *time.Time) (interfac
 		return auto, false
 	}
 	return m, true
-}
-
-func isMarketplaceBrand(brand string) bool {
-	return brand == models.BrandUberEats || brand == models.BrandDeliveroo
 }
 
 // parseProductionReadyOverride lit OrderRequest.ProductionReadyOverride :
@@ -100,11 +106,10 @@ func parseProductionReadyOverride(ctx context.Context, value *string) (keep bool
 
 // resolveRequestProductionReadyAt : deadline cuisine d'une création / mise à
 // jour de commande, en tenant compte de l'heure manuelle demandée (ou déjà
-// enregistrée si le payload ne la mentionne pas, existing).
+// enregistrée si le payload ne la mentionne pas, existing). Les webhooks des
+// plateformes n'envoient jamais l'override : l'heure choisie en production
+// est donc gardée tant qu'elle reste cohérente.
 func resolveRequestProductionReadyAt(ctx context.Context, req *models.RequestObject, auto interface{}, existing *time.Time) (interface{}, bool) {
-	if isMarketplaceBrand(req.Order.Brand) {
-		return auto, false
-	}
 	keep, manual := parseProductionReadyOverride(ctx, req.Order.ProductionReadyOverride)
 	if keep {
 		manual = existing
@@ -141,25 +146,26 @@ func (r *OrdersLifeCycleRepository) existingManualProductionReadyAt(ctx context.
 // productionReadyInputs : ce qu'il faut pour recalculer la deadline cuisine
 // d'une commande existante.
 type productionReadyInputs struct {
-	State          string
-	Brand          string
-	Scheduled      bool
-	EstimatedReady interface{} // time.Time ou nil, comme normalizeEstimatedReady
-	TravelSeconds  *int
+	State             string
+	Brand             string
+	Scheduled         bool
+	EstimatedReady    interface{} // time.Time ou nil, comme normalizeEstimatedReady
+	TravelSeconds     *int
+	DeliveryArrivalAt *time.Time
 }
 
 func (r *OrdersLifeCycleRepository) loadProductionReadyInputs(ctx context.Context, merchantID, orderID string) (*productionReadyInputs, error) {
 	db := dbx.GetDB(ctx, r.database)
 	var state, brand sql.NullString
 	var scheduled sql.NullBool
-	var estimatedReady sql.NullTime
+	var estimatedReady, deliveryArrival sql.NullTime
 	var travel sql.NullInt64
 	err := db.QueryRowContext(ctx, `
-		SELECT state, brand, scheduled, estimated_ready, delivery_travel_seconds
+		SELECT state, brand, scheduled, estimated_ready, delivery_travel_seconds, delivery_arrival_at
 		FROM orders
 		WHERE order_id = ? AND merchant_id = ?`,
 		orderID, merchantID,
-	).Scan(&state, &brand, &scheduled, &estimatedReady, &travel)
+	).Scan(&state, &brand, &scheduled, &estimatedReady, &travel, &deliveryArrival)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, models.ErrNotFound
 	}
@@ -178,6 +184,10 @@ func (r *OrdersLifeCycleRepository) loadProductionReadyInputs(ctx context.Contex
 		seconds := int(travel.Int64)
 		in.TravelSeconds = &seconds
 	}
+	if deliveryArrival.Valid {
+		t := deliveryArrival.Time.UTC()
+		in.DeliveryArrivalAt = &t
+	}
 	return in, nil
 }
 
@@ -194,6 +204,25 @@ func (r *OrdersLifeCycleRepository) updateProductionReadyAt(ctx context.Context,
 	return err
 }
 
+// delayOrderReady recule la commande : nouvelle heure promise, deadline
+// cuisine recalculée (automatique) et arrivée livreur décalée d'autant.
+func (r *OrdersLifeCycleRepository) delayOrderReady(ctx context.Context, merchantID, orderID string, estimatedReady time.Time, productionReadyAt interface{}, deliveryArrivalAt *time.Time) error {
+	db := dbx.GetDB(ctx, r.database)
+	var arrival interface{}
+	if deliveryArrivalAt != nil {
+		arrival = *deliveryArrivalAt
+	}
+	// last_update non touché, comme updateProductionReadyAt.
+	_, err := db.ExecContext(ctx, `
+		UPDATE orders
+		SET estimated_ready = ?, production_ready_at = ?, production_ready_manual = FALSE,
+		    delivery_arrival_at = ?
+		WHERE order_id = ? AND merchant_id = ?`,
+		estimatedReady, productionReadyAt, arrival, orderID, merchantID,
+	)
+	return err
+}
+
 // SetProductionReadyAtRequest : corps de PATCH
 // /orders/{order_id}/production-ready-at. ProductionReadyAt en ISO 8601 ;
 // null ou absent = retour au calcul automatique.
@@ -201,56 +230,112 @@ type SetProductionReadyAtRequest struct {
 	ProductionReadyAt *string `json:"production_ready_at"`
 }
 
-// SetProductionReadyAt change la deadline cuisine d'une commande ouverte sans
-// toucher à son heure de livraison (estimated_ready, delivery_arrival_at).
-func (s *OrdersLifeCycleService) SetProductionReadyAt(ctx context.Context, orderID string, req *SetProductionReadyAtRequest) error {
+// SetProductionReadyAtResult : PlatformNotified est faux quand la commande a
+// été reculée mais que sa plateforme (Deliveroo toujours, Uber Eats en cas de
+// refus) n'a pas pu en être informée — son livreur garde l'heure d'origine.
+// Vrai dans tous les autres cas (rien à prévenir, ou plateforme prévenue).
+type SetProductionReadyAtResult struct {
+	PlatformNotified bool `json:"platform_notified"`
+}
+
+// SetProductionReadyAt change la deadline cuisine d'une commande ouverte :
+// plus tôt sans toucher à la livraison, plus tard en reculant l'heure promise
+// (voir l'en-tête du fichier).
+func (s *OrdersLifeCycleService) SetProductionReadyAt(ctx context.Context, orderID string, req *SetProductionReadyAtRequest) (*SetProductionReadyAtResult, error) {
 	user, err := middleware.UserFromContext(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if orderID == "" {
-		return models.ErrMissingResourceID
+		return nil, models.ErrMissingResourceID
 	}
 
 	in, err := s.ordersLifeCycleRepo.loadProductionReadyInputs(ctx, user.MerchantID, orderID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in.State != "OPEN" {
-		return models.ErrOrderClosed
-	}
-	if isMarketplaceBrand(in.Brand) {
-		return ErrProductionReadyMarketplace
+		return nil, models.ErrOrderClosed
 	}
 
+	result := &SetProductionReadyAtResult{PlatformNotified: true}
 	auto := resolveProductionReadyAt(in.EstimatedReady, in.Scheduled, in.TravelSeconds)
 	at, manual := auto, false
 	if req != nil && req.ProductionReadyAt != nil && strings.TrimSpace(*req.ProductionReadyAt) != "" {
 		wanted, ok := normalizeEstimatedReady(strings.TrimSpace(*req.ProductionReadyAt)).(time.Time)
 		if !ok {
-			return fmt.Errorf("%w: production_ready_at illisible", models.ErrInvalidInput)
+			return nil, fmt.Errorf("%w: production_ready_at illisible", models.ErrInvalidInput)
 		}
 		autoTime, hasAuto := auto.(time.Time)
 		if !hasAuto {
-			// Pas d'heure calculée (commande sans estimated_ready) : rien à
-			// avancer, et aucune borne pour juger la valeur demandée.
-			return ErrProductionReadyOutOfRange
+			// Pas d'heure calculée (commande sans estimated_ready) : aucune
+			// borne pour juger la valeur demandée.
+			return nil, ErrProductionReadyOutOfRange
 		}
-		if wanted.Equal(autoTime) {
+		switch {
+		case wanted.Equal(autoTime):
 			// Même heure que le calcul : c'est un retour à l'automatique.
-		} else if !validManualProductionReadyAt(autoTime, wanted) {
-			return ErrProductionReadyOutOfRange
-		} else {
+		case validManualProductionReadyAt(autoTime, wanted):
 			at, manual = wanted, true
+		case validDelayedProductionReadyAt(autoTime, wanted):
+			// hasAuto garantit estimated_ready (resolveProductionReadyAt).
+			if err := s.delayOrder(ctx, user.MerchantID, orderID, in, wanted.Sub(autoTime), result); err != nil {
+				return nil, err
+			}
+			s.afterCoursesChanged(ctx, user.MerchantID, orderID)
+			return result, nil
+		default:
+			return nil, ErrProductionReadyOutOfRange
 		}
 	}
 
 	if err := s.ordersLifeCycleRepo.updateProductionReadyAt(ctx, user.MerchantID, orderID, at, manual); err != nil {
-		return err
+		return nil, err
 	}
 	// Même suite qu'un changement de suites : cache Redis purgé, caisses
 	// prévenues (OrderUpdate) — elles rechargent la commande ; aucun ticket ne
 	// part, l'impression ne compare que les produits.
 	s.afterCoursesChanged(ctx, user.MerchantID, orderID)
+	return result, nil
+}
+
+// delayOrder recule la commande de delay : heure promise, cuisine
+// (recalculée, donc l'heure demandée) et arrivée livreur. La base est mise à
+// jour même si la plateforme refuse : c'est la réalité de la cuisine, et la
+// caisse avertit que le livreur garde l'heure d'origine.
+func (s *OrdersLifeCycleService) delayOrder(ctx context.Context, merchantID, orderID string, in *productionReadyInputs, delay time.Duration, result *SetProductionReadyAtResult) error {
+	estimatedReady := in.EstimatedReady.(time.Time).Add(delay)
+	productionReadyAt := resolveProductionReadyAt(estimatedReady, in.Scheduled, in.TravelSeconds)
+	var deliveryArrivalAt *time.Time
+	if in.DeliveryArrivalAt != nil {
+		t := in.DeliveryArrivalAt.Add(delay)
+		deliveryArrivalAt = &t
+	}
+
+	if err := s.ordersLifeCycleRepo.delayOrderReady(ctx, merchantID, orderID, estimatedReady, productionReadyAt, deliveryArrivalAt); err != nil {
+		return err
+	}
+
+	log := logger.FromContext(ctx)
+	switch in.Brand {
+	case models.BrandUberEats:
+		// estimated_ready d'une commande Uber Eats est son heure de retrait
+		// (UpdateOrderAccepted).
+		result.PlatformNotified = false
+		if s.uberSvc == nil {
+			return nil
+		}
+		notifyCtx, cancel := context.WithTimeout(ctx, platformNotifyTimeout)
+		defer cancel()
+		if err := s.uberSvc.UpdateReadyTime(notifyCtx, orderID, estimatedReady); err != nil {
+			log.Warn("uber eats update-ready-time refusé, commande reculée chez nous seulement",
+				zap.String("order_id", orderID), zap.Error(err))
+			return nil
+		}
+		result.PlatformNotified = true
+	case models.BrandDeliveroo:
+		// Pas de route pour reculer une commande Deliveroo (intégration POS).
+		result.PlatformNotified = false
+	}
 	return nil
 }
