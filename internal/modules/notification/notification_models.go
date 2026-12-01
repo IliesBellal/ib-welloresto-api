@@ -60,4 +60,9 @@ const (
 	// WSEventHACCPUpdated : une saisie HACCP (température, nettoyage,
 	// traçabilité, réception) vient d'être enregistrée. Émis en incrément C.
 	WSEventHACCPUpdated = "haccp_updated"
+	// WSEventBookingsUpdated : le carnet de réservations a changé sans que
+	// cela mérite une alerte (résa saisie par le staff, acceptée, refusée,
+	// tables réattribuées, demande expirée). Les POS rechargent en silence ;
+	// les changements à signaler passent par NEW_BOOKING / UPDATE_BOOKING.
+	WSEventBookingsUpdated = "bookings_updated"
 )

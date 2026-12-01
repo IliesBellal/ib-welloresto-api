@@ -133,6 +133,8 @@ func (s *BookingsService) CreateBooking(ctx context.Context, req *BookingObjectR
 		return nil, err
 	}
 
+	s.broadcastBookingsUpdated(req.MerchantID)
+
 	// 5️⃣ Envoi de la confirmation (hors transaction, effet de bord externe) si
 	// la réservation créée par le staff est immédiatement confirmed.
 	if bookingcore.NormalizeLegacyStatus(result.Status) == bookingcore.StatusConfirmed {
@@ -166,6 +168,7 @@ func (s *BookingsService) AcceptBooking(ctx context.Context, token, bookingID st
 	if err != nil {
 		return nil, err
 	}
+	s.broadcastBookingsUpdated(user.MerchantID)
 
 	// 2️⃣ Reload booking (fetchAndBuildBookings)
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
@@ -217,6 +220,7 @@ func (s *BookingsService) DenyBooking(ctx context.Context, token, bookingID stri
 	if err != nil {
 		return nil, err
 	}
+	s.broadcastBookingsUpdated(user.MerchantID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -494,6 +498,8 @@ func (s *BookingsService) AssignBookingLocations(ctx context.Context, token, boo
 		return nil, err
 	}
 
+	s.broadcastBookingsUpdated(user.MerchantID)
+
 	return result, nil
 }
 
@@ -757,7 +763,17 @@ func (s *BookingsService) ExpirePendingBookings(ctx context.Context) (int64, err
 		return 0, err
 	}
 
+	// Un seul signal par marchand, même si plusieurs demandes expirent.
+	expiredMerchants := make(map[string]struct{})
+	defer func() {
+		for merchantID := range expiredMerchants {
+			s.broadcastBookingsUpdated(merchantID)
+		}
+	}()
+
 	for _, b := range toExpire {
+		expiredMerchants[b.MerchantID] = struct{}{}
+
 		loc, err := time.LoadLocation(b.Timezone)
 		if err != nil || loc == nil {
 			loc = time.UTC
@@ -808,4 +824,16 @@ func (s *BookingsService) notifyPOS(merchantID, entityID, nType string) {
 		return
 	}
 	_ = s.notifier.SendNotificationAsync(merchantID, entityID, nType)
+}
+
+// broadcastBookingsUpdated signale aux POS du marchand (WebSocket seul, sans
+// FCM ni alerte) que le carnet a changé : ils relisent leurs listes.
+func (s *BookingsService) broadcastBookingsUpdated(merchantID string) {
+	if s.notifier == nil {
+		return
+	}
+	s.notifier.BroadcastToMerchant(merchantID, map[string]interface{}{
+		"type":        notification.WSEventBookingsUpdated,
+		"merchant_id": merchantID,
+	})
 }
