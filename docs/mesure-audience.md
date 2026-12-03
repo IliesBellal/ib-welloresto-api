@@ -15,10 +15,11 @@ Objectif d'Ilies : le maximum sans bandeau de consentement, avec une architectur
 
 | # | Décision | Pourquoi |
 |---|---|---|
-| D19 | **Entonnoir anonyme** sur les pages restaurant : `menu_view` (avec sa source), `product_view`, `add_to_cart`, `checkout_start`, `payment_redirect`, `order_created` ; et pour le hub : `hub_view`, `hub_order_click`, `hub_reservation_click`. Table unique `sno_events`. | Savoir où les clients décrochent et d'où ils viennent ; avant, on ne voyait que les commandes. |
+| D19 | **Entonnoir anonyme** sur les pages restaurant : `menu_view` (avec sa source), `product_view`, `add_to_cart`, `checkout_start`, `payment_redirect`, `order_created`, et `reservation_click` (D35) ; et pour le hub : `hub_view`, `hub_order_click`, `hub_reservation_click`. Table unique `sno_events`. | Savoir où les clients décrochent et d'où ils viennent ; avant, on ne voyait que les commandes. |
 | D20 | **Visite** = identifiant tiré au hasard par onglet (sessionStorage), oublié à la fermeture ou après 30 min d'inactivité. Jamais persistant : pas de visiteurs uniques ni de clients récurrents. | Rester dans l'exemption de la CNIL. Les visiteurs uniques demanderont un consentement. |
 | D21 | **Source d'une visite** : `utm_source` ou `src` dans l'URL, sinon `hub` (venu du hub), `qr_table` (QR de table), `search` / `social` / `referral` (selon le site d'origine), `direct` (dont les scans du QR principal, sans site d'origine). L'origine de chaque commande est posée à sa création (`visit_source`, `hub_franchise_slug`) dans `sno_order_attributions` : CA par source. **L'identifiant de visite n'est jamais conservé avec la commande** : une commande est nominative, l'y rattacher relierait la visite anonyme à une personne et sortirait de l'exemption. | Savoir quels supports (QR, Google, Instagram, hub) rapportent. |
 | D23 | **Évolutif vers le consentement** : le front classe chaque outil de mesure par catégorie (`audience` exemptée, toujours active ; `analytics` et `marketing` désactivées tant qu'aucun bandeau n'existe). Ajouter Google Analytics ou un pixel = brancher un « récepteur » dans sa catégorie et afficher le bandeau ; rien ne change côté API ni dans les événements. | Le jour où un pixel est demandé, on ajoute le bandeau sans réécrire la mesure. |
+| D35 | **Clic « Réserver une table » de la page restaurant** (2026-12-03) : `reservation_click`, rattaché à l'établissement seul (le hub garde `hub_reservation_click`, compté dans les statistiques de la franchise). Enregistré dans `sno_events` (contrainte `sno_events_type_check` élargie par la migration 233, **à jouer avant le code**) ; pas encore affiché dans l'onglet ScanNOrder. Le front l'envoie sans attendre, comme les autres clics qui mènent hors de la page. | Mesurer ce que la page restaurant apporte à la réservation en ligne, avant de décider d'un affichage. |
 
 L'onglet ScanNOrder est une vue d'établissement : le hub y est une source parmi d'autres, avec un lien vers les statistiques de la franchise (franchises.md, D26).
 
@@ -36,7 +37,7 @@ L'onglet ScanNOrder est une vue d'établissement : le hub y est une source parmi
 
 ## Données
 
-- `sno_events` (migration 194) : `event_type`, `merchant_id`, `franchise_id`, `visit_id`, `source`, `product_id`, `created_at`.
+- `sno_events` (migration 194, types d'événement élargis par la 233) : `event_type`, `merchant_id`, `franchise_id`, `visit_id`, `source`, `product_id`, `created_at`.
 - `sno_order_attributions` (migration 194) : `order_id`, `merchant_id`, `source`, `franchise_id` (`visit_id` jamais renseigné, D21).
 - `kiosk_events` (migration 195) : `event_type`, `merchant_id`, `kiosk_id`, `session_id`, `elapsed_ms`, `product_id`, `amount_cents`, `detail`, `step`, `created_at`.
 
