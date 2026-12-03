@@ -35,6 +35,19 @@ func languageForRole(role string) string {
 	}
 }
 
+// validLabelFormats lists what a label printer can be sent. It is stored apart
+// from language: older apps reject the whole list on an unknown language.
+var validLabelFormats = map[string]bool{
+	"zpl":              true,
+	"image":            true,
+	"brother_ql_29x90": true,
+}
+
+// isLabelRole reports whether role prints labels rather than tickets.
+func isLabelRole(role string) bool {
+	return languageForRole(role) == "zpl"
+}
+
 // PrinterEntry is the response DTO returned for every printer operation.
 type PrinterEntry struct {
 	ID                    string    `json:"id"`
@@ -49,6 +62,7 @@ type PrinterEntry struct {
 	Enabled               bool      `json:"enabled"`
 	ProductionProductIDs  []string  `json:"production_product_ids"`
 	PaperWidthMm          int       `json:"paper_width_mm" db:"paper_width_mm"`
+	LabelFormat           *string   `json:"label_format,omitempty"`
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }
@@ -63,6 +77,7 @@ type CreatePrinterRequest struct {
 	Role                 string    `json:"role"`
 	ProductionProductIDs *[]string `json:"production_product_ids,omitempty"`
 	PaperWidthMm         *int      `json:"paper_width_mm,omitempty"`
+	LabelFormat          *string   `json:"label_format,omitempty"`
 }
 
 func (r *CreatePrinterRequest) Validate() error {
@@ -84,6 +99,9 @@ func (r *CreatePrinterRequest) Validate() error {
 	if r.PaperWidthMm != nil && *r.PaperWidthMm != 57 && *r.PaperWidthMm != 80 {
 		return models.ErrInvalidInput
 	}
+	if r.LabelFormat != nil && !validLabelFormats[*r.LabelFormat] {
+		return models.ErrInvalidInput
+	}
 	return nil
 }
 
@@ -98,6 +116,7 @@ type UpdatePrinterRequest struct {
 	Role                 *string   `json:"role,omitempty"`
 	ProductionProductIDs *[]string `json:"production_product_ids,omitempty"`
 	PaperWidthMm         *int      `json:"paper_width_mm,omitempty"`
+	LabelFormat          *string   `json:"label_format,omitempty"`
 }
 
 func (r *UpdatePrinterRequest) Validate() error {
@@ -111,6 +130,9 @@ func (r *UpdatePrinterRequest) Validate() error {
 		return models.ErrInvalidInput
 	}
 	if r.PaperWidthMm != nil && *r.PaperWidthMm != 57 && *r.PaperWidthMm != 80 {
+		return models.ErrInvalidInput
+	}
+	if r.LabelFormat != nil && !validLabelFormats[*r.LabelFormat] {
 		return models.ErrInvalidInput
 	}
 	return nil

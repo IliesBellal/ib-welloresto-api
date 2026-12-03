@@ -1,0 +1,14 @@
+-- Format d'impression d'une étiqueteuse, commun à tous les appareils du
+-- commerce (avant, il n'était gardé que sur la tablette qui ajoutait
+-- l'imprimante).
+--
+--   label_format  zpl | image | brother_ql_29x90. NULL : pas de choix
+--                 enregistré (imprimante de tickets, ou étiqueteuse créée
+--                 avant cette colonne).
+--
+-- printers.language garde sa valeur (zpl pour les étiqueteuses) : les anciennes
+-- versions de l'app refusent toute la liste devant une valeur inconnue.
+--
+-- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code lit la colonne).
+-- Rejouable.
+ALTER TABLE printers ADD COLUMN IF NOT EXISTS label_format varchar(30) NULL;

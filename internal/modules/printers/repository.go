@@ -26,11 +26,11 @@ type printerScanner interface {
 
 func scanPrinter(s printerScanner) (PrinterEntry, error) {
 	var p PrinterEntry
-	var ipAddress, bluetoothAddress, productionProductIDs sql.NullString
+	var ipAddress, bluetoothAddress, productionProductIDs, labelFormat sql.NullString
 	err := s.Scan(
 		&p.ID, &p.MerchantID, &p.Name, &p.ConnectionType,
 		&ipAddress, &p.Port, &bluetoothAddress, &p.Role, &p.Language,
-		&p.Enabled, &productionProductIDs, &p.PaperWidthMm, &p.CreatedAt, &p.UpdatedAt,
+		&p.Enabled, &productionProductIDs, &p.PaperWidthMm, &labelFormat, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return PrinterEntry{}, err
@@ -40,6 +40,9 @@ func scanPrinter(s printerScanner) (PrinterEntry, error) {
 	}
 	if bluetoothAddress.Valid {
 		p.BluetoothAddress = &bluetoothAddress.String
+	}
+	if labelFormat.Valid {
+		p.LabelFormat = &labelFormat.String
 	}
 	p.ProductionProductIDs = make([]string, 0)
 	if productionProductIDs.Valid {
@@ -51,7 +54,7 @@ func scanPrinter(s printerScanner) (PrinterEntry, error) {
 const selectCols = `
 	SELECT printer_id, merchant_id, name, connection_type,
 	       ip_address, port, bluetooth_address, role, language,
-	       enabled, production_product_ids, paper_width_mm, created_at, updated_at
+	       enabled, production_product_ids, paper_width_mm, label_format, created_at, updated_at
 	FROM printers`
 
 // ListPrinters returns all enabled printers for a merchant.
@@ -115,14 +118,20 @@ func (r *Repository) CreatePrinter(ctx context.Context, merchantID string, req *
 		paperWidthMm = *req.PaperWidthMm
 	}
 
+	// Only label printers have a label format.
+	var labelFormat sql.NullString
+	if isLabelRole(req.Role) {
+		labelFormat = toNullString(req.LabelFormat)
+	}
+
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO printers
-		 (printer_id, merchant_id, name, connection_type, ip_address, port, bluetooth_address, role, language, production_product_ids, paper_width_mm)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (printer_id, merchant_id, name, connection_type, ip_address, port, bluetooth_address, role, language, production_product_ids, paper_width_mm, label_format)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		printerID, merchantID, req.Name, req.ConnectionType,
 		toNullString(req.IPAddress), port,
 		toNullString(req.BluetoothAddress), req.Role, language,
-		productIDsToNullString(req.ProductionProductIDs), paperWidthMm,
+		productIDsToNullString(req.ProductionProductIDs), paperWidthMm, labelFormat,
 	)
 	if err != nil {
 		log.Error(err.Error())
@@ -187,6 +196,13 @@ func (r *Repository) UpdatePrinter(ctx context.Context, merchantID, printerID st
 	if req.ProductionProductIDs != nil {
 		updates = append(updates, "production_product_ids = ?")
 		args = append(args, productIDsToNullString(req.ProductionProductIDs))
+	}
+	if req.Role != nil && !isLabelRole(*req.Role) {
+		// A ticket printer has no label format.
+		updates = append(updates, "label_format = NULL")
+	} else if req.LabelFormat != nil {
+		updates = append(updates, "label_format = ?")
+		args = append(args, *req.LabelFormat)
 	}
 	if req.PaperWidthMm != nil {
 		updates = append(updates, "paper_width_mm = ?")
