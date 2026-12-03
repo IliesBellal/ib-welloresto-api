@@ -403,6 +403,16 @@ type HaccpComponent struct {
 	Status           string   `json:"status"`
 }
 
+// UpdateComponentConservationRequest remplace les quatre informations de
+// conservation d'un ingrédient (et rien d'autre : ni nom, ni prix, ni stock).
+// Remplacement complet : une valeur absente ou null est effacée.
+type UpdateComponentConservationRequest struct {
+	ConservationDays *int     `json:"conservation_days"`
+	ConservationType string   `json:"conservation_type"`
+	StorageTempMin   *float64 `json:"storage_temp_min"`
+	StorageTempMax   *float64 `json:"storage_temp_max"`
+}
+
 type HaccpComponentCategory struct {
 	CategoryName string           `json:"category"`
 	CategoryID   string           `json:"category_id"`

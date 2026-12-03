@@ -282,6 +282,35 @@ func TestHACCPRepository_Postgres(t *testing.T) {
 		t.Fatalf("unexpected haccp components: %+v", cats)
 	}
 
+	// --- conservation d'un ingrédient : remplacement, effacement, autre marchand ---
+	componentID := cats[0].Components[0].ComponentID
+	days, tempMin, tempMax := 5, -2.5, 3.0
+	if err := repo.UpdateComponentConservation(ctx, merchantID, componentID, UpdateComponentConservationRequest{
+		ConservationDays: &days, ConservationType: "congele", StorageTempMin: &tempMin, StorageTempMax: &tempMax,
+	}); err != nil {
+		t.Fatalf("UpdateComponentConservation failed against postgres: %v", err)
+	}
+	cats, err = repo.GetHaccpComponents(ctx, merchantID)
+	if err != nil {
+		t.Fatalf("re-read haccp components: %v", err)
+	}
+	updatedComponent := cats[0].Components[0]
+	if updatedComponent.Name != "ITest Saumon" || updatedComponent.ConservationType != "congele" ||
+		updatedComponent.ConservationDays == nil || *updatedComponent.ConservationDays != 5 ||
+		updatedComponent.StorageTempMin == nil || *updatedComponent.StorageTempMin != -2.5 {
+		t.Fatalf("unexpected updated component: %+v", updatedComponent)
+	}
+	if err := repo.UpdateComponentConservation(ctx, merchantID, componentID, UpdateComponentConservationRequest{ConservationType: "froid"}); err != nil {
+		t.Fatalf("clear conservation: %v", err)
+	}
+	cats, _ = repo.GetHaccpComponents(ctx, merchantID)
+	if c := cats[0].Components[0]; c.ConservationDays != nil || c.StorageTempMin != nil || c.StorageTempMax != nil {
+		t.Fatalf("conservation not cleared: %+v", c)
+	}
+	if err := repo.UpdateComponentConservation(ctx, "autre-marchand", componentID, UpdateComponentConservationRequest{ConservationType: "sec"}); err != sql.ErrNoRows {
+		t.Fatalf("other merchant: got %v, want sql.ErrNoRows", err)
+	}
+
 	// --- traçabilité HACCP (photos + commentaire) ---
 	traceComment := "Etiquette recue avec DLC illisible, photo prise pour verification"
 	traceRecord, err := repo.CreateTraceabilityRecord(ctx, "itest-haccp-trace-1", merchantID, userID, &traceComment, []string{

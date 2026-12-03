@@ -533,6 +533,29 @@ func (h *Handler) GetHaccpComponents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) UpdateComponentConservation(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if id == "" {
+		models.SendErrorJSON(w, "haccp", "update_component_conservation", models.ErrMissingResourceID)
+		return
+	}
+
+	var req UpdateComponentConservationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.SendErrorJSON(w, "haccp", "update_component_conservation", models.ErrInvalidRequestBody)
+		return
+	}
+
+	if err := h.svc.UpdateComponentConservation(r.Context(), id, req); err != nil {
+		models.SendErrorJSON(w, "haccp", "update_component_conservation", err)
+		return
+	}
+
+	models.SendJSON(w, http.StatusOK, "haccp", "update_component_conservation", map[string]interface{}{
+		"status": "success",
+	})
+}
+
 func (h *Handler) CreateGoodsReceipt(w http.ResponseWriter, r *http.Request) {
 	var req CreateGoodsReceiptRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

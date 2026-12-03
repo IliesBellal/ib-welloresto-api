@@ -296,6 +296,7 @@ RBAC — décision documentée dans le fichier (`docs/audit-import-produits.md �
 |---|---|---|---|
 | GET | `/haccp/settings` | authMiddleware | aucun |
 | PUT | `/haccp/settings` | authMiddleware | `haccp.manage` |
+| PUT | `/haccp/components/{id}/conservation` | authMiddleware | `haccp.manage` |
 | GET | `/haccp/hub` | authMiddleware | aucun |
 | GET | `/haccp/activities` | authMiddleware | aucun |
 | GET | `/haccp/temperature-zones` | authMiddleware | aucun |

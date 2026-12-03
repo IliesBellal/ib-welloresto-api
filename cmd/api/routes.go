@@ -1685,6 +1685,11 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Post("/goods-receipts", haccpH.CreateGoodsReceipt)
 
 		r.Get("/components", haccpH.GetHaccpComponents)
+		// haccp.manage et non catalog.manage : seules les informations de
+		// conservation de l'ingrédient changent (étiquettes DLC). Les produits
+		// et le reste de la fiche ingrédient restent sous catalog.manage.
+		r.With(middleware.RequirePermission(permission.HACCPManage)).
+			Put("/components/{id}/conservation", haccpH.UpdateComponentConservation)
 
 		// --- Traçabilité HACCP (photos + commentaire) ---
 		// La garde haccp.manage posée ici en juillet 2026 est retirée (RBAC

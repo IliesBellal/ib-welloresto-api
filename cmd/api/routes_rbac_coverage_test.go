@@ -136,6 +136,8 @@ var guardedRoutePatterns = []guardedRoutePattern{
 		`RequirePermission\(permission\.InventoryManage\)\)\.\s*Put\(\s*"/components/\{component_id\}"\s*,\s*stocksH\.RecordComponentMovement\)`),
 	guard("PUT", "/haccp/settings", "permission.HACCPManage",
 		`RequirePermission\(permission\.HACCPManage\)\)\.\s*Put\(\s*"/settings"\s*,\s*haccpH\.PutSettings\)`),
+	guard("PUT", "/haccp/components/{id}/conservation", "permission.HACCPManage",
+		`RequirePermission\(permission\.HACCPManage\)\)\.\s*Put\(\s*"/components/\{id\}/conservation"\s*,\s*haccpH\.UpdateComponentConservation\)`),
 	guard("POST", "/pos/reports/* (group)", "permission.ReportsSalesRead (r.Use on the sub-group)",
 		`r\.Route\(\s*"/reports"\s*,\s*func\(r chi\.Router\) \{\s*r\.Use\(middleware\.RequirePermission\(permission\.ReportsSalesRead\)\)`),
 	guard("GET", "/stats/dashboard/summary", "permission.ReportsSalesRead",

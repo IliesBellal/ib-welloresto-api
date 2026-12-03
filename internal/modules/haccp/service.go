@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"welloresto-api/internal/helpers"
@@ -1198,6 +1199,57 @@ func (s *Service) GetHaccpComponents(ctx context.Context) ([]HaccpComponentCateg
 		return nil, models.ErrUnauthorized
 	}
 	return s.repo.GetHaccpComponents(ctx, user.MerchantID)
+}
+
+// maxConservationDays : dix ans, garde-fou contre une faute de frappe.
+const maxConservationDays = 3650
+
+var conservationTypes = map[string]bool{"froid": true, "congele": true, "sec": true, "ambiant": true}
+
+func validateComponentConservation(req UpdateComponentConservationRequest) error {
+	if !conservationTypes[req.ConservationType] {
+		return models.ErrInvalidConservation
+	}
+	if req.ConservationDays != nil && (*req.ConservationDays < 0 || *req.ConservationDays > maxConservationDays) {
+		return models.ErrInvalidConservation
+	}
+	for _, temp := range []*float64{req.StorageTempMin, req.StorageTempMax} {
+		if temp != nil && (*temp < -100 || *temp > 100) {
+			return models.ErrInvalidConservation
+		}
+	}
+	if req.StorageTempMin != nil && req.StorageTempMax != nil && *req.StorageTempMin > *req.StorageTempMax {
+		return models.ErrTemperatureZoneInvalidRange
+	}
+	return nil
+}
+
+func (s *Service) UpdateComponentConservation(ctx context.Context, componentID string, req UpdateComponentConservationRequest) error {
+	user, err := middleware.UserFromContext(ctx)
+	if err != nil {
+		return models.ErrUnauthorized
+	}
+
+	// components.component_id est un integer : un identifiant non numérique
+	// ferait échouer la requête Postgres.
+	if _, err := strconv.ParseInt(componentID, 10, 32); err != nil {
+		return models.ErrNotFound
+	}
+	if err := validateComponentConservation(req); err != nil {
+		return err
+	}
+
+	err = s.repo.UpdateComponentConservation(ctx, user.MerchantID, componentID, req)
+	if err == sql.ErrNoRows {
+		return models.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	s.auditService.LogChange(ctx, user.MerchantID, user.UserID, "conservation_updated", "component", componentID, nil, req)
+	s.broadcastHACCPUpdated(user.MerchantID)
+	return nil
 }
 
 const (

@@ -160,6 +160,8 @@ var (
 
 	ErrTemperatureZoneInvalidRange = errors.New("temperature_zone_invalid_range")
 
+	ErrInvalidConservation = errors.New("invalid_conservation")
+
 	ErrTemperatureReadingsRequired = errors.New("temperature_readings_required")
 
 	ErrTemperatureZoneReferenceInvalid = errors.New("temperature_zone_reference_invalid")
@@ -779,6 +781,11 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 		status = http.StatusBadRequest
 		errorStatus = "temperature_zone_invalid_range"
 		errorMsg = "The minimum temperature cannot be greater than the maximum temperature."
+
+	case errors.Is(err, ErrInvalidConservation):
+		status = http.StatusBadRequest
+		errorStatus = "invalid_conservation"
+		errorMsg = "The conservation information is invalid."
 
 	case errors.Is(err, ErrTemperatureReadingsRequired):
 		status = http.StatusBadRequest

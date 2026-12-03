@@ -1753,6 +1753,30 @@ func (r *Repository) GetHaccpComponents(ctx context.Context, merchantID string) 
 	return result, nil
 }
 
+// UpdateComponentConservation remplace les informations de conservation d'un
+// ingrédient actif du marchand ; aucune autre colonne n'est touchée.
+func (r *Repository) UpdateComponentConservation(ctx context.Context, merchantID, componentID string, req UpdateComponentConservationRequest) error {
+	db := dbx.GetDB(ctx, r.db)
+
+	res, err := db.ExecContext(ctx, `
+		UPDATE components
+		SET conservation_days = ?, conservation_type = ?, storage_temp_min = ?, storage_temp_max = ?
+		WHERE component_id = ? AND merchant_id = ? AND enabled = TRUE
+	`, req.ConservationDays, req.ConservationType, req.StorageTempMin, req.StorageTempMax, componentID, merchantID)
+	if err != nil {
+		return err
+	}
+
+	ra, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if ra == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // CreateTraceabilityRecord insère un enregistrement de traçabilité et ses photos
 // dans une seule transaction : si l'insertion des photos échoue (ex. photo_key
 // trop long), l'insertion du record est annulée elle aussi. recordID est fourni
