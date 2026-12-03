@@ -30,6 +30,8 @@ const (
 	EventCheckoutStart       = "checkout_start"
 	EventPaymentRedirect     = "payment_redirect"
 	EventOrderCreated        = "order_created"
+	// Clic « Réserver une table » de la page restaurant (le hub a le sien).
+	EventReservationClick = "reservation_click"
 
 	// maxEventsPerBatch : le front envoie par lots ; au-delà, la requête est refusée.
 	maxEventsPerBatch = 25
@@ -46,6 +48,7 @@ var eventRules = map[string]struct{ franchise, merchant, product bool }{
 	EventCheckoutStart:       {merchant: true},
 	EventPaymentRedirect:     {merchant: true},
 	EventOrderCreated:        {merchant: true},
+	EventReservationClick:    {merchant: true},
 }
 
 var tokenPattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
