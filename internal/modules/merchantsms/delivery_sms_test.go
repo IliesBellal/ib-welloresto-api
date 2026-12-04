@@ -14,16 +14,19 @@ import (
 
 type fakeDeliverySMSRepo struct {
 	row   *deliverySMSRow
-	saved *DeliverySMSSettings
+	saved *bool
 }
 
 func (f *fakeDeliverySMSRepo) GetDeliverySMS(context.Context, string) (*deliverySMSRow, error) {
 	return f.row, nil
 }
 
-func (f *fakeDeliverySMSRepo) SaveDeliverySMS(_ context.Context, _ string, settings DeliverySMSSettings) error {
-	f.saved = &settings
-	f.row = &deliverySMSRow{DeliverySMSSettings: settings, SMSEnabled: true}
+func (f *fakeDeliverySMSRepo) SetDeliverySMSEnabled(_ context.Context, _ string, enabled bool) error {
+	f.saved = &enabled
+	if f.row == nil {
+		f.row = &deliverySMSRow{SMSEnabled: true}
+	}
+	f.row.Enabled = enabled
 	return nil
 }
 
@@ -50,61 +53,57 @@ func callDeliverySMS(t *testing.T, repo *fakeDeliverySMSRepo, premium bool, body
 	return rec.Code, out.Data
 }
 
-func TestDeliverySMS_GetWithoutSettingsIsOffWithDefaultText(t *testing.T) {
+func TestDeliverySMS_GetWithoutSettingsIsOffWithDefaults(t *testing.T) {
 	code, view := callDeliverySMS(t, &fakeDeliverySMSRepo{}, true, "")
-	if code != http.StatusOK || view.Enabled || view.Template != defaultTrackingTemplate || !view.Premium || !view.SMSAvailable {
-		t.Fatalf("code = %d, view = %+v", code, view)
+	want := DeliverySMSView{Template: defaultTrackingTemplate, SenderName: "Wello Resto", Premium: true, SMSAvailable: true, SMSUnitPrice: 7}
+	if code != http.StatusOK || view != want {
+		t.Fatalf("code = %d, view = %+v, want %+v", code, view, want)
 	}
 }
 
 func TestDeliverySMS_GetShowsLockedSettings(t *testing.T) {
 	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{
-		DeliverySMSSettings: DeliverySMSSettings{Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous"},
+		Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSUnitPrice: 9,
 	}}
 	code, view := callDeliverySMS(t, repo, false, "")
-	if code != http.StatusOK || view.Premium || view.SMSAvailable || !view.Enabled || view.SenderName != "Chez Nous" {
-		t.Fatalf("code = %d, view = %+v", code, view)
+	want := DeliverySMSView{Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSUnitPrice: 9}
+	if code != http.StatusOK || view != want {
+		t.Fatalf("code = %d, view = %+v, want %+v", code, view, want)
+	}
+}
+
+// Un nom trop long n'est pas utilisé à l'envoi : l'écran montre celui qui part.
+func TestDeliverySMS_GetShowsTheSenderReallyUsed(t *testing.T) {
+	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{SenderName: "Pizzeria Roma Metz"}}
+	if _, view := callDeliverySMS(t, repo, true, ""); view.SenderName != "Wello Resto" {
+		t.Fatalf("sender = %q, want the default sender", view.SenderName)
 	}
 }
 
 func TestDeliverySMS_SaveRefusedWithoutPremium(t *testing.T) {
 	repo := &fakeDeliverySMSRepo{}
-	code, _ := callDeliverySMS(t, repo, false, `{"enabled":true,"template":"Suivi : {tracking_url}"}`)
+	code, _ := callDeliverySMS(t, repo, false, `{"enabled":true}`)
 	if code != http.StatusForbidden || repo.saved != nil {
-		t.Fatalf("code = %d, saved = %+v", code, repo.saved)
+		t.Fatalf("code = %d, saved = %v", code, repo.saved)
 	}
 }
 
-func TestDeliverySMS_Save(t *testing.T) {
+func TestDeliverySMS_SaveChangesOnlyTheSwitch(t *testing.T) {
+	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSEnabled: true}}
+	code, view := callDeliverySMS(t, repo, true, `{"enabled":true,"template":"autre","sender_name":"Autre"}`)
+	if code != http.StatusOK || repo.saved == nil || !*repo.saved || !view.Enabled {
+		t.Fatalf("code = %d, saved = %v, view = %+v", code, repo.saved, view)
+	}
+	if view.Template != "Suivi : {tracking_url}" || view.SenderName != "Chez Nous" {
+		t.Fatalf("view = %+v, text and sender must not change", view)
+	}
+}
+
+func TestDeliverySMS_SaveNeedsTheSwitchValue(t *testing.T) {
 	repo := &fakeDeliverySMSRepo{}
-	code, view := callDeliverySMS(t, repo, true, `{"enabled":true,"template":" Commande {order_id} : {tracking_url} ","sender_name":" Chez Nous "}`)
-	want := DeliverySMSSettings{Enabled: true, Template: "Commande {order_id} : {tracking_url}", SenderName: "Chez Nous"}
-	if code != http.StatusOK || repo.saved == nil || *repo.saved != want || view.DeliverySMSSettings != want {
-		t.Fatalf("code = %d, saved = %+v, view = %+v", code, repo.saved, view)
-	}
-}
-
-func TestDeliverySMSSettings_Valid(t *testing.T) {
-	const ok = "Suivi : {tracking_url}"
-	cases := []struct {
-		name string
-		in   DeliverySMSSettings
-		want bool
-	}{
-		{"texte et expéditeur corrects", DeliverySMSSettings{true, ok, "Pizza 57"}, true},
-		{"expéditeur vide", DeliverySMSSettings{true, ok, ""}, true},
-		{"sans lien de suivi", DeliverySMSSettings{true, "Votre commande arrive", ""}, false},
-		{"marqueur inconnu", DeliverySMSSettings{true, ok + " {nom}", ""}, false},
-		{"texte trop long", DeliverySMSSettings{true, ok + strings.Repeat("a", 160), ""}, false},
-		{"expéditeur trop long", DeliverySMSSettings{true, ok, "Pizzeria Roma"}, false},
-		{"expéditeur avec accent", DeliverySMSSettings{true, ok, "Café"}, false},
-		{"expéditeur sans lettre", DeliverySMSSettings{true, ok, "57000"}, false},
-		{"éteint avec un ancien texte", DeliverySMSSettings{false, "Votre commande arrive", "Chez l'Ami"}, true},
-	}
-	for _, c := range cases {
-		if got := c.in.valid(); got != c.want {
-			t.Errorf("%s : valid() = %v, want %v", c.name, got, c.want)
-		}
+	code, _ := callDeliverySMS(t, repo, true, `{}`)
+	if code != http.StatusBadRequest || repo.saved != nil {
+		t.Fatalf("code = %d, saved = %v", code, repo.saved)
 	}
 }
 

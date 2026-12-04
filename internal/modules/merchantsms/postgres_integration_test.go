@@ -48,26 +48,25 @@ func TestMarketingRepository_Postgres(t *testing.T) {
 
 	deliveryRepo := NewDeliverySMSRepository(db)
 	row, err := deliveryRepo.GetDeliverySMS(ctx, merchantID)
-	if err != nil || row == nil || !row.Enabled || !row.SMSEnabled || row.Template != "template {tracking_url}" {
+	if err != nil || row == nil || row.Enabled || !row.SMSEnabled || row.SMSUnitPrice != 7 || row.Template != "template {tracking_url}" {
 		t.Fatalf("GetDeliverySMS = (%+v, %v)", row, err)
 	}
-	saved := DeliverySMSSettings{Enabled: false, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous"}
-	if err := deliveryRepo.SaveDeliverySMS(ctx, merchantID, saved); err != nil {
-		t.Fatalf("SaveDeliverySMS (update): %v", err)
+	if err := deliveryRepo.SetDeliverySMSEnabled(ctx, merchantID, true); err != nil {
+		t.Fatalf("SetDeliverySMSEnabled (update): %v", err)
 	}
 	row, err = deliveryRepo.GetDeliverySMS(ctx, merchantID)
-	if err != nil || row == nil || row.DeliverySMSSettings != saved {
-		t.Fatalf("GetDeliverySMS after update = (%+v, %v), want %+v", row, err, saved)
+	if err != nil || row == nil || !row.Enabled || row.Template != "template {tracking_url}" {
+		t.Fatalf("GetDeliverySMS after update = (%+v, %v)", row, err)
 	}
 	if row, err := deliveryRepo.GetDeliverySMS(ctx, newMerchantID); err != nil || row != nil {
 		t.Fatalf("GetDeliverySMS (no settings) = (%+v, %v), want nothing", row, err)
 	}
-	if err := deliveryRepo.SaveDeliverySMS(ctx, newMerchantID, saved); err != nil {
-		t.Fatalf("SaveDeliverySMS (insert): %v", err)
+	if err := deliveryRepo.SetDeliverySMSEnabled(ctx, newMerchantID, true); err != nil {
+		t.Fatalf("SetDeliverySMSEnabled (insert): %v", err)
 	}
 	row, err = deliveryRepo.GetDeliverySMS(ctx, newMerchantID)
-	if err != nil || row == nil || row.DeliverySMSSettings != saved || !row.SMSEnabled {
-		t.Fatalf("GetDeliverySMS after insert = (%+v, %v), want %+v", row, err, saved)
+	if err != nil || row == nil || !row.Enabled || !row.SMSEnabled {
+		t.Fatalf("GetDeliverySMS after insert = (%+v, %v)", row, err)
 	}
 
 	unitPrice, err := repo.GetSMSUnitPrice(ctx, merchantID)
