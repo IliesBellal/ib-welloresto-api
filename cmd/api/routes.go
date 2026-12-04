@@ -582,6 +582,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	brevoSMSReplyService := brevoSMSReplyModule.NewService(
 		brevoSMSReplyModule.NewRepository(selectedDB),
 		bookingEventsRepo,
+		notificationService,
 		log,
 	)
 	brevoSMSReplyHandler := brevoSMSReplyModule.NewHandler(brevoSMSReplyService)
