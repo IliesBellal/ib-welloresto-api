@@ -129,6 +129,8 @@ doit masquer la tuile sur ce 403, pas casser la page d'accueil.
 | PATCH, DELETE | `/pos/settings/vacations/{id}` | authMiddleware | aucun |
 | POST | `/pos/settings/hours_of_operations` | authMiddleware | aucun |
 | PATCH, DELETE | `/pos/settings/hours_of_operations/{hour_id}` | authMiddleware | aucun |
+| GET | `/pos/settings/delivery_sms` | authMiddleware | aucun |
+| PUT | `/pos/settings/delivery_sms` | authMiddleware | `settings.manage` (2026-12-04) + livraison premium |
 | PATCH | `/pos/settings/scannorder` | authMiddleware | aucun |
 | PATCH | `/pos/settings/production_paid_only` | authMiddleware | aucun |
 | PATCH | `/pos/settings/safety_stock` | authMiddleware | aucun |

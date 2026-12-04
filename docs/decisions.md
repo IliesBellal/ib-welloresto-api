@@ -1,3 +1,9 @@
+### SMS de livraison réglable dans le back-office (2026-12-04)
+
+Interrupteur propre, texte et nom d'expéditeur du SMS envoyé quand le livreur part ; bloqué sans la livraison premium, avec renvoi vers l'abonnement (décision d'Ilies). Détail : `docs/sms-livraison.md`.
+
+Migration 234 avant le code. Statut : commité le 2026-12-04 (staging et main).
+
 ### Fidélité, lot 1 — récompenses chargées par le serveur, produit offert gratuit (2026-11-30)
 
 Décisions d'Ilies (D1 à D11) et détail : `docs/fidelite-parcours-et-cadeaux.md` (§8 pour ce lot).

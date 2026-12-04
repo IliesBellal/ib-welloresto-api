@@ -396,6 +396,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	}
 	merchantSMSService := merchantsmsModule.NewService(merchantsmsModule.NewMarketingRepository(selectedDB), merchantSMSSender, log)
 	merchantSMSService.SetScanNOrderBaseURL(cfg.ScanNOrder.SNORedirectBaseURL)
+	deliverySMSHandler := merchantsmsModule.NewDeliverySMSHandler(merchantsmsModule.NewDeliverySMSRepository(selectedDB))
 	// Identité (nom, logo, couleur) des établissements pour leurs mails clients
 	// et d'équipe (docs/emails-styles.md).
 	merchantBrands := merchantbrandModule.NewRepository(selectedDB)
@@ -1274,6 +1275,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			// Horaires de livraison ScanNOrder (module scannorder, ignorés par le POS).
 			r.Get("/delivery_hours", scannHandler.GetDeliveryHours)
 			r.With(middleware.RequirePermission(permission.SettingsManage)).Put("/delivery_hours", scannHandler.ReplaceDeliveryHours)
+			// SMS au client quand le livreur part (livraison premium).
+			r.Get("/delivery_sms", deliverySMSHandler.Get)
+			r.With(middleware.RequirePermission(permission.SettingsManage)).Put("/delivery_sms", deliverySMSHandler.Save)
 
 			r.Patch("/scannorder", posH.ToggleScanNOrder)
 			r.Patch("/production_paid_only", posH.ToggleProductionPaidOnly)
