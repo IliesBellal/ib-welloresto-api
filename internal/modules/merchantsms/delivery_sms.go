@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/middleware"
@@ -27,34 +25,34 @@ const (
 	// defaultTrackingTemplate reprend le DEFAULT de
 	// merchant_marketing_settings.tracking_template.
 	defaultTrackingTemplate = "Votre commande #{order_id} est en cours de livraison. Suivez-la ici : {tracking_url}"
-
-	maxTrackingTemplateLength = 160
 )
 
-// DeliverySMSSettings est la partie que l'établissement modifie.
-type DeliverySMSSettings struct {
-	Enabled    bool   `json:"enabled"`
-	Template   string `json:"template"`
-	SenderName string `json:"sender_name"`
-}
-
-// DeliverySMSView est la réponse des deux routes. Premium : l'établissement a
-// la livraison premium. SMSAvailable : les SMS sont ouverts pour lui en général.
+// DeliverySMSView est la réponse des deux routes. Seul Enabled est modifiable
+// par l'établissement ; le texte et l'expéditeur (celui qui partira vraiment)
+// sont montrés pour information. Premium : l'établissement a la livraison
+// premium. SMSAvailable : les SMS sont ouverts pour lui en général.
+// SMSUnitPrice : prix facturé pour un SMS, en centimes.
 type DeliverySMSView struct {
-	DeliverySMSSettings
-	Premium      bool `json:"premium"`
-	SMSAvailable bool `json:"sms_available"`
+	Enabled      bool    `json:"enabled"`
+	Template     string  `json:"template"`
+	SenderName   string  `json:"sender_name"`
+	Premium      bool    `json:"premium"`
+	SMSAvailable bool    `json:"sms_available"`
+	SMSUnitPrice float64 `json:"sms_unit_price"`
 }
 
 type deliverySMSRow struct {
-	DeliverySMSSettings
-	SMSEnabled bool
+	Enabled      bool
+	Template     string
+	SenderName   string
+	SMSEnabled   bool
+	SMSUnitPrice float64
 }
 
 type DeliverySMSRepository interface {
 	// GetDeliverySMS renvoie nil si l'établissement n'a pas de réglages SMS.
 	GetDeliverySMS(ctx context.Context, merchantID string) (*deliverySMSRow, error)
-	SaveDeliverySMS(ctx context.Context, merchantID string, settings DeliverySMSSettings) error
+	SetDeliverySMSEnabled(ctx context.Context, merchantID string, enabled bool) error
 }
 
 type deliverySMSRepository struct {
@@ -70,12 +68,12 @@ func (r *deliverySMSRepository) GetDeliverySMS(ctx context.Context, merchantID s
 	var smsEnabled sql.NullBool
 	var template, sender sql.NullString
 	err := dbx.GetDB(ctx, r.db).QueryRowContext(ctx, `
-		SELECT delivery_sms_enabled, tracking_template, sms_sender_name, sms_enabled
+		SELECT delivery_sms_enabled, tracking_template, sms_sender_name, sms_enabled, sms_unit_price
 		FROM merchant_marketing_settings
 		WHERE merchant_id = ?
 		ORDER BY id
 		LIMIT 1`, merchantID,
-	).Scan(&row.Enabled, &template, &sender, &smsEnabled)
+	).Scan(&row.Enabled, &template, &sender, &smsEnabled, &row.SMSUnitPrice)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -88,13 +86,13 @@ func (r *deliverySMSRepository) GetDeliverySMS(ctx context.Context, merchantID s
 	return &row, nil
 }
 
-func (r *deliverySMSRepository) SaveDeliverySMS(ctx context.Context, merchantID string, settings DeliverySMSSettings) error {
+func (r *deliverySMSRepository) SetDeliverySMSEnabled(ctx context.Context, merchantID string, enabled bool) error {
 	db := dbx.GetDB(ctx, r.db)
 	result, err := db.ExecContext(ctx, `
 		UPDATE merchant_marketing_settings
-		SET delivery_sms_enabled = ?, tracking_template = ?, sms_sender_name = ?, updated_at = CURRENT_TIMESTAMP
+		SET delivery_sms_enabled = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE merchant_id = ?`,
-		settings.Enabled, settings.Template, settings.SenderName, merchantID)
+		enabled, merchantID)
 	if err != nil {
 		return err
 	}
@@ -102,9 +100,9 @@ func (r *deliverySMSRepository) SaveDeliverySMS(ctx context.Context, merchantID 
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO merchant_marketing_settings (merchant_id, delivery_sms_enabled, tracking_template, sms_sender_name)
-		VALUES (?, ?, ?, ?)`,
-		merchantID, settings.Enabled, settings.Template, settings.SenderName)
+		INSERT INTO merchant_marketing_settings (merchant_id, delivery_sms_enabled)
+		VALUES (?, ?)`,
+		merchantID, enabled)
 	return err
 }
 
@@ -138,18 +136,16 @@ func (h *DeliverySMSHandler) Save(w http.ResponseWriter, r *http.Request) {
 		models.SendErrorJSON(w, deliverySMSModule, "save", models.ErrForbidden)
 		return
 	}
-	var body DeliverySMSSettings
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	// Le texte et l'expéditeur ne sont pas modifiables ici : ignorés s'ils sont
+	// envoyés.
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Enabled == nil {
 		models.SendErrorJSON(w, deliverySMSModule, "save", models.ErrInvalidRequestBody)
 		return
 	}
-	body.Template = strings.TrimSpace(body.Template)
-	body.SenderName = strings.TrimSpace(body.SenderName)
-	if !body.valid() {
-		models.SendErrorJSON(w, deliverySMSModule, "save", models.ErrValidationError)
-		return
-	}
-	if err := h.repo.SaveDeliverySMS(r.Context(), user.MerchantID, body); err != nil {
+	if err := h.repo.SetDeliverySMSEnabled(r.Context(), user.MerchantID, *body.Enabled); err != nil {
 		models.SendErrorJSON(w, deliverySMSModule, "save", err)
 		return
 	}
@@ -163,35 +159,17 @@ func (h *DeliverySMSHandler) sendView(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	// Sans ligne de réglages, aucun SMS ne part : éteint, avec le texte par défaut.
-	view := DeliverySMSView{Premium: premium, SMSAvailable: true}
+	view := DeliverySMSView{Premium: premium, SMSAvailable: true, SMSUnitPrice: defaultSMSUnitPrice}
 	if row != nil {
-		view.DeliverySMSSettings = row.DeliverySMSSettings
+		view.Enabled = row.Enabled
+		view.Template = row.Template
+		view.SenderName = row.SenderName
 		view.SMSAvailable = row.SMSEnabled
+		view.SMSUnitPrice = row.SMSUnitPrice
 	}
 	if strings.TrimSpace(view.Template) == "" {
 		view.Template = defaultTrackingTemplate
 	}
+	view.SenderName = senderName(view.SenderName)
 	models.SendJSON(w, http.StatusOK, deliverySMSModule, action, view)
-}
-
-var (
-	senderNamePattern = regexp.MustCompile(`^[A-Za-z0-9 ]{1,11}$`)
-	letterPattern     = regexp.MustCompile(`[A-Za-z]`)
-)
-
-// valid vérifie un réglage reçu. SMS éteint : on garde le texte tel quel, pour
-// qu'un ancien réglage incorrect n'empêche jamais d'éteindre.
-func (s DeliverySMSSettings) valid() bool {
-	if !s.Enabled {
-		return utf8.RuneCountInString(s.Template) <= 1000 && utf8.RuneCountInString(s.SenderName) <= 20
-	}
-	if s.SenderName != "" && (!senderNamePattern.MatchString(s.SenderName) || !letterPattern.MatchString(s.SenderName)) {
-		return false
-	}
-	if utf8.RuneCountInString(s.Template) > maxTrackingTemplateLength || !strings.Contains(s.Template, trackingURLToken) {
-		return false
-	}
-	// Un marqueur inconnu partirait tel quel chez le client.
-	rest := strings.NewReplacer(trackingURLToken, "", orderNumToken, "").Replace(s.Template)
-	return !strings.ContainsAny(rest, "{}")
 }

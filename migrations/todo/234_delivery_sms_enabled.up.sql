@@ -1,7 +1,8 @@
 -- SMS envoyé au client quand le livreur part : interrupteur propre, réglé par
 -- l'établissement dans le back-office (docs/sms-livraison.md).
 --
---   delivery_sms_enabled  vrai par défaut : rien ne change pour l'existant.
+--   delivery_sms_enabled  faux par défaut (chaque SMS est facturé) : le SMS
+--   s'arrête partout, chaque établissement l'active s'il le veut.
 --
 -- sms_enabled reste l'interrupteur général (fidélité, relances d'ardoise) :
 -- le SMS de livraison demande les deux.
