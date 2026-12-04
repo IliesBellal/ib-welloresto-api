@@ -2,3 +2,5 @@ internal/notification/service_accounts/*.json
 .vscode/
 api.exe
 .claude
+# Dossier de travail de cmd/image_bank_fetch (images envoyées sur R2)
+banque-images/
