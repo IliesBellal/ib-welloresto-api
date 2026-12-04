@@ -3,12 +3,14 @@ package merchantsms
 // MarketingSettings regroupe les réglages SMS d'un établissement
 // (merchant_marketing_settings) utilisés pour le SMS de suivi de livraison.
 type MarketingSettings struct {
-	MerchantID       string
-	SMSEnabled       bool
-	SMSSenderName    string
-	TrackingTemplate string
-	QRCode           string
-	SMSUnitPrice     float64
+	MerchantID string
+	SMSEnabled bool
+	// DeliverySMSEnabled : interrupteur du seul SMS de suivi de livraison.
+	DeliverySMSEnabled bool
+	SMSSenderName      string
+	TrackingTemplate   string
+	QRCode             string
+	SMSUnitPrice       float64
 }
 
 // OrderTrackingRef regroupe ce que le SMS de suivi montre au client d'une

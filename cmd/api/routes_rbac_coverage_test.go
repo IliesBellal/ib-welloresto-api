@@ -158,6 +158,8 @@ var guardedRoutePatterns = []guardedRoutePattern{
 	// --- 2026-11-08 : réglages d'établissement, aussi modifiables depuis le POS ---
 	guard("PATCH", "/pos/settings/", "permission.SettingsManage",
 		`RequirePermission\(permission\.SettingsManage\)\)\.\s*Patch\(\s*"/"\s*,\s*posH\.UpdateMerchantSettings\)`),
+	guard("PUT", "/pos/settings/delivery_sms", "permission.SettingsManage",
+		`RequirePermission\(permission\.SettingsManage\)\)\.\s*Put\(\s*"/delivery_sms"\s*,\s*deliverySMSHandler\.Save\)`),
 }
 
 // mutativeRouteRe matches a bare (no .With(...) prefix) r.Post/Put/Patch/Delete

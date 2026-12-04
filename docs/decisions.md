@@ -1,3 +1,9 @@
+### SMS de livraison réglable dans le back-office (2026-12-04)
+
+Interrupteur propre, texte et nom d'expéditeur du SMS envoyé quand le livreur part ; bloqué sans la livraison premium, avec renvoi vers l'abonnement (décision d'Ilies). Détail : `docs/sms-livraison.md`.
+
+Migration 234 avant le code. Statut : commité le 2026-12-04 (staging et main).
+
 ### Webhooks Stripe et Deliveroo en mode observation, connexion et ancien code PHP (2026-10-28)
 
 **Webhooks Stripe et Deliveroo.** Aucune signature n'était vérifiée : un faux `checkout.session.completed` pouvait marquer une commande payée. **Décision d'Ilies** : même « soft run » que Uber Eats (entrée du 2026-10-08), aucune interruption possible. Chaque webhook est journalisé (erreur si secret absent, en-tête absent ou signature fausse ; information si vérifiée) et **toujours traité**.

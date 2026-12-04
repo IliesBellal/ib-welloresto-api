@@ -155,7 +155,7 @@ func TestSendOrderConfirmationSMS_IsCountedForTheMerchant(t *testing.T) {
 
 func TestSendOrderTrackingSMS(t *testing.T) {
 	enabled := func() *MarketingSettings {
-		return &MarketingSettings{SMSEnabled: true, TrackingTemplate: "Commande #{order_id} : {tracking_url}", QRCode: "qr1", SMSUnitPrice: 7}
+		return &MarketingSettings{SMSEnabled: true, DeliverySMSEnabled: true, TrackingTemplate: "Commande #{order_id} : {tracking_url}", QRCode: "qr1", SMSUnitPrice: 7}
 	}
 
 	t.Run("envoyé via Brevo au format international et compté", func(t *testing.T) {

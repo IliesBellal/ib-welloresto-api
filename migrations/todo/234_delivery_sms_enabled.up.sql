@@ -1,0 +1,11 @@
+-- SMS envoyé au client quand le livreur part : interrupteur propre, réglé par
+-- l'établissement dans le back-office (docs/sms-livraison.md).
+--
+--   delivery_sms_enabled  vrai par défaut : rien ne change pour l'existant.
+--
+-- sms_enabled reste l'interrupteur général (fidélité, relances d'ardoise) :
+-- le SMS de livraison demande les deux.
+--
+-- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code lit la colonne).
+-- Rejouable.
+ALTER TABLE merchant_marketing_settings ADD COLUMN IF NOT EXISTS delivery_sms_enabled boolean NOT NULL DEFAULT false;

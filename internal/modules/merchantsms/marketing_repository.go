@@ -33,6 +33,7 @@ func (r *marketingRepository) GetMarketingSettings(ctx context.Context, merchant
 
 	query := `
 		SELECT mms.sms_enabled,
+			   mms.delivery_sms_enabled,
 			   mms.sms_sender_name,
 			   mms.tracking_template,
 			   qr.code,
@@ -54,6 +55,7 @@ func (r *marketingRepository) GetMarketingSettings(ctx context.Context, merchant
 
 	err := row.Scan(
 		&smsEnabled,
+		&settings.DeliverySMSEnabled,
 		&senderName,
 		&trackingTemplate,
 		&settings.QRCode,

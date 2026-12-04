@@ -105,7 +105,7 @@ func (s *Service) SendOrderTrackingSMS(
 	customerPhone string,
 ) error {
 	settings, err := s.repo.GetMarketingSettings(ctx, merchantID)
-	if err != nil || !settings.SMSEnabled {
+	if err != nil || !settings.SMSEnabled || !settings.DeliverySMSEnabled {
 		return nil
 	}
 
@@ -125,13 +125,11 @@ func (s *Service) SendOrderTrackingSMS(
 		return fmt.Errorf("order %s has no public id or merchant has no QR code", orderID)
 	}
 
-	message := strings.ReplaceAll(
-		settings.TrackingTemplate,
-		"{tracking_url}",
-		trackingURL,
-	)
-
-	message = strings.ReplaceAll(message, "{order_id}", ref.OrderNum)
+	template := settings.TrackingTemplate
+	if strings.TrimSpace(template) == "" {
+		template = defaultTrackingTemplate
+	}
+	message := strings.NewReplacer(trackingURLToken, trackingURL, orderNumToken, ref.OrderNum).Replace(template)
 
 	_, err = s.Send(ctx, merchantID, senderName(settings.SMSSenderName), phone, message)
 	return err
