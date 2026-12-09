@@ -433,31 +433,6 @@ func (r *Repository) GetSitemapFranchises(ctx context.Context) ([]SitemapEntry, 
 	return entries, rows.Err()
 }
 
-func (r *Repository) GetLoyaltyPrograms(ctx context.Context, merchantID, orderType string) ([]LoyaltyProgram, error) {
-	db := dbx.GetDB(ctx, r.database)
-
-	query := `
-	SELECT id, name, description
-	FROM customer_loyalty_programs
-	WHERE merchant_id = ?
-	AND target_order_type LIKE ?
-	AND enabled = true`
-
-	rows, err := db.QueryContext(ctx, query, merchantID, "%"+orderType+"%")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []LoyaltyProgram
-	for rows.Next() {
-		var lp LoyaltyProgram
-		rows.Scan(&lp.ID, &lp.Name, &lp.Description)
-		result = append(result, lp)
-	}
-	return result, nil
-}
-
 // GetDiscounts liste les promotions actives à localNow (heure locale du
 // merchant) : date de validité comparée en date calendaire locale (fin
 // incluse), créneau [début, fin[ au jour et à l'heure locaux — mêmes règles

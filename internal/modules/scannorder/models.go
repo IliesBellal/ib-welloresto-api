@@ -357,10 +357,83 @@ type LoyaltyProgramsResponse struct {
 	LoyaltyPrograms []LoyaltyProgram `json:"loyalty_programs"`
 }
 
+// LoyaltyProgram : programme de fidélité montré sur la carte ScanNOrder
+// (docs/fidelite-parcours-et-cadeaux.md §12). Les règles suffisent à écrire
+// « Toutes les 5 commandes : dessert offert » ; aucune donnée client.
 type LoyaltyProgram struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Type : orders_count, total_spent, product_count ou journey.
+	Type string `json:"type"`
+	// TargetValue : commandes, centimes (total_spent) ou produits ; 0 pour un parcours.
+	TargetValue      int                  `json:"target_value"`
+	TargetOrderTypes string               `json:"target_order_types"`
+	TargetProducts   []LoyaltyProductRef  `json:"target_products,omitempty"`
+	Reward           LoyaltyRewardSummary `json:"reward"`
+	Steps            []LoyaltyStepSummary `json:"steps,omitempty"`
+	// Loop : un parcours recommence après sa dernière étape.
+	Loop bool `json:"loop"`
+}
+
+// LoyaltyProductRef : produit cible ou offert, avec son nom.
+type LoyaltyProductRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// LoyaltyRewardSummary : récompense d'un programme ou d'une étape.
+type LoyaltyRewardSummary struct {
+	Type             string              `json:"type"` // free_product, fixed_discount (centimes), percent_discount
+	Value            int                 `json:"value"`
+	MaxDiscountValue *int                `json:"max_discount_value,omitempty"`
+	MinOrderValue    int                 `json:"min_order_value"`
+	OrderTypes       string              `json:"order_types"`
+	Products         []LoyaltyProductRef `json:"products,omitempty"`
+}
+
+// LoyaltyStepSummary : étape d'un parcours, dans l'ordre.
+type LoyaltyStepSummary struct {
+	Label          string               `json:"label"`
+	OrdersRequired int                  `json:"orders_required"` // depuis l'étape précédente
+	Reward         LoyaltyRewardSummary `json:"reward"`
+}
+
+// LoyaltyProgressRequest : POST /scannorder/{slug}/loyalty/progress.
+type LoyaltyProgressRequest struct {
+	Tel string `json:"tel"`
+}
+
+// LoyaltyProgressResponse : progression du client reconnu par son téléphone
+// (mémorisé sur l'appareil après une commande). Recognized faux : numéro
+// inconnu de l'établissement, rien d'autre n'est renvoyé.
+type LoyaltyProgressResponse struct {
+	Recognized bool                     `json:"recognized"`
+	Programs   []LoyaltyProgramProgress `json:"programs"`
+	Rewards    []LoyaltyAvailableReward `json:"rewards"`
+}
+
+// LoyaltyProgramProgress : où en est le client dans un programme.
+type LoyaltyProgramProgress struct {
+	ProgramID string `json:"program_id"`
+	// Done / Target : avancée vers la prochaine récompense (commandes, centimes
+	// ou produits). Pour un parcours : commandes faites depuis l'étape
+	// précédente et commandes de l'étape visée.
+	Done   int `json:"done"`
+	Target int `json:"target"`
+	// NextStep : étape visée d'un parcours (1 = première), 0 sinon.
+	NextStep int `json:"next_step,omitempty"`
+	// Completed : parcours sans boucle terminé.
+	Completed bool `json:"completed,omitempty"`
+}
+
+// LoyaltyAvailableReward : récompense que le client peut utiliser.
+type LoyaltyAvailableReward struct {
+	RewardID   string     `json:"reward_id"`
+	RewardType string     `json:"reward_type"`
+	Value      int        `json:"reward_value"`
+	ProductIDs []string   `json:"product_ids,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
 type DiscountsResponse struct {

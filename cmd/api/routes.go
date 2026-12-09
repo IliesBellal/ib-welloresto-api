@@ -1349,6 +1349,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.With(compute).Post("/{merchant_slug}/upsell", scannHandler.PostUpsellSNO)
 		r.With(compute).Post("/{merchant_slug}/pricing", scannHandler.GetPricingSNO)
 		r.With(compute).Post("/{merchant_slug}/delivery/check", scannHandler.CheckDeliveryZone)
+		// Progression fidélité du client reconnu par son téléphone (carte).
+		r.With(compute).Post("/{merchant_slug}/loyalty/progress", scannHandler.GetLoyaltyProgress)
 
 		r.With(writes).Post("/{merchant_slug}/orders", scannHandler.CreateOrderSNO)
 		r.With(reads).Get("/{merchant_slug}/orders/{order_id}", scannHandler.GetOrderSNO)

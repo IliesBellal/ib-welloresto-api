@@ -440,3 +440,31 @@ ORDER BY dernier_usage DESC;
 ```
 
 La caisse (`displayDiscountName`) et ScanNOrder (`normalizePricingResponse`) lisent `reward_id` : leur traitement de l'identifiant répété dans `discount_id` est devenu sans objet, sans effet de bord.
+
+## 12. Fidélité sur la carte ScanNOrder (2026-12-09, non déployé)
+
+Demande d'Ilies : montrer le programme sur la carte du restaurant, et la progression du client déjà connu.
+
+### 12.1 Ce que voit le visiteur
+
+Un encart « Fidélité » au-dessus des « Offres du moment » (masqué pendant une recherche), une carte par programme actif qui compte le type de commande choisi :
+- **règles** : « Toutes les 5 commandes → Tiramisu offert », « Tous les 50,00 € de commandes → 5,00 € offerts », « Tous les 10 achats (Café, Thé) → … » ; pour un parcours, une ligne par étape avec la commande cumulée (« Après votre 1re commande → Entrée offerte », « Après votre 3e commande → –10 % ») et « Puis le parcours recommence » ;
+- **mentions** : minimum de commande de la récompense, application automatique à la commande suivante.
+
+**Client reconnu** : il n'existe pas encore de compte client ScanNOrder (`wello-resto-scannorder/docs/comptes-client.md`). « Reconnu » veut dire que l'appareil a mémorisé un téléphone après une commande (`customerProfile`). Le front envoie ce numéro, l'encart ajoute alors « Bonjour Sarah, voici où vous en êtes. », une barre de progression par programme (« 2 / 5 commandes · Encore 3 commandes avant : Tiramisu offert », « Étape 2 sur 3 ») et les récompenses qui l'attendent, avec leur date de fin. Le prénom vient de l'appareil, jamais de l'API.
+
+### 12.2 API
+
+- `GET /scannorder/{slug}/menu` et `GET /scannorder/{slug}/loyalty_programs` : chaque programme porte maintenant ses règles (`type`, `target_value`, `target_order_types`, `target_products`, `reward` avec produits offerts, minimum, plafond, `steps` d'un parcours, `loop`). Seuls les programmes `enabled` **et `available`** (« Actif » au back-office) sont montrés. Champs ajoutés, rien de retiré : un ancien front les ignore.
+- `POST /scannorder/{slug}/loyalty/progress` `{ "tel": "+336…" }` → `{ recognized, programs: [{ program_id, done, target, next_step, completed }], rewards: [{ reward_id, reward_type, reward_value, product_ids, expires_at }] }`. Numéro inconnu de l'établissement : `recognized: false` et rien d'autre. POST pour que le numéro ne passe ni dans l'URL ni dans les journaux d'accès ; limite du groupe « calculs » de ScanNOrder.
+- Progression : `done = current_value mod target_value` (la progression est cumulée, une récompense tombe à chaque multiple) ; parcours par `models.JourneyNextStep`.
+
+### 12.3 Limite acceptée
+
+Comme le calcul du prix depuis le lot 1 (D9), quiconque connaît le numéro d'un client peut voir sa progression et ses récompenses chez ce restaurant. Aucun nom, e-mail ni historique de commande n'est renvoyé. Les comptes client (connexion par code) lèveront cette limite.
+
+### 12.4 Tests
+
+- API : `TestLoyaltyProgress` (unitaire : commandes, montant, parcours en boucle et terminé), `TestLoyaltyShowcase_Postgres` (programmes par type de commande, produits, étapes, programme inactif caché, numéro inconnu, progression, récompense disponible et utilisée).
+- ScanNOrder : `loyaltyPrograms.test.ts` (normalisation, règles, progression), `LoyaltyShowcase.test.tsx` (visiteur, client reconnu, numéro inconnu).
+

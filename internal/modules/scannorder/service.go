@@ -1515,6 +1515,50 @@ func (s *Service) CheckDeliveryZone(ctx context.Context, qrCode string, req *Del
 	}, nil
 }
 
+// GetLoyaltyProgress renvoie la progression fidélité du client que l'appareil
+// reconnaît par son téléphone (mémorisé après une commande). Même règle de
+// reconnaissance que le calcul du prix (D9) ; aucun nom, aucune coordonnée
+// n'est renvoyé. Numéro inconnu : Recognized faux.
+func (s *Service) GetLoyaltyProgress(ctx context.Context, qrCode, tel string) (*LoyaltyProgressResponse, error) {
+	empty := &LoyaltyProgressResponse{Programs: []LoyaltyProgramProgress{}, Rewards: []LoyaltyAvailableReward{}}
+	tel = strings.TrimSpace(tel)
+	if tel == "" {
+		return empty, nil
+	}
+	merchantID, _, err := s.repo.GetMerchantIDAndTZFromQR(ctx, qrCode)
+	if err != nil || merchantID == "" {
+		logMerchantLookupFailure(ctx, logger.FromContext(ctx), "GetLoyaltyProgress", qrCode, err)
+		return empty, nil
+	}
+	customerID, err := s.repo.loyaltyCustomerID(ctx, merchantID, tel)
+	if err != nil {
+		return nil, err
+	}
+	if customerID == "" {
+		return empty, nil
+	}
+	programs, err := s.repo.GetLoyaltyPrograms(ctx, merchantID, "")
+	if err != nil {
+		return nil, err
+	}
+	values, err := s.repo.GetLoyaltyProgressValues(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	rewards, err := s.repo.GetAvailableLoyaltyRewards(ctx, merchantID, customerID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	resp := &LoyaltyProgressResponse{Recognized: true, Programs: []LoyaltyProgramProgress{}, Rewards: []LoyaltyAvailableReward{}}
+	for _, p := range programs {
+		resp.Programs = append(resp.Programs, loyaltyProgress(p, values[p.ID]))
+	}
+	if rewards != nil {
+		resp.Rewards = rewards
+	}
+	return resp, nil
+}
+
 // GetLoyaltyPrograms retrieves active loyalty programs for the QR code's merchant
 func (s *Service) GetLoyaltyPrograms(ctx context.Context, qrCode string, deliveryType string) (*LoyaltyProgramsResponse, error) {
 	log := logger.FromContext(ctx)
