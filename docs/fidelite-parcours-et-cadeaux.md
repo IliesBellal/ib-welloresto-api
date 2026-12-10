@@ -449,9 +449,9 @@ Demande d'Ilies : montrer le programme sur la carte du restaurant, et la progres
 
 Un encart « Fidélité » au-dessus des « Offres du moment » (masqué pendant une recherche), une carte par programme actif qui compte le type de commande choisi :
 - **règles** : « Toutes les 5 commandes → Tiramisu offert », « Tous les 50,00 € de commandes → 5,00 € offerts », « Tous les 10 achats (Café, Thé) → … » ; pour un parcours, une ligne par étape avec la commande cumulée (« Après votre 1re commande → Entrée offerte », « Après votre 3e commande → –10 % ») et « Puis le parcours recommence » ;
-- **mentions** : minimum de commande de la récompense, application automatique à la commande suivante.
+- **mentions** : minimum de commande de la récompense, « Puis le parcours recommence » pour un parcours en boucle. Aucune mention du téléphone (ne pas suggérer d'essayer d'autres numéros).
 
-**Client reconnu** : il n'existe pas encore de compte client ScanNOrder (`wello-resto-scannorder/docs/comptes-client.md`). « Reconnu » veut dire que l'appareil a mémorisé un téléphone après une commande (`customerProfile`). Le front envoie ce numéro, l'encart ajoute alors « Bonjour Sarah, voici où vous en êtes. », une barre de progression par programme (« 2 / 5 commandes · Encore 3 commandes avant : Tiramisu offert », « Étape 2 sur 3 ») et les récompenses qui l'attendent, avec leur date de fin. Le prénom vient de l'appareil, jamais de l'API.
+**Client reconnu** : il n'existe pas encore de compte client ScanNOrder (`wello-resto-scannorder/docs/comptes-client.md`). « Reconnu » veut dire que l'appareil a mémorisé un téléphone après une commande (`customerProfile`). Le front envoie ce numéro, l'encart ajoute alors « Bonjour Sarah, voici où vous en êtes. », une barre de progression par programme (« 2 / 5 commandes · Encore 3 commandes avant : Tiramisu offert », « Étape 2 sur 3 »), les étapes d'un parcours déjà reçues dans le tour en cours cochées et grisées, et les récompenses qui l'attendent avec leur date de fin (3 au plus, puis « et N autres », « Appliquée automatiquement »). Le prénom vient de l'appareil, jamais de l'API.
 
 ### 12.2 API
 
