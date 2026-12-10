@@ -122,9 +122,14 @@ func (r *CustomersRepository) UpdateOrCreateCustomer(ctx context.Context, c *mod
 	var values []interface{}
 
 	for col := range allowed {
+		v := extractFieldValue(c, col)
+		if col == "advertising_consent" && v == nil {
+			// Création sans information de consentement : non contactable.
+			v = false
+		}
 		cols = append(cols, col)
 		placeholders = append(placeholders, "?")
-		values = append(values, extractFieldValue(c, col))
+		values = append(values, v)
 	}
 
 	// merchant_id obligatoire
@@ -155,10 +160,14 @@ func extractFieldValue(c *models.Customer, field string) interface{} {
 		return nil
 
 	case "advertising_consent":
+		// nil = aucune information : la fiche existante garde son consentement
+		// (avant, nil écrivait false et chaque commande en caisse, réservation
+		// ou mise à jour partielle effaçait le consentement). À la création,
+		// nil vaut false (voir la branche INSERT), jamais le DEFAULT SQL.
 		if c.AdvertisingConsent != nil {
 			return *c.AdvertisingConsent
 		}
-		return false
+		return nil
 
 	case "customer_brand":
 		if c.CustomerBrand != nil && *c.CustomerBrand != "" {

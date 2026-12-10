@@ -63,14 +63,15 @@ Déjà là :
 
 Manquant ou à corriger :
 
-1. **Bug : le consentement est effacé à chaque commande.** `order_life_cycle/repository.go:1616` remet `advertising_consent` à `false` quand la commande n'envoie pas la valeur (tous canaux). Déjà relevé dans `comptes-client.md` §9.1, toujours présent.
-2. **`customer.advertising_consent` a `DEFAULT true`** : des fiches anciennes ou importées peuvent être « contactables » sans consentement réel. Avec le bug 1, la donnée actuelle n'est fiable dans aucun sens.
+1. ~~**Bug : le consentement est effacé à chaque commande.**~~ **Corrigé le 2026-12-10.** Deux causes : la commande remettait `advertising_consent` à `false` quand elle n'envoyait pas la valeur, et `UpdateOrCreateCustomer` écrivait `false` pour une valeur absente (toute réservation ou mise à jour partielle d'une fiche l'effaçait aussi). Désormais (`order_life_cycle/advertising_consent.go`) : `advertising_consent: true` = opt-in explicite ; `false` ou absent = aucune information, fiche inchangée (la caisse et la borne envoient `false` par défaut) ; `marketing_opt_out: true` = retrait explicite (ScanNOrder : case cochée lors d'une commande précédente sur l'appareil, décochée cette fois) ; fiche créée sans information = `false`. Les consentements effacés avant la correction ne sont pas récupérables (aucun historique) : ils reviennent au prochain opt-in du client.
+2. ~~**`customer.advertising_consent` a `DEFAULT true`**~~ **Corrigé** : migration 235 (`DEFAULT false`). Les fiches anciennes à `true` restent à `true` : à traiter avec le modèle de consentement (point 3, `marketing_basis`).
 3. **Modèle de consentement de `comptes-client.md` §9.4-9.6 non implémenté** : `marketing_basis`, `marketing_opted_out_at`, statut **par canal**, historique `customer_marketing_events`.
 4. **Aucune désinscription** : ni traitement des STOP SMS (webhook Brevo), ni lien / page de désinscription e-mail.
 5. **SMS envoyés en `"type": "transactional"`**, valeur figée dans `brevo_sms/service.go:103`. Un SMS promotionnel doit partir en `marketing`.
 6. **SMS comptés à l'unité, pas au segment** : `merchantsms.recordSent` enregistre 1 SMS par message alors que Brevo facture chaque segment (§4). Sous-facturation des SMS longs, y compris pour le suivi de livraison actuel. Brevo renvoie pourtant `smsCount` et `usedCredits` à l'envoi (§6.1) ; `brevo_sms` ne lit que `messageId`.
 7. **E-mails transactionnels et marketing sur la même identité d'envoi** : une campagne signalée comme spam dégraderait les e-mails critiques (mot de passe, reçus, virements).
-8. **Clients Uber Eats / Deliveroo** non exclus (coordonnées relais, démarchage interdit), cf. `comptes-client.md` §9.6.
+8. ~~**Clients Uber Eats / Deliveroo** non exclus~~ **Corrigé** : jamais contactables, quelle que soit la valeur reçue (commande), fiches existantes remises à `false` par la migration 235.
+10. **Les SMS de fidélité n'ont pas de mention STOP** (`loyaltymessages/describe.go`, `smsText`) et partent en `transactional`. Ce sont des SMS à caractère commercial : la mention « STOP au 36xxx » est attendue (recommandations CNIL / FFTélécoms), et la liste noire Brevo est celle du compte entier (§6.1). À régler avec le sous-compte SMS marketing (P11).
 9. Pas de tables de campagnes, pas d'envoi en lots, pas de gestion des rebonds ni des plaintes.
 
 ## 3. Modes d'envoi (D3, P4, P5)

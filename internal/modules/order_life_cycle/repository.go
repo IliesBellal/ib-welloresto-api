@@ -1721,10 +1721,7 @@ func (r *OrdersLifeCycleRepository) upsertCustomer(ctx context.Context, req *mod
 		brand := models.BrandWelloResto
 		cust.CustomerBrand = &brand
 	}
-	cust.AdvertisingConsent = helpers.BoolPtr(false)
-	if req.Order.Customer.AdvertisingConsent != nil {
-		cust.AdvertisingConsent = req.Order.Customer.AdvertisingConsent
-	}
+	cust.AdvertisingConsent = orderAdvertisingConsent(req.Order.Customer, *cust.CustomerBrand)
 
 	// A6b : acquisition_source n'est capté qu'à la création — seulement
 	// lorsque CustomerID est absent, ce qui fait passer UpdateOrCreateCustomer
