@@ -691,14 +691,15 @@ func TestOrdersRepository_Postgres(t *testing.T) {
 	}
 }
 
-// TestGetRewards_OwnershipEnforced_Postgres couvre le correctif de sécurité
-// sur GetRewards : req.Order.Customer.AvailableRewards vient du payload
-// client (JSON "available_rewards"), jamais digne de confiance tel quel.
-// Avant ce correctif, le seul filtre était is_used = FALSE — un reward_id
-// d'un autre client (voire d'un autre marchand) suffisait à obtenir sa
-// remise. Ce test est volontairement séparé de TestOrdersRepository_Postgres
-// (qui échoue sur un défaut préexistant et sans rapport côté
-// discounts_schedules) pour rester vérifiable indépendamment.
+// TestGetRewards_OwnershipEnforced_Postgres couvre la sécurité de GetRewards :
+// req.Order.Customer.AvailableRewards vient du payload client (JSON
+// "available_rewards"), jamais digne de confiance. Il est désormais ignoré :
+// le serveur lit lui-même les récompenses du client de la commande, d'un
+// programme de l'établissement de la requête (D3 de
+// docs/fidelite-parcours-et-cadeaux.md). Un reward_id d'un autre client ou
+// d'un autre établissement n'est donc jamais renvoyé. Ce test est
+// volontairement séparé de TestOrdersRepository_Postgres pour rester
+// vérifiable indépendamment.
 func TestGetRewards_OwnershipEnforced_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
@@ -746,6 +747,7 @@ func TestGetRewards_OwnershipEnforced_Postgres(t *testing.T) {
 
 	buildReq := func(customerID, rewardID string) *models.PricingRequest {
 		return &models.PricingRequest{
+			MerchantID: merchantID,
 			Order: &models.OrderRequest{
 				Customer: &models.CustomerRequest{
 					CustomerID:       &customerID,
@@ -755,22 +757,27 @@ func TestGetRewards_OwnershipEnforced_Postgres(t *testing.T) {
 		}
 	}
 
-	// Client A demandant la récompense du client B : doit être bloqué.
+	// Client A demandant la récompense du client B : la liste est ignorée,
+	// seule la récompense de A revient.
 	stolen, err := repo.GetRewards(ctx, buildReq(customerA, rewardB))
 	if err != nil {
 		t.Fatalf("GetRewards (cross-customer) failed against postgres: %v", err)
 	}
-	if len(stolen) != 0 {
-		t.Fatalf("expected reward owned by another customer to be blocked, got %+v", stolen)
+	if len(stolen) != 1 || stolen[0].RewardID != rewardA {
+		t.Fatalf("expected only customer A's own reward %s, got %+v", rewardA, stolen)
 	}
 
-	// Chaque client demandant sa propre récompense : doit passer.
-	ownA, err := repo.GetRewards(ctx, buildReq(customerA, rewardA))
-	if err != nil || len(ownA) != 1 {
-		t.Fatalf("GetRewards (own reward, customer A) = (%+v, %v)", ownA, err)
-	}
-	ownB, err := repo.GetRewards(ctx, buildReq(customerB, rewardB))
-	if err != nil || len(ownB) != 1 {
+	// Chaque client reçoit sa propre récompense, sans rien demander.
+	ownB, err := repo.GetRewards(ctx, buildReq(customerB, ""))
+	if err != nil || len(ownB) != 1 || ownB[0].RewardID != rewardB {
 		t.Fatalf("GetRewards (own reward, customer B) = (%+v, %v)", ownB, err)
+	}
+
+	// Autre établissement : rien, même pour le bon client.
+	other := buildReq(customerA, rewardA)
+	other.MerchantID = "999933"
+	none, err := repo.GetRewards(ctx, other)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("GetRewards (other merchant) = (%+v, %v), want none", none, err)
 	}
 }

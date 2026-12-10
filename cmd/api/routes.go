@@ -30,6 +30,7 @@ import (
 	imageBankModule "welloresto-api/internal/modules/imagebank"
 	"welloresto-api/internal/imagepick"
 	reviewRequestsModule "welloresto-api/internal/modules/reviewrequests"
+	loyaltyMessagesModule "welloresto-api/internal/modules/loyaltymessages"
 	"welloresto-api/internal/infrastructure/indexnow"
 	tasksPkg "welloresto-api/internal/tasks"
 	"welloresto-api/internal/version"
@@ -581,6 +582,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	brevoSMSReplyService := brevoSMSReplyModule.NewService(
 		brevoSMSReplyModule.NewRepository(selectedDB),
 		bookingEventsRepo,
+		notificationService,
 		log,
 	)
 	brevoSMSReplyHandler := brevoSMSReplyModule.NewHandler(brevoSMSReplyService)
@@ -801,6 +803,18 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		cfg.ScanNOrder.SNORedirectBaseURL, log.Named("review_requests"),
 	)
 	reviewRequestsH := reviewRequestsModule.NewHandler(reviewRequestsService)
+	// Messages de fidélité (annonce, rappel avant la fin) : tâche
+	// RunLoyaltyMessages, réglages au back-office, page « ne plus recevoir »
+	// servie par le front ScanNOrder (docs/fidelite-parcours-et-cadeaux.md §11).
+	var loyaltyMailer loyaltyMessagesModule.Mailer
+	if m, ok := mailService.(loyaltyMessagesModule.Mailer); ok {
+		loyaltyMailer = m
+	}
+	loyaltyMessagesService := loyaltyMessagesModule.NewService(
+		loyaltyMessagesModule.NewRepository(selectedDB), loyaltyMailer, merchantSMSService, merchantBrands,
+		cfg.ScanNOrder.SNORedirectBaseURL, log.Named("loyalty_messages"),
+	)
+	loyaltyMessagesH := loyaltyMessagesModule.NewHandler(loyaltyMessagesService)
 	allergensH := allergensModule.NewHandler(allergensService)
 	tagsH := tagsModule.NewHandler(tagsService)
 
@@ -907,6 +921,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	taskManager.DeliverooService = deliverooService
 	taskManager.UberEatsService = uberService
 	taskManager.ReviewRequests = reviewRequestsService
+	taskManager.LoyaltyMessages = loyaltyMessagesService
 	// IndexNow (docs/scannorder-seo.md) : actif seulement avec INDEXNOW_KEY et
 	// SCANNORDER_BASE_URL en https.
 	var indexNowClient *indexnow.Client
@@ -1309,6 +1324,13 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.With(reviewOptOut).Post("/review-requests/{token}/opt-out", reviewRequestsH.OptOut)
 		r.With(reviewOptOut).Post("/review-requests/{token}/opt-in", reviewRequestsH.OptIn)
 
+		// Lien « ne plus recevoir » des messages de fidélité (page ScanNOrder
+		// /stop/{token}) : public, jeton aléatoire.
+		loyaltyOptOut := httprate.LimitBy(30, 1*time.Minute, loyaltyMessagesModule.ClientKey)
+		r.With(loyaltyOptOut).Get("/loyalty-messages/{token}", loyaltyMessagesH.GetInfo)
+		r.With(loyaltyOptOut).Post("/loyalty-messages/{token}/opt-out", loyaltyMessagesH.OptOut)
+		r.With(loyaltyOptOut).Post("/loyalty-messages/{token}/opt-in", loyaltyMessagesH.OptIn)
+
 		// Seuils par visiteur et par établissement, larges (voir
 		// scannorder.MerchantClientKey et les constantes ScanNOrder*PerMinute).
 		// Un compteur par groupe : lectures, calculs, écritures.
@@ -1327,6 +1349,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.With(compute).Post("/{merchant_slug}/upsell", scannHandler.PostUpsellSNO)
 		r.With(compute).Post("/{merchant_slug}/pricing", scannHandler.GetPricingSNO)
 		r.With(compute).Post("/{merchant_slug}/delivery/check", scannHandler.CheckDeliveryZone)
+		// Progression fidélité du client reconnu par son téléphone (carte).
+		r.With(compute).Post("/{merchant_slug}/loyalty/progress", scannHandler.GetLoyaltyProgress)
 
 		r.With(writes).Post("/{merchant_slug}/orders", scannHandler.CreateOrderSNO)
 		r.With(reads).Get("/{merchant_slug}/orders/{order_id}", scannHandler.GetOrderSNO)
@@ -2209,6 +2233,19 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/{customer_id}/loyalty", customersH.GetCustomerLoyalty)                           // used by: back-office
 		r.Patch("/{customer_id}/loyalty/{loyalty_program_id}", customersH.UpdateLoyaltyProgress) // used by: back-office
 		r.Patch("/{customer_id}/rewards/{reward_id}", customersH.UpdateLoyaltyReward)            // used by: back-office
+		// Récompenses offertes / supprimées depuis la fiche client, ouvert à
+		// tout le personnel (D8 de docs/fidelite-parcours-et-cadeaux.md).
+		r.Post("/{customer_id}/rewards", customersH.CreateReward)                // used by: back-office | mobile-app
+		r.Delete("/{customer_id}/rewards/{reward_id}", customersH.DeleteReward) // used by: back-office | mobile-app
+		// Messages de fidélité (§11) : lecture pour tous, modification et
+		// e-mail de test réservés à la gestion des clients (les SMS sont
+		// facturés à l'établissement).
+		r.Get("/loyalty-settings", loyaltyMessagesH.GetSettings) // used by: back-office
+		r.Get("/loyalty-stats", customersH.GetLoyaltyStats)       // used by: back-office
+		r.With(middleware.RequirePermission(permission.CustomersManage)).
+			Put("/loyalty-settings", loyaltyMessagesH.SaveSettings) // used by: back-office
+		r.With(middleware.RequirePermission(permission.CustomersManage)).
+			Post("/loyalty-settings/test", loyaltyMessagesH.SendTest) // used by: back-office
 	})
 
 	// --- COMPTES CLIENTS (avance et ardoise, docs/customer-accounts.md) ---

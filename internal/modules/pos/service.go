@@ -331,6 +331,24 @@ func (s *POSService) UpdateMerchantSettings(ctx context.Context, token string, r
 				req.Merchant.WebSite = &website
 			}
 
+			// Type d'établissement : le modifier ne réapplique pas le
+			// préréglage de l'inscription (aucun code ne relit preset_code).
+			// Vide = inchangé : le back-office renvoie tout le bloc info, et un
+			// type ne s'efface pas.
+			if req.Info.EstablishmentType != nil {
+				code := strings.TrimSpace(*req.Info.EstablishmentType)
+				if code != "" {
+					ok, err := s.posRepo.IsActivePresetCode(ctx, code)
+					if err != nil {
+						return nil, err
+					}
+					if !ok {
+						return nil, models.ErrInvalidInput
+					}
+					req.Merchant.PresetCode = &code
+				}
+			}
+
 			if req.Info.Currency != nil {
 				req.Parameters.Currency = req.Info.Currency
 			}
@@ -548,6 +566,8 @@ func (s *POSService) GetMerchantSettings(ctx context.Context, token string) (*mo
 			TextColor:    stringVal(params.TextColorOnPrimaryColor),
 			IsOpen:       boolVal(params.IsOpen),
 			LogoURL:      stringVal(m.LogoURL),
+
+			EstablishmentType: stringVal(m.PresetCode),
 		},
 		Timings: models.POSSettingsTimings{
 			WaitTimeMin:      secondsToMinutes(intVal(params.MinimumPreparationTime)),

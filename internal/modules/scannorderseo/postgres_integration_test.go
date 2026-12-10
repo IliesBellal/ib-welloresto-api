@@ -46,8 +46,8 @@ func TestScanNOrderSEO_Postgres(t *testing.T) {
 
 	menuUpdate := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 	for desc, q := range map[string]string{
-		"merchant_parameters": `INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open, delivery_fees, delivery_fees_limit, minimum_cart_for_delivery_order, enable_advance_orders, automatically_add_customer_rewards)
-			VALUES ($1, '2026-01-10 12:00:00+00', 'EUR', true, 0, 0, 0, false, false)`,
+		"merchant_parameters": `INSERT INTO merchant_parameters (merchant_id, last_menu_update, currency, is_open, delivery_fees, delivery_fees_limit, minimum_cart_for_delivery_order, enable_advance_orders)
+			VALUES ($1, '2026-01-10 12:00:00+00', 'EUR', true, 0, 0, 0, false)`,
 		"scannorder_settings": `INSERT INTO scannorder_settings (merchant_id, seo_title, seo_description, seo_keywords, seo_cuisine_type, activated, storefront_enabled)
 			VALUES ($1, '', '', '', '', true, true)`,
 		"bookings_settings": `INSERT INTO bookings_settings (merchant_id, code, enabled) VALUES ($1, 'da-mario-rsv', true)`,

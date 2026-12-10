@@ -30,6 +30,10 @@ func (s *BookingsService) AutoSeatForOrder(ctx context.Context, merchantID, orde
 	if err := s.repo.SetBookingSeatedWithOrder(ctx, merchantID, bookingID, orderID); err != nil {
 		return err
 	}
+	// Client de la reservation rattache a la commande qui n'en a pas (C3).
+	if err := s.repo.AttachBookingCustomerToOrder(ctx, merchantID, bookingID, orderID); err != nil {
+		return err
+	}
 
 	if s.events != nil {
 		_ = s.events.Log(ctx, bookingevents.Event{

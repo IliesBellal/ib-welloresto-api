@@ -273,6 +273,25 @@ func (h *Handler) GetLoyaltyPrograms(w http.ResponseWriter, r *http.Request) {
 	models.SendJSON(w, http.StatusOK, "scannorder", "get_loyalty_programs", resp)
 }
 
+// GetLoyaltyProgress handles POST /scannorder/{merchant_slug}/loyalty/progress :
+// progression du client reconnu par le téléphone mémorisé sur son appareil
+// (docs/fidelite-parcours-et-cadeaux.md §12). POST : le numéro ne passe ni
+// dans l'URL ni dans les journaux d'accès.
+func (h *Handler) GetLoyaltyProgress(w http.ResponseWriter, r *http.Request) {
+	var req LoyaltyProgressRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.SendJSON(w, http.StatusBadRequest, "scannorder", "get_loyalty_progress", map[string]string{"error": "invalid_request"})
+		return
+	}
+	resp, err := h.service.GetLoyaltyProgress(r.Context(), chi.URLParam(r, "merchant_slug"), req.Tel)
+	if err != nil {
+		logger.FromContext(r.Context()).Error("GetLoyaltyProgress error", zap.Error(err))
+		models.SendErrorJSON(w, "scannorder", "get_loyalty_progress", err)
+		return
+	}
+	models.SendJSON(w, http.StatusOK, "scannorder", "get_loyalty_progress", resp)
+}
+
 func (h *Handler) GetSlots(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	log := logger.FromContext(ctx)

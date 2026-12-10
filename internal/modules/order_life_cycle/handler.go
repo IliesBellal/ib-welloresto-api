@@ -194,7 +194,10 @@ func (h *OrdersLifeCycleHandler) BackToProduction(w http.ResponseWriter, r *http
 
 // SetProductionReadyAt : PATCH /orders/{order_id}/production-ready-at
 // { "production_ready_at": "2026-11-16T17:15:00Z" } — avance l'heure cuisine
-// sans toucher à l'heure de livraison ; null = retour au calcul automatique.
+// sans toucher à la livraison, ou la recule en reculant l'heure promise ;
+// null = retour au calcul automatique. Réponse : { "status": "1",
+// "platform_notified": bool } (faux = commande reculée sans que sa plateforme
+// ait pu être prévenue).
 func (h *OrdersLifeCycleHandler) SetProductionReadyAt(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	orderID := chi.URLParam(r, "order_id")
@@ -211,11 +214,15 @@ func (h *OrdersLifeCycleHandler) SetProductionReadyAt(w http.ResponseWriter, r *
 		}
 	}
 
-	if err := h.ordersLifeCycleService.SetProductionReadyAt(ctx, orderID, &req); err != nil {
+	result, err := h.ordersLifeCycleService.SetProductionReadyAt(ctx, orderID, &req)
+	if err != nil {
 		models.SendErrorJSON(w, "order_life_cycle", "set_production_ready_at", err)
 		return
 	}
-	models.SendJSON(w, http.StatusOK, "order_life_cycle", "set_production_ready_at", map[string]string{"status": "1"})
+	models.SendJSON(w, http.StatusOK, "order_life_cycle", "set_production_ready_at", map[string]interface{}{
+		"status":            "1",
+		"platform_notified": result.PlatformNotified,
+	})
 }
 
 // FireCourse : POST /orders/{order_id}/courses/{course}/fire

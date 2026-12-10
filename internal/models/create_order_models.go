@@ -119,6 +119,10 @@ type CustomerRequest struct {
 	BusinessName     *string    `json:"customer_business_name"`
 	Birthdate        *string    `json:"customer_birthdate"`
 	AvailableRewards []DBReward `json:"available_rewards"`
+	// ExcludedRewardIDs : récompenses que le client garde pour plus tard (bouton
+	// « Garder pour plus tard » en caisse et sur ScanNOrder) : le calcul du prix
+	// ne les applique pas, elles restent disponibles.
+	ExcludedRewardIDs []string `json:"excluded_reward_ids,omitempty"`
 
 	TemporaryPhone     *string `json:"temporary_phone"`
 	TemporaryPhoneCode *string `json:"temporary_phone_code"`
@@ -133,11 +137,17 @@ type OrderProductPayload struct {
 	Description     *string                  `json:"description,omitempty"`
 	DiscountID      *string                  `json:"discount_id"`
 	DiscountName    *string                  `json:"discount_name"`
-	// RewardID : récompense de fidélité « produit offert » portée par la ligne
+	// RewardID : récompense de fidélité portée par la ligne
 	// (customer_rewards.reward_id), distincte de DiscountID qui ne désigne
-	// qu'une remise. Voir RewardLineInDiscountID pour la transition des POS
-	// qui ne connaissent pas encore ce champ.
-	RewardID        *string                  `json:"reward_id,omitempty"`
+	// qu'une remise. Produit offert : une seule ligne, sans remise.
+	// Réduction en montant ou en % : toutes les lignes qui en reçoivent une
+	// part, une promotion éventuelle restant dans DiscountID.
+	RewardID *string `json:"reward_id,omitempty"`
+	// RewardDiscount : part d'une réduction de fidélité en montant ou en %
+	// retirée du prix unitaire de la ligne (centimes, déjà déduite de
+	// DiscountedPrice). Sert à ne pas la compter dans la promotion de la
+	// ligne (discount_redemptions). orderitems.reward_discount.
+	RewardDiscount *int `json:"reward_discount,omitempty"`
 	DelayID         *string                  `json:"delay_id"`
 	ProductName     string                   `json:"product_name"`
 	TvaRate         float64                  `json:"tva_rate"`

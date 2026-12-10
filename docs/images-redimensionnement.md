@@ -32,4 +32,10 @@ Simulation faite : 16 colonnes, 139 valeurs (dont `products.image_url` 99, `clea
 
 ## À faire ensuite (partie C)
 
-Les applications demandent les petites tailles : back-office, puis ScanNOrder, puis Kiosk / POS / CDS. Liste fermée de largeurs à fixer avant de commencer.
+Les applications demandent les petites tailles. Largeurs retenues (liste fermée) : **400** (miniature) et **1000** (grande photo), toujours avec `format=auto`. Une image plus petite que la largeur demandée n'est pas agrandie (vérifié : largeur 6000 demandée, image de 4147 px rendue à 4147).
+
+| Application | État |
+|---|---|
+| ScanNOrder | Fait le 2026-12-02 (photos produit et option, HTML du serveur). Accepte aussi les anciennes adresses `r2.dev` : pas besoin d'attendre la partie B. Repli sur l'original, puis sur une icône. Mesuré sur un menu de 27 photos : 13,2 Mo → 0,6 Mo. |
+| Back-office | Banque d'images seulement (`thumbnailUrl`, 400) ; reste à faire ailleurs |
+| Kiosk, POS, CDS | À faire |

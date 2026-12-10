@@ -1005,6 +1005,18 @@ func validateHourOfOperationPayload(req *models.POSHoursOfOperationPatch) error 
 	return nil
 }
 
+// IsActivePresetCode dit si code est un type d'établissement proposé
+// (merchant_presets actif), la même liste que l'écran « Votre type
+// d'établissement » de l'inscription.
+func (r *POSRepository) IsActivePresetCode(ctx context.Context, code string) (bool, error) {
+	db := dbx.GetDB(ctx, r.database)
+	var exists bool
+	err := db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM merchant_presets WHERE code = ? AND is_active = TRUE)`, code,
+	).Scan(&exists)
+	return exists, err
+}
+
 func (r *POSRepository) UpdateMerchant(ctx context.Context, merchantID string, req *models.MerchantSettings) error {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -1082,6 +1094,12 @@ func (r *POSRepository) UpdateMerchant(ctx context.Context, merchantID string, r
 	if req.IsActive != nil {
 		updates = append(updates, "is_active = ?")
 		args = append(args, *req.IsActive)
+	}
+	// preset_version n'est pas touché : il reste la version du préréglage
+	// appliqué à l'inscription (voir le commentaire de la colonne).
+	if req.PresetCode != nil {
+		updates = append(updates, "preset_code = ?")
+		args = append(args, *req.PresetCode)
 	}
 
 	if len(updates) == 0 {
@@ -1328,10 +1346,6 @@ func (r *POSRepository) UpdateMerchantParameters(ctx context.Context, merchantID
 		updates = append(updates, "sno_course_delay_minutes = ?")
 		args = append(args, *req.SnoCourseDelayMinutes)
 	}
-	if req.AutomaticallyAddCustomerRewards != nil {
-		updates = append(updates, "automatically_add_customer_rewards = ?")
-		args = append(args, *req.AutomaticallyAddCustomerRewards)
-	}
 	if req.WarningNewOrderNotPaid != nil {
 		updates = append(updates, "warning_new_order_not_paid = ?")
 		args = append(args, *req.WarningNewOrderNotPaid)
@@ -1442,7 +1456,7 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		SELECT id, fullName, address, street_number, street, zip_code, city,
 		       country, lat, lng, timezone, /*logo, */logo_url, handicap_access,
 		       SIRET, web_site, email, merchantTel, creation_date,
-		       is_active
+		       is_active, preset_code
 		FROM merchant
 		WHERE id = ?
 	`
@@ -1470,6 +1484,7 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		&m.MerchantTel,
 		&m.CreationDate,
 		&m.IsActive,
+		&m.PresetCode,
 	)
 	if err != nil {
 		log.Error(fmt.Sprintf("Error fetching merchant settings for ID %s: %v", merchantID, err))
@@ -1489,7 +1504,7 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		       cash_register_required_for_ordering, waiter_app_can_cash_in,
 		       waiter_app_can_clock_in, auto_complete_orders, auto_complete_orders_delay,
 		       auto_accept_sno_delivery_orders, auto_accept_sno_take_away_orders,
-		       automatically_add_customer_rewards, warning_new_order_not_paid,
+		       warning_new_order_not_paid,
 		       enable_advance_orders, advance_order_days, pager_number_required,
 		       pos_auto_lock_enabled, pos_auto_lock_delay_minutes, pos_upsell_enabled,
 		       pos_covers_count_required, customer_form_requirements,
@@ -1530,7 +1545,6 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		&params.AutoCompleteOrdersDelay,
 		&params.AutoAcceptSnoDeliveryOrders,
 		&params.AutoAcceptSnoTakeAwayOrders,
-		&params.AutomaticallyAddCustomerRewards,
 		&params.WarningNewOrderNotPaid,
 		&params.EnableAdvanceOrders,
 		&params.AdvanceOrderDays,

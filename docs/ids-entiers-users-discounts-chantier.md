@@ -266,7 +266,7 @@ Deux sujets liés aux mêmes tables, traités avec le lot des ids parce qu'ils p
 4. Aperçu de `cmd/repair_payment_collectors` et de `cmd/renumber_users`, puis `cmd/renumber_users --audit` (colonnes hors inventaire) ; `verify_fiscal --all` avant et après.
 5. Production : sauvegarde, migrations 186 à 189, push `main`, puis les deux commandes en `--apply` dans le créneau 3h-5h.
 
-**Lot 2** (après la mise à jour des POS et du front ScanNOrder, vérifiable avec `users_devices.app_version`) :
+**Lot 2** (après la mise à jour des POS et du front ScanNOrder, vérifiable avec `users_devices.app_version`) — **fait le 2026-11-30**, constante supprimée (voir `fidelite-parcours-et-cadeaux.md` §11.5) :
 1. Passer `models.RewardLineInDiscountID` à `false`.
 2. Vérifier sur une tablette à jour qu'une ligne offerte (prix remisé, sans `discount_id`) s'affiche correctement.
 3. Supprimer la constante et ses branches.

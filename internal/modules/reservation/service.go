@@ -438,6 +438,9 @@ func (s *reservationService) CancelReservation(ctx context.Context, qr string, b
 		return GenericResponse{Status: "2", Error: err.Error()}
 	}
 
+	// Notification temps réel POS : annulation par le client, la table se libère.
+	s.notifyPOS(merchant.MerchantID, stored.BookingID, notification.NotificationTypeUpdateBooking)
+
 	// Notification annulation au client.
 	if s.comm != nil {
 		name, email, phone, cerr := s.repo.GetBookingCustomerContact(ctx, bookingNumber, merchant.MerchantID)

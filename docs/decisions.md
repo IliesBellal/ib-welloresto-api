@@ -4,6 +4,18 @@ Interrupteur propre du SMS envoyé quand le livreur part (texte et expéditeur a
 
 Migration 234 avant le code. Statut : commité le 2026-12-04 (staging et main).
 
+### Fidélité, lot 1 — récompenses chargées par le serveur, produit offert gratuit (2026-11-30)
+
+Décisions d'Ilies (D1 à D11) et détail : `docs/fidelite-parcours-et-cadeaux.md` (§8 pour ce lot).
+- `automatically_add_customer_rewards` supprimé : le calcul du prix lit lui-même les récompenses du client (caisse et ScanNOrder), la liste `available_rewards` du client est ignorée.
+- Produit offert à 0 € sur l'unité éligible la moins chère (stratégie isolée, changeable plus tard), minimum de commande sans l'unité offerte.
+- Consommation et restitution décidées par le serveur d'après les lignes, à la création et à la modification ; `reward_unavailable` (409) si la récompense vient d'être utilisée ailleurs.
+- Réductions en montant et en % posées dans le prix des lignes, au prorata de leur montant (aucun taux de TVA privilégié, comme les remises de caisse), une par commande ; plus de paiement `REWARD` ; ScanNOrder garde au moins 0,50 € (Stripe). Voir §9 du document.
+- ScanNOrder sur place : réservation de la table, sinon téléphone saisi.
+- `customer_rewards.expires_at` (90 jours à l'émission, vide pour l'existant).
+
+Migrations : 226 et 228 avant le code, 227 après. Statut : commité sur la branche de travail, non déployé.
+
 ### Webhooks Stripe et Deliveroo en mode observation, connexion et ancien code PHP (2026-10-28)
 
 **Webhooks Stripe et Deliveroo.** Aucune signature n'était vérifiée : un faux `checkout.session.completed` pouvait marquer une commande payée. **Décision d'Ilies** : même « soft run » que Uber Eats (entrée du 2026-10-08), aucune interruption possible. Chaque webhook est journalisé (erreur si secret absent, en-tête absent ou signature fausse ; information si vérifiée) et **toujours traité**.
@@ -6258,3 +6270,46 @@ Tests : `TestRewardKeptWhenEditingOrder_Postgres` (10 cas sur la vraie base). St
 - **Effet visible** : ouvrir la popup consomme le cooldown de 60 s ; un clic immédiat sur « Renvoyer » renvoie `otp_wait_time`, comme après un login.
 
 Tests : `mfa_challenge_test.go` (envoi + clé Redis, code existant non écrasé, rafale de 8 requêtes = 1 mail, sans Redis, mode `mfa` du bouton « Renvoyer »). Statut : non commité, non déployé.
+
+### Fidélité, lots 2 et 3 : récompenses depuis la fiche client, parcours, annonce (2026-11-30)
+
+Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) §10.
+
+- **Récompense autonome** (migration 229) : configuration et produits figés à l'émission, établissement sur la récompense, origine (`program` / `manual`), motif, suppression logique. Lecture par `COALESCE(cr.merchant_id, programme)` pour rester compatible avec l'ancien code pendant le déploiement. Écarté : garder la récompense liée à la configuration vivante du programme (modifier un programme aurait changé des cadeaux déjà annoncés).
+- **Création et suppression depuis la fiche client** (`POST` / `DELETE /customers/{id}/rewards`), ouvertes à tout le personnel (D8), auditées. Refus d'une fiche sans téléphone ni e-mail : le client ne pourrait pas être reconnu sur ScanNOrder (D9).
+- **Parcours** = type de programme `journey` à étapes, plutôt qu'un enchaînement de programmes : une seule progression par client, étapes comptées depuis la précédente, en boucle ou non.
+- **« Garder pour plus tard »** : `excluded_reward_ids` dans la requête, jamais d'état côté serveur.
+- **Annonce `next_rewards`** calculée au pricing comme si la commande était close ; pas d'envoi SMS ou e-mail avant le lot 4 (D10).
+- **C3** : client de la réservation rattaché à la commande créée en caisse sur sa table.
+- **Clients** : back-office (fiche client, éditeur de parcours dans Clients › Fidélité, encart dans l'onglet Promotions), caisse (bandeau panier, bouton « Fidélité », pied de facture, `reward_discount` renvoyé), ScanNOrder (carte « Vos récompenses », `reward_unavailable`, annonce sur le suivi).
+
+Déploiement : migrations 226, 228, 229, puis API, puis les applications, puis 227. Statut : poussé sur les branches `staging` du back-office, de la caisse et de ScanNOrder ; API commitée sur `staging`, poussée après passage des migrations sur la base de staging.
+
+
+### Type d'établissement et consentement marketing modifiables au back-office (2026-11-30)
+
+Deux données choisies à l'inscription n'étaient plus modifiables ensuite.
+
+- **Type d'établissement** = `merchant.preset_code` (traditional, brasserie, pizzeria, fast_food, snack, bakery), exposé en `info.establishment_type` par `GET /pos/settings` et modifiable par `PATCH /pos/settings`, dans Paramètres > Établissement. Écarté : une nouvelle colonne `establishment_type`. Aucun code ne relit `preset_code` après l'inscription, donc le modifier ne réapplique pas le préréglage ; `preset_version` reste la version appliquée à l'inscription (commentaires de colonne : migration 230, sans effet sur le code).
+  - Vide = inchangé : le back-office renvoie tout le bloc `info`, y compris pour un établissement sans type (créé avant le parcours d'inscription). Un type ne s'efface pas.
+  - Code inconnu ou inactif dans `merchant_presets` : 400 `invalid_input`.
+  - `MerchantSettings.PresetCode` n'est jamais lu depuis le JSON : le bloc brut `merchant` du PATCH contournerait la validation.
+  - Le référencement ScanNOrder n'utilise pas ce type, seulement `scannorder_settings.seo_cuisine_type` (modifiable dans la page de référencement). Les deux restent séparés : format d'un côté (statistiques, baromètre), cuisine publiée de l'autre.
+- **Consentement marketing** = `users.accepts_marketing`, exposé et modifiable par `GET` / `PATCH /users/profile`, interrupteur « Conseils et actualités » dans Mon profil, enregistré dès le clic (un consentement se retire aussi simplement qu'il se donne, RGPD art. 7.3). Aucun envoi de l'API ne le lit aujourd'hui : les campagnes de [campagnes-marketing.md](campagnes-marketing.md) vont d'un établissement vers ses clients. Tout envoi marketing de Wello Resto aux restaurateurs devra filtrer `accepts_marketing = true`.
+
+Tests : `TestPOSService_EstablishmentType_Postgres` (vide ignoré, code valide, code inconnu refusé, bloc `merchant` sans effet, `preset_version` intact) et `TestUsersRepository_Postgres` (consentement donné, retiré, non touché par une autre mise à jour), passés sur staging. Back-office : `tsc`, `vitest` (413) et build. Statut : non commité.
+
+### Fidélité, lot 4 : messages aux clients et statistiques (2026-11-30)
+
+Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) §11. Avantages permanents (statuts) laissés de côté.
+
+- **Annonce à l'émission de la récompense**, pas à chaque commande : un message seulement quand le client a gagné quelque chose (coût des SMS, fatigue). La progression reste sur le ticket et la page de suivi.
+- **Consentement exigé aussi pour l'annonce** (D10 étendu) : elle invite à revenir. Lien « Stop » qui retire `advertising_consent` chez un seul établissement, plutôt que le STOP Brevo (liste noire du compte partagé par tous les établissements).
+- **Paramètre SMS propre à la fidélité, coupé par défaut**, en plus du réglage général des SMS de l'établissement (vrai par défaut) : l'établissement paie chaque SMS. Sans SMS, e-mail.
+- **Plafond de 7 jours pour le rappel seulement** ; plage d'envoi du lundi au samedi, 9 h-20 h.
+- **Statistiques** : coût offert lu sur les lignes des commandes closes (`base_price`, `reward_discount`), retour à 30 et 60 jours mesuré par une nouvelle commande close.
+- **SMS sans lien** (décision d'Ilies) : seul l'e-mail porte le lien « Stop ». Un client qui ne reçoit que des SMS se désinscrit par sa fiche ; la mention STOP reste à valider juridiquement.
+- **`RewardLineInDiscountID` retiré** (décision d'Ilies : toutes les caisses en service ont le build 141 ou plus) : `discount_id` ne porte plus qu'une promotion, la récompense est dans `reward_id`. Le cas 3 de `resolveLineDiscounts` reste comme filet. Requête de contrôle des builds dans §11.5.
+
+Déploiement : migration 231 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
+

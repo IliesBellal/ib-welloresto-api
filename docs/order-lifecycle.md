@@ -739,9 +739,9 @@ Envoi des plats d'une commande **sur place** (`IN`) en plusieurs temps : entrée
 
 ## Heure cuisine manuelle
 
-Le personnel peut **avancer** l'heure cuisine d'une commande (`production_ready_at`) sans toucher à son heure de livraison : une livraison promise à 18h45 (5 min de trajet) peut être produite pour 18h15, avec les autres commandes de ce créneau. Migration 218, code dans `internal/modules/order_life_cycle/production_ready.go`.
+Le personnel peut **avancer** l'heure cuisine d'une commande (`production_ready_at`) sans toucher à son heure de livraison : une livraison promise à 18h45 (5 min de trajet) peut être produite pour 18h15, avec les autres commandes de ce créneau. Depuis le 2026-11-29, il peut aussi la **reculer** : la commande sera prête plus tard, l'heure promise recule d'autant. Toutes les commandes sont concernées, plateformes comprises. Migration 218, code dans `internal/modules/order_life_cycle/production_ready.go`.
 
-**Données** : `orders.production_ready_manual` (booléen) dit que `production_ready_at` est ce choix et non le calcul automatique (`resolveProductionReadyAt` : `estimated_ready - tampon - trajet` pour une commande programmée, `estimated_ready` sinon). `estimated_ready` et `delivery_arrival_at` ne bougent jamais.
+**Données** : `orders.production_ready_manual` (booléen) dit que `production_ready_at` est ce choix et non le calcul automatique (`resolveProductionReadyAt` : `estimated_ready - tampon - trajet` pour une commande programmée, `estimated_ready` sinon). Une heure avancée ne touche jamais `estimated_ready` ni `delivery_arrival_at`.
 
 **Tampon de mise en assiette** (2026-11-18) : pour une commande **programmée**, la deadline cuisine est avancée de `platingBuffer` = **4 min**, en dur et identique pour toutes (livraison, emporter, sur place) : mise en assiette, packaging, préparation de la livraison, que le trajet ne contient pas. Décisions :
 - **Programmées seulement.** Pour une commande « dès que possible », `estimated_ready` est le temps de préparation lui-même : y retirer 4 min enlèverait du temps à la cuisine sans rien promettre de plus. Étendre le tampon à ces commandes suppose d'allonger aussi l'heure promise au client là où elle est estimée (non fait).
@@ -749,15 +749,18 @@ Le personnel peut **avancer** l'heure cuisine d'une commande (`production_ready_
 - Les commandes déjà ouvertes gardent leur `production_ready_at` jusqu'à leur prochain recalcul (modification de la commande ou PATCH), où elles reculent de 4 min.
 - Une heure manuelle déjà saisie est comparée à la nouvelle heure calculée (plus tôt de 4 min) : si elle devient trop tardive, elle retombe sur l'automatique.
 
-**Règles (v1)**
+**Règles**
 
-- Uniquement **plus tôt** que l'heure calculée, d'au plus 12 h (borne qui refuse surtout une heure mise sur le mauvais jour au passage de minuit). Égale à l'heure calculée = retour à l'automatique.
-- À chaque création / modification, l'heure manuelle est gardée tant qu'elle reste valide face à la **nouvelle** heure calculée ; sinon (livraison avancée, trajet rallongé) elle retombe d'elle-même sur l'automatique.
-- Pas sur Uber Eats / Deliveroo (l'heure de retrait appartient à la plateforme).
+- **Plus tôt** que l'heure calculée, d'au plus 12 h (borne qui refuse surtout une heure mise sur le mauvais jour au passage de minuit) : heure manuelle, la livraison ne bouge pas. Égale à l'heure calculée = retour à l'automatique.
+- **Plus tard**, d'au plus 12 h : `estimated_ready` et `delivery_arrival_at` reculent du même écart, `production_ready_at` est recalculée (elle vaut donc l'heure demandée) et redevient automatique. Commande programmée comprise : le client avait choisi l'heure, la caisse l'avertit avant de valider. Le client n'est pas prévenu automatiquement.
+- Plateformes, recul seulement : **Uber Eats** est prévenu (`POST /v1/delivery/order/{id}/update-ready-time`, `estimated_ready` y étant l'heure de retrait), borné à 5 s ; **Deliveroo** ne peut pas l'être (aucune route pour une intégration POS : `delay` n'existe que pour les intégrations Signature, « Need More Time » est réservé aux commandes JIT sans livreur, une fois). Dans les deux cas d'échec la base est quand même mise à jour et la réponse porte `platform_notified: false` : le livreur garde l'heure d'origine.
+- Une avance ne concerne que notre cuisine : rien n'est envoyé aux plateformes.
+- À chaque création / modification, l'heure manuelle est gardée tant qu'elle reste valide face à la **nouvelle** heure calculée ; sinon (livraison avancée, trajet rallongé) elle retombe d'elle-même sur l'automatique. Les webhooks des plateformes n'envoient pas l'override : ils la gardent aussi.
+- Limite connue : reculer puis avancer ne rend pas l'heure promise d'origine (l'avance part de la nouvelle heure calculée).
 
 **Écritures**
 
-- `PATCH /orders/{order_id}/production-ready-at` `{ "production_ready_at": "2026-11-16T17:15:00Z" }` (ISO 8601 ; `null` = retour à l'automatique) : commande ouverte uniquement, 400 `invalid_input` hors bornes ou sur une plateforme. Purge le cache Redis et notifie `OrderUpdate` ; `last_update` n'est pas touché (il date les changements de contenu) et aucun ticket ne part.
+- `PATCH /orders/{order_id}/production-ready-at` `{ "production_ready_at": "2026-11-16T17:15:00Z" }` (ISO 8601 ; `null` = retour à l'automatique) : commande ouverte uniquement, 400 `invalid_input` hors bornes. Réponse `{ "status": "1", "platform_notified": bool }` (faux seulement pour une commande plateforme reculée sans que la plateforme ait pu être prévenue). Purge le cache Redis et notifie `OrderUpdate` ; `last_update` n'est pas touché (il date les changements de contenu) et aucun ticket ne part.
 - Création / modification POS : `order.production_ready_override` (ISO 8601). **Champ absent = l'heure manuelle déjà enregistrée est gardée** (borne, Scan&Order, ancienne caisse) ; `""` = retour à l'automatique.
 - Acceptation Uber Eats (`UpdateOrderAccepted`) : `production_ready_at` suit désormais le nouvel `estimated_ready` (elle restait figée à la valeur de création).
 

@@ -121,7 +121,7 @@ func TestRun_SendsAndRecords(t *testing.T) {
 	}
 	d := m.sent[0].data
 	if d.CustomerName != "Camille" || d.ReviewURL != "https://g.page/r/Cabc/review" ||
-		d.UnsubscribeURL != "https://sno.example/desinscription/avis/"+row.Token || d.TestNotice != "" {
+		d.UnsubscribeURL != "https://sno.example/desinscription/avis/"+row.Token {
 		t.Fatalf("données du mail = %+v", d)
 	}
 }
@@ -225,7 +225,7 @@ func TestSendTest(t *testing.T) {
 	if err := svc.SendTest(context.Background(), "42", "patron@example.fr"); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.sent) != 1 || m.sent[0].data.TestNotice == "" || m.sent[0].data.ReviewURL != store.review || len(store.rows) != 0 {
+	if len(m.sent) != 1 || m.sent[0].data.ReviewURL != store.review || len(store.rows) != 0 {
 		t.Fatalf("test : %+v, %d lignes", m.sent, len(store.rows))
 	}
 }

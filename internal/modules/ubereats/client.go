@@ -305,6 +305,42 @@ func (c *UberClient) CancelOrder(ctx context.Context, uberOrderID string, token 
 	return c.doJSONRequest(ctx, "POST", endpoint, token, payload)
 }
 
+// UberUpdateReadyTimeRequest : corps de POST
+// /v1/delivery/order/{order_id}/update-ready-time.
+type UberUpdateReadyTimeRequest struct {
+	ReadyForPickupTime string `json:"ready_for_pickup_time"` // RFC 3339, dans le futur
+}
+
+// UpdateReadyTime décale l'heure de retrait d'une commande acceptée. Uber
+// refuse si la commande ne le permet plus (can_adjust_ready_for_pickup_time
+// faux, commande déjà prête) ou si l'heure est passée. Contrairement à
+// doJSONRequest, la requête suit ctx : l'appelant attend la réponse pendant que
+// la caisse patiente, il borne donc la durée.
+func (c *UberClient) UpdateReadyTime(ctx context.Context, uberOrderID, token string, readyAt time.Time) error {
+	endpoint := fmt.Sprintf("%s/v1/delivery/order/%s/update-ready-time", c.config.BaseURL, uberOrderID)
+	body, err := json.Marshal(UberUpdateReadyTimeRequest{ReadyForPickupTime: readyAt.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("api error %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
 // SetOrderReady indique que la commande est prête
 func (c *UberClient) SetOrderReady(ctx context.Context, uberOrderID string, token string) error {
 	endpoint := fmt.Sprintf("%s/v1/delivery/order/%s/ready", c.config.BaseURL, uberOrderID)

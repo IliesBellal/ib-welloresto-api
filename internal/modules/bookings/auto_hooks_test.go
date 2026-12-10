@@ -120,6 +120,10 @@ func TestAutoSeatForOrder_Match_SeatsAndLinksOrder(t *testing.T) {
 	mock.ExpectExec("anything").
 		WithArgs(bookingcore.StatusSeated, "order_1", "42", "m_1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// Client de la réservation rattaché à la commande qui n'en a pas (C3).
+	mock.ExpectExec("anything").
+		WithArgs("order_1", "m_1", "42").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	if err := svc.AutoSeatForOrder(context.Background(), "m_1", "order_1", []string{"12"}); err != nil {
 		t.Fatalf("AutoSeatForOrder() error = %v", err)

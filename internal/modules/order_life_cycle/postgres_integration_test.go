@@ -452,17 +452,18 @@ func TestOrderLifeCycleRepository_Postgres(t *testing.T) {
 }
 
 // TestRewardConsumption_Postgres couvre le parcours complet d'une récompense
-// de fidélité : appliquée au prix d'une commande (req.Order.UsedRewards,
-// calculé en amont par OrdersService.applyRewards) -> consommée et
-// rattachée à cette commande par CreateOrder (consumeUsedRewards) -> ne peut
-// plus être réutilisée tant qu'elle est attachée -> restituée
-// automatiquement si la commande est annulée (DeleteOrderLocal +
-// CustomersRepository.ReactivateRewards, déjà existant mais jusqu'ici jamais
-// déclenché en pratique puisque used_on_order_id n'était jamais écrit) ->
-// de nouveau utilisable. CreateOrder étant le seul point d'écriture réel
-// d'une commande (POS via PrepareCreateOrder, ScanNOrder, Kiosk, webhooks
-// Uber Eats/Deliveroo), ce parcours vaut pour tous les canaux qui ont une
-// notion de client.
+// « produit offert » : portée par une ligne de la commande (reward_id, posé
+// par OrdersService.applyRewards au calcul du prix) -> contrôlée
+// (resolveLineDiscounts) puis consommée et rattachée à cette commande par
+// CreateOrder (consumeLineRewards), sans used_rewards : la caisse ne
+// l'envoie pas -> ne peut plus être réutilisée tant qu'elle est attachée
+// (ErrRewardUnavailable) -> restituée si la commande est annulée
+// (DeleteOrderLocal + CustomersRepository.ReactivateRewards) -> de nouveau
+// utilisable -> rendue quand la modification retire la ligne offerte, et
+// consommée de nouveau quand une modification la remet. CreateOrder étant le
+// seul point d'écriture réel d'une commande (POS via PrepareCreateOrder,
+// ScanNOrder, Kiosk, webhooks Uber Eats/Deliveroo), ce parcours vaut pour
+// tous les canaux qui ont une notion de client.
 func TestRewardConsumption_Postgres(t *testing.T) {
 	db := pgtest.Open(t)
 	ctx := context.Background()
@@ -471,6 +472,7 @@ func TestRewardConsumption_Postgres(t *testing.T) {
 	var merchantID string
 	cleanupFor := func(mid string) {
 		_, _ = db.ExecContext(ctx, `DELETE FROM customer_rewards WHERE loyalty_program_id = 'itest-rwd-lp'`)
+		_, _ = db.ExecContext(ctx, `DELETE FROM customer_loyalty_program_reward_products WHERE loyalty_program_id = 'itest-rwd-lp'`)
 		_, _ = db.ExecContext(ctx, `DELETE FROM customer_loyalty_programs WHERE id = 'itest-rwd-lp'`)
 		if mid == "" {
 			return
@@ -532,15 +534,20 @@ func TestRewardConsumption_Postgres(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO customer_loyalty_programs
 			(id, merchant_id, name, description, type, target_value, target_order_type, reward_type, reward_value, rewards_order_type, enabled, available)
-		VALUES ('itest-rwd-lp', $1, 'rwd test', 'rwd test', 'orders_count', 5, 'IN TAKE_AWAY DELIVERY', 'fixed_discount', 300, 'IN TAKE_AWAY DELIVERY', true, true)
+		VALUES ('itest-rwd-lp', $1, 'rwd test', 'rwd test', 'orders_count', 5, 'IN TAKE_AWAY DELIVERY', 'free_product', 0, 'IN TAKE_AWAY DELIVERY', true, true)
 	`, merchantID); err != nil {
 		t.Fatalf("seed program: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO customer_loyalty_program_reward_products (id, product_id, loyalty_program_id) VALUES ('itest-rwd-lp-p', $1, 'itest-rwd-lp')
+	`, prodStr); err != nil {
+		t.Fatalf("seed program product: %v", err)
 	}
 
 	var rewardID int64
 	if err := db.QueryRowContext(ctx, `
 		INSERT INTO customer_rewards (customer_id, loyalty_program_id, reward_type, reward_order_type, reward_value, creation_date)
-		VALUES ($1, 'itest-rwd-lp', 'fixed_discount', 'IN TAKE_AWAY DELIVERY', 300, now())
+		VALUES ($1, 'itest-rwd-lp', 'free_product', 'IN TAKE_AWAY DELIVERY', 0, now())
 		RETURNING reward_id
 	`, customerID).Scan(&rewardID); err != nil {
 		t.Fatalf("seed reward: %v", err)
@@ -552,16 +559,33 @@ func TestRewardConsumption_Postgres(t *testing.T) {
 
 	device := "itest-rwd-device"
 	createdBy := "itest-rwd-user"
+	zero := 0
+	freeLine := func() models.OrderProductPayload {
+		rid := rewardIDStr
+		return models.OrderProductPayload{ProductID: prodStr, Quantity: 1, Price: 1000, DiscountedPrice: &zero, RewardID: &rid}
+	}
+	paidLine := func() models.OrderProductPayload {
+		return models.OrderProductPayload{ProductID: prodStr, Quantity: 1, Price: 1000}
+	}
 	newReq := func() *models.RequestObject {
 		return &models.RequestObject{
 			MerchantID: merchantID, DeviceID: &device,
 			Order: models.OrderRequest{
-				TTC: 700, TVA: 70, HT: 630, OrderType: "IN", CreatedBy: &createdBy,
-				Customer:    &models.CustomerRequest{CustomerID: &customerID},
-				Products:    []models.OrderProductPayload{{ProductID: prodStr, Quantity: 1, Price: 1000}},
-				UsedRewards: []*models.UsedReward{{RewardID: rewardIDStr}},
+				TTC: 1000, TVA: 91, HT: 909, OrderType: "IN", CreatedBy: &createdBy,
+				Customer: &models.CustomerRequest{CustomerID: &customerID},
+				// Pas de used_rewards : la caisse ne l'envoie pas, la ligne suffit.
+				Products: []models.OrderProductPayload{freeLine(), paidLine()},
 			},
 		}
+	}
+	readReward := func(label string) (isUsed bool, usedOn int64) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `
+			SELECT is_used, COALESCE(used_on_order_id, 0) FROM customer_rewards WHERE reward_id = $1
+		`, rewardID).Scan(&isUsed, &usedOn); err != nil {
+			t.Fatalf("read back reward %s: %v", label, err)
+		}
+		return isUsed, usedOn
 	}
 
 	// --- commande #1 : consomme la récompense ---
@@ -570,23 +594,24 @@ func TestRewardConsumption_Postgres(t *testing.T) {
 		t.Fatalf("CreateOrder #1 = (%+v, %v)", res1, err)
 	}
 
-	var isUsed bool
 	var usageDateSet bool
-	var usedOnOrderID int64
-	if err := db.QueryRowContext(ctx, `
-		SELECT is_used, usage_date IS NOT NULL, COALESCE(used_on_order_id, 0) FROM customer_rewards WHERE reward_id = $1
-	`, rewardID).Scan(&isUsed, &usageDateSet, &usedOnOrderID); err != nil {
-		t.Fatalf("read back reward after order #1: %v", err)
+	if err := db.QueryRowContext(ctx, `SELECT usage_date IS NOT NULL FROM customer_rewards WHERE reward_id = $1`, rewardID).Scan(&usageDateSet); err != nil {
+		t.Fatalf("read usage_date: %v", err)
 	}
+	isUsed, usedOnOrderID := readReward("after order #1")
 	wantOrderID, _ := strconv.ParseInt(res1.OrderID, 10, 64)
 	if !isUsed || !usageDateSet || usedOnOrderID != wantOrderID {
 		t.Fatalf("expected reward used and attached to order #1, got is_used=%v usage_date_set=%v used_on_order_id=%d (want %d)",
 			isUsed, usageDateSet, usedOnOrderID, wantOrderID)
 	}
+	var lineReward *int64
+	if err := db.QueryRowContext(ctx, `SELECT reward_id FROM orderitems WHERE order_id = $1 AND reward_id IS NOT NULL`, wantOrderID).Scan(&lineReward); err != nil || lineReward == nil || *lineReward != rewardID {
+		t.Fatalf("the free line must keep reward_id %d, got %v (%v)", rewardID, lineReward, err)
+	}
 
-	// --- commande #2 : tente de réutiliser la même récompense -> doit échouer ---
-	if res2, err := repo.CreateOrder(ctx, newReq()); err == nil {
-		t.Fatalf("expected CreateOrder #2 (double-spend) to fail, got %+v", res2)
+	// --- commande #2 : tente de réutiliser la même récompense -> ErrRewardUnavailable ---
+	if res2, err := repo.CreateOrder(ctx, newReq()); !errors.Is(err, models.ErrRewardUnavailable) {
+		t.Fatalf("expected CreateOrder #2 (double-spend) to fail with ErrRewardUnavailable, got (%+v, %v)", res2, err)
 	}
 
 	// --- annulation de la commande #1 -> la récompense doit être restituée ---
@@ -597,20 +622,49 @@ func TestRewardConsumption_Postgres(t *testing.T) {
 		t.Fatalf("ReactivateRewards: %v", err)
 	}
 
-	var isUsedAfterCancel bool
-	var usedOnOrderIDAfterCancel int64
-	if err := db.QueryRowContext(ctx, `
-		SELECT is_used, COALESCE(used_on_order_id, 0) FROM customer_rewards WHERE reward_id = $1
-	`, rewardID).Scan(&isUsedAfterCancel, &usedOnOrderIDAfterCancel); err != nil {
-		t.Fatalf("read back reward after cancel: %v", err)
-	}
-	if isUsedAfterCancel || usedOnOrderIDAfterCancel != 0 {
-		t.Fatalf("expected reward restored after cancellation, got is_used=%v used_on_order_id=%d", isUsedAfterCancel, usedOnOrderIDAfterCancel)
+	if isUsed, usedOn := readReward("after cancel"); isUsed || usedOn != 0 {
+		t.Fatalf("expected reward restored after cancellation, got is_used=%v used_on_order_id=%d", isUsed, usedOn)
 	}
 
 	// --- commande #3 : la récompense restituée doit être réutilisable ---
 	res3, err := repo.CreateOrder(ctx, newReq())
 	if err != nil || res3.Status != "success" {
 		t.Fatalf("CreateOrder #3 (after restoration) = (%+v, %v)", res3, err)
+	}
+	order3, _ := strconv.ParseInt(res3.OrderID, 10, 64)
+
+	// --- modification de #3 : la ligne offerte est retirée -> récompense rendue ---
+	var paidItemID string
+	if err := db.QueryRowContext(ctx, `SELECT order_item_id::text FROM orderitems WHERE order_id = $1 AND reward_id IS NULL LIMIT 1`, order3).Scan(&paidItemID); err != nil {
+		t.Fatalf("read paid item of order #3: %v", err)
+	}
+	editReq := func(products ...models.OrderProductPayload) *models.RequestObject {
+		oid := res3.OrderID
+		return &models.RequestObject{
+			MerchantID: merchantID, DeviceID: &device,
+			Order: models.OrderRequest{
+				OrderID: &oid, TTC: 1000, TVA: 91, HT: 909, OrderType: "IN", CreatedBy: &createdBy,
+				// La caisse renvoie le client à chaque modification ; sans lui,
+				// la commande perd son client et ne peut plus porter de récompense.
+				Customer: &models.CustomerRequest{CustomerID: &customerID},
+				Products: products,
+			},
+		}
+	}
+	kept := paidLine()
+	kept.OrderItemID = &paidItemID
+	if err := repo.UpdateOrder(ctx, editReq(kept)); err != nil {
+		t.Fatalf("UpdateOrder (remove free line): %v", err)
+	}
+	if isUsed, usedOn := readReward("after removing the free line"); isUsed || usedOn != 0 {
+		t.Fatalf("removing the free line must give the reward back, got is_used=%v used_on_order_id=%d", isUsed, usedOn)
+	}
+
+	// --- nouvelle modification : la ligne offerte revient -> consommée de nouveau ---
+	if err := repo.UpdateOrder(ctx, editReq(kept, freeLine())); err != nil {
+		t.Fatalf("UpdateOrder (add free line back): %v", err)
+	}
+	if isUsed, usedOn := readReward("after adding the free line back"); !isUsed || usedOn != order3 {
+		t.Fatalf("adding the free line during an edit must consume the reward for order #3, got is_used=%v used_on_order_id=%d", isUsed, usedOn)
 	}
 }

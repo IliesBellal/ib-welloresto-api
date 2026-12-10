@@ -433,31 +433,6 @@ func (r *Repository) GetSitemapFranchises(ctx context.Context) ([]SitemapEntry, 
 	return entries, rows.Err()
 }
 
-func (r *Repository) GetLoyaltyPrograms(ctx context.Context, merchantID, orderType string) ([]LoyaltyProgram, error) {
-	db := dbx.GetDB(ctx, r.database)
-
-	query := `
-	SELECT id, name, description
-	FROM customer_loyalty_programs
-	WHERE merchant_id = ?
-	AND target_order_type LIKE ?
-	AND enabled = true`
-
-	rows, err := db.QueryContext(ctx, query, merchantID, "%"+orderType+"%")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []LoyaltyProgram
-	for rows.Next() {
-		var lp LoyaltyProgram
-		rows.Scan(&lp.ID, &lp.Name, &lp.Description)
-		result = append(result, lp)
-	}
-	return result, nil
-}
-
 // GetDiscounts liste les promotions actives à localNow (heure locale du
 // merchant) : date de validité comparée en date calendaire locale (fin
 // incluse), créneau [début, fin[ au jour et à l'heure locaux — mêmes règles
@@ -953,8 +928,6 @@ func (r *Repository) IsCustomerBlocked(ctx context.Context, merchantID string, c
 }
 
 func (r *Repository) GetCustomerByPhone(ctx context.Context, customer models.CustomerRequest) (*models.CustomerRequest, error) {
-	db := dbx.GetDB(ctx, r.database)
-
 	if customer.Tel == nil || customer.MerchantID == nil || *customer.Tel == "" || *customer.MerchantID == "" {
 		return &customer, nil
 	}
@@ -978,58 +951,13 @@ func (r *Repository) GetCustomerByPhone(ctx context.Context, customer models.Cus
 		return &customer, nil
 	}
 
-	query := `
-        SELECT mp.automatically_add_customer_rewards
-        FROM merchant_parameters mp
-        WHERE mp.merchant_id = ?
-        LIMIT 1;
-    `
-
-	var autoRewards bool
-
-	err = db.QueryRowContext(ctx, query, customer.MerchantID).Scan(&autoRewards)
-	if err != nil {
-		return &customer, err
-	}
-
 	customer.CustomerID = existing.CustomerID
-
-	// 🎁 Récupération rewards si activé
-	if autoRewards {
-		rewardsQuery := `
-            SELECT cr.reward_id, cr.loyalty_program_id, cr.creation_date,
-				   cr.reward_type, cr.reward_value
-            FROM customer_rewards cr
-            WHERE cr.customer_id = ?
-            AND cr.usage_date IS NULL;
-        `
-
-		rows, err := db.QueryContext(ctx, rewardsQuery, *existing.CustomerID)
-		if err != nil {
-			return &customer, nil // comme PHP → fail silencieux
-		}
-		defer rows.Close()
-
-		rewards := []models.DBReward{}
-		for rows.Next() {
-			var rewardID, loyaltyID, creationDate, rewardType string
-			var rewardValue int
-
-			if err := rows.Scan(&rewardID, &loyaltyID, &creationDate, &rewardType, &rewardValue); err != nil {
-				continue
-			}
-
-			rewards = append(rewards, models.DBReward{
-				RewardID:         rewardID,
-				LoyaltyProgramID: loyaltyID,
-				CreationDate:     &creationDate,
-				RewardType:       rewardType,
-				RewardValue:      &rewardValue,
-			})
-		}
-
-		customer.AvailableRewards = rewards
-	}
+	// Les récompenses ne sont plus chargées ici : le calcul du prix les lit
+	// lui-même en base pour le client de la commande, sur tous les canaux
+	// (OrdersRepository.GetRewards). Une liste reçue du front est ignorée.
+	// automatically_add_customer_rewards est supprimé (D3,
+	// docs/fidelite-parcours-et-cadeaux.md).
+	customer.AvailableRewards = nil
 
 	return &customer, nil
 }

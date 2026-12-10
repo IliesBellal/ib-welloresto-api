@@ -108,7 +108,12 @@ func (h *Handler) GetScanNOrder(w http.ResponseWriter, r *http.Request) {
 		models.SendErrorJSON(w, "integrations", "get_scannorder", err)
 		return
 	}
-	if integration == nil || !integration.Active {
+	// Commande en ligne coupée (activated = false, cas de tout établissement
+	// sans Stripe) : la configuration est renvoyée quand même. La carte est
+	// affichée sans Stripe (docs/scannorder-carte-sans-stripe.md) et le
+	// back-office relit ici bannière, logo, couleur, etc. ; un objet vide les
+	// faisait revenir aux valeurs par défaut après un rafraîchissement.
+	if integration == nil {
 		models.SendJSON(w, http.StatusOK, "integrations", "get_scannorder", IntegrationData{Integration: ScanNOrderIntegration{Platform: "scannorder", Active: false}})
 		return
 	}

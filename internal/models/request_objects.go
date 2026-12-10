@@ -460,6 +460,44 @@ type DBReward struct {
 	IsUsed             bool     `json:"is_used"`
 	ProductIDs         []string `json:"products,omitempty"`
 	ProgramName        *string  `json:"program_name,omitempty"` // optional human label
+	// ExpiresAt : date de fin (nil = sans date de fin, récompenses émises
+	// avant la règle des 90 jours, docs/fidelite-parcours-et-cadeaux.md D5).
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// AppliedToOrder : déjà consommée par la commande en cours de
+	// modification. Calculé par le serveur, jamais lu du client.
+	AppliedToOrder bool `json:"-"`
+}
+
+// NextReward : annonce « la prochaine fois » d'un programme de fidélité pour
+// la commande en cours (docs/fidelite-parcours-et-cadeaux.md §10). Earned :
+// cette commande, une fois clôturée, fait gagner la récompense ; sinon
+// Remaining dit ce qu'il restera ensuite (commandes ou centimes) avant elle.
+type NextReward struct {
+	ProgramID     string   `json:"program_id"`
+	ProgramName   string   `json:"program_name"`
+	Label         string   `json:"label"` // étape du parcours, sinon nom du programme
+	Earned        bool     `json:"earned"`
+	Remaining     int      `json:"remaining"`
+	RemainingUnit string   `json:"remaining_unit"` // orders ou cents
+	RewardType    string   `json:"reward_type"`
+	RewardValue   *int     `json:"reward_value,omitempty"`
+	ProductIDs    []string `json:"product_ids,omitempty"`
+	ValidityDays  int      `json:"validity_days"`
+	Step          int      `json:"step,omitempty"`  // parcours : étape (1 = première)
+	Steps         int      `json:"steps,omitempty"` // parcours : nombre d'étapes
+}
+
+// PricingCustomerReward décrit une récompense du client de la commande dans
+// la réponse du calcul de prix : appliquée ou non, et, pour un produit
+// offert, les produits qui la déclenchent (suggestion « Ajouter » en caisse
+// et « Choisir » sur ScanNOrder quand aucun n'est dans le panier).
+type PricingCustomerReward struct {
+	RewardID    string     `json:"reward_id"`
+	RewardType  string     `json:"reward_type"`
+	RewardValue *int       `json:"reward_value,omitempty"`
+	ProductIDs  []string   `json:"product_ids,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Applied     bool       `json:"applied"`
 }
 
 type PricingOrder struct {
@@ -503,6 +541,14 @@ type PricingResponse struct {
 	NotOrderableReason          string  `json:"not_orderable_reason,omitempty"`
 
 	AppliedDiscounts []string `json:"applied_discounts,omitempty"`
+
+	// CustomerRewards : récompenses disponibles du client de la commande,
+	// chargées par le serveur (jamais d'après une liste du client).
+	CustomerRewards []PricingCustomerReward `json:"customer_rewards,omitempty"`
+
+	// NextRewards : annonce « la prochaine fois » (page de suivi ScanNOrder,
+	// ticket et panier de la caisse).
+	NextRewards []NextReward `json:"next_rewards,omitempty"`
 }
 
 type UnavailableProductInfo struct {
@@ -667,7 +713,6 @@ type MerchantParametersSettings struct {
 	AutoAcceptSnoDeliveryOrders       *bool   `json:"auto_accept_sno_delivery_orders,omitempty"`
 	AutoAcceptSnoTakeAwayOrders       *bool   `json:"auto_accept_sno_take_away_orders,omitempty"`
 	SnoCourseDelayMinutes             *int    `json:"sno_course_delay_minutes,omitempty"` // suites Scan&Order sur place, 0 = manuel
-	AutomaticallyAddCustomerRewards   *bool   `json:"automatically_add_customer_rewards,omitempty"`
 	WarningNewOrderNotPaid            *bool   `json:"warning_new_order_not_paid,omitempty"`
 	EnableAdvanceOrders               *bool   `json:"enable_advance_orders,omitempty"`
 	AdvanceOrderDays                  *int    `json:"advance_order_days,omitempty"`
@@ -712,6 +757,11 @@ type MerchantSettings struct {
 	IsActive       *bool    `json:"is_active,omitempty"`
 	CreationDate   *string  `json:"creation_date,omitempty"`
 	WebSite        *string  `json:"web_site,omitempty"`
+	// PresetCode : merchant.preset_code, le type d'établissement. Jamais lu
+	// depuis le JSON (le bloc brut "merchant" du PATCH /pos/settings
+	// contournerait la validation) : seul info.establishment_type, validé par
+	// POSService.UpdateMerchantSettings, le renseigne.
+	PresetCode *string `json:"-"`
 }
 type UpdateMerchantSettingsRequest struct {
 	Merchant          *MerchantSettings           `json:"merchant,omitempty"`
@@ -777,6 +827,11 @@ type POSSettingsInfo struct {
 	TextColor    string  `json:"text_color"`
 	IsOpen       bool    `json:"is_open"`
 	LogoURL      string  `json:"logo_url"`
+	// EstablishmentType : type d'établissement (merchant.preset_code), choisi à
+	// l'inscription puis modifiable : traditional, brasserie, pizzeria,
+	// fast_food, snack, bakery (merchant_presets actifs). Vide si jamais
+	// renseigné (établissement créé avant le parcours d'inscription).
+	EstablishmentType string `json:"establishment_type"`
 }
 
 type POSSettingsInfoPatch struct {
@@ -796,6 +851,10 @@ type POSSettingsInfoPatch struct {
 	PrimaryColor *string  `json:"primary_color,omitempty"`
 	TextColor    *string  `json:"text_color,omitempty"`
 	IsOpen       *bool    `json:"is_open,omitempty"`
+	// EstablishmentType : vide = inchangé (le back-office renvoie tout le bloc
+	// info, y compris pour un établissement sans type) ; sinon un code
+	// merchant_presets actif, sous peine de 400.
+	EstablishmentType *string `json:"establishment_type,omitempty"`
 }
 
 type POSSettingsTimings struct {
@@ -939,6 +998,10 @@ type UserProfileResponse struct {
 	MFAType       string  `json:"mfa_type"`
 	EmailVerified bool    `json:"email_verified"`
 	PhoneVerified bool    `json:"phone_verified"`
+	// AcceptsMarketing : users.accepts_marketing, consentement aux conseils et
+	// actualités de Wello Resto, donné (ou non) à l'inscription et retirable à
+	// tout moment depuis Mon profil.
+	AcceptsMarketing bool `json:"accepts_marketing"`
 }
 
 type UpdateUserProfileRequest struct {
@@ -954,6 +1017,7 @@ type UpdateUserProfileRequest struct {
 	Lat        *float64 `json:"lat,omitempty"`
 	Lng        *float64 `json:"lng,omitempty"`
 	MFAType    *string  `json:"mfa_type,omitempty"`
+	AcceptsMarketing *bool `json:"accepts_marketing,omitempty"`
 }
 
 type UpdatePasswordRequest struct {

@@ -1,6 +1,7 @@
 package customers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -354,4 +355,56 @@ func (h *CustomersHandler) ListCustomers(w http.ResponseWriter, r *http.Request)
 	}
 
 	models.SendJSON(w, http.StatusOK, "customers", "list", customerData)
+}
+
+// CreateReward : POST /customers/{customer_id}/rewards — récompense offerte
+// depuis la fiche client (docs/fidelite-parcours-et-cadeaux.md §10).
+func (h *CustomersHandler) CreateReward(w http.ResponseWriter, r *http.Request) {
+	const fn = "create_loyalty_reward"
+	customerID := strings.TrimSpace(chi.URLParam(r, "customer_id"))
+	if customerID == "" {
+		models.SendJSON(w, http.StatusBadRequest, "customers", fn, map[string]string{"error": "missing_path_params"})
+		return
+	}
+	var req CreateRewardRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.SendJSON(w, http.StatusBadRequest, "customers", fn, map[string]string{"error": "invalid_request"})
+		return
+	}
+	rewardID, err := h.svc.CreateReward(r.Context(), customerID, &req)
+	switch {
+	case err == nil:
+		models.SendJSON(w, http.StatusCreated, "customers", fn, map[string]string{"status": "success", "reward_id": rewardID})
+	case errors.Is(err, sql.ErrNoRows):
+		models.SendJSON(w, http.StatusNotFound, "customers", fn, map[string]string{"error": "customer_not_found"})
+	case errors.Is(err, ErrCustomerNotReachable):
+		models.SendJSON(w, http.StatusUnprocessableEntity, "customers", fn, map[string]string{
+			"error": "customer_not_reachable", "message": "Ajoutez un téléphone ou un e-mail à la fiche pour lui offrir une récompense."})
+	case errors.Is(err, models.ErrInvalidRequestBody):
+		models.SendJSON(w, http.StatusBadRequest, "customers", fn, map[string]string{"error": "invalid_request", "message": err.Error()})
+	default:
+		models.SendErrorJSON(w, "customers", fn, err)
+	}
+}
+
+// DeleteReward : DELETE /customers/{customer_id}/rewards/{reward_id} —
+// suppression (logique) d'une récompense non utilisée.
+func (h *CustomersHandler) DeleteReward(w http.ResponseWriter, r *http.Request) {
+	const fn = "delete_loyalty_reward"
+	customerID := strings.TrimSpace(chi.URLParam(r, "customer_id"))
+	rewardID := strings.TrimSpace(chi.URLParam(r, "reward_id"))
+	if customerID == "" || rewardID == "" {
+		models.SendJSON(w, http.StatusBadRequest, "customers", fn, map[string]string{"error": "missing_path_params"})
+		return
+	}
+	err := h.svc.RevokeReward(r.Context(), customerID, rewardID)
+	switch {
+	case err == nil:
+		models.SendJSON(w, http.StatusOK, "customers", fn, map[string]string{"status": "success"})
+	case errors.Is(err, ErrRewardNotRevocable):
+		models.SendJSON(w, http.StatusConflict, "customers", fn, map[string]string{
+			"error": "reward_not_revocable", "message": "Cette récompense est déjà utilisée ou supprimée."})
+	default:
+		models.SendErrorJSON(w, "customers", fn, err)
+	}
 }

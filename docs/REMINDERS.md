@@ -2,7 +2,7 @@
 
 Liste d'infos et d'actions à ne pas oublier. **À vérifier environ une fois par semaine** : au début d'une session, si `Dernière vérification` date de plus de 7 jours, relire cette liste, signaler à Ilies ce qui est échu ou proche (≤ 14 jours), puis mettre à jour la date.
 
-Dernière vérification : **2026-10-27**
+Dernière vérification : **2026-12-04**
 
 ## À venir
 
