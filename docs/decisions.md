@@ -1,6 +1,6 @@
 ### Consentement marketing conservé d'une commande à l'autre (2026-12-10)
 
-Demande d'Ilies : corriger le consentement en base avant toute communication marketing. Une commande, une réservation ou une mise à jour de fiche n'efface plus `advertising_consent` : `true` = opt-in, `false`/absent = inchangé, `marketing_opt_out: true` = retrait (ScanNOrder). Plateformes jamais contactables. Migration 235 (`DEFAULT false`, plateformes à `false`) ; ordre indifférent. Les consentements perdus avant ne sont pas récupérables. Détail : `docs/campagnes-marketing.md` §2. Statut : commité le 2026-12-10 (staging).
+Demande d'Ilies : corriger le consentement en base avant toute communication marketing. Une commande, une réservation ou une mise à jour de fiche n'efface plus `advertising_consent`. Décision d'Ilies : le consentement n'est envoyé que si le client ou le caissier a cliqué (`marketing_consent`, absent = inchangé), et ScanNOrder comme la caisse affichent la vraie valeur (`customer_marketing_consent` au pricing ScanNOrder). L'ancien `advertising_consent` des applications installées ne vaut que s'il est `true`. Plateformes jamais contactables. Migration 235 (`DEFAULT false`, plateformes à `false`) ; ordre indifférent. Les consentements perdus avant ne sont pas récupérables. Détail : `docs/campagnes-marketing.md` §2. Statut : commité le 2026-12-10 (staging).
 
 ### SMS de livraison réglable dans le back-office (2026-12-04)
 

@@ -4,19 +4,19 @@ import "welloresto-api/internal/models"
 
 // orderAdvertisingConsent : consentement marketing à écrire sur la fiche
 // client lors d'une commande (nil = fiche inchangée, false à la création).
-// Règles : ib-welloresto-api/docs/campagnes-marketing.md § 2 et
-// wello-resto-scannorder/docs/comptes-client.md § 9.4.
+// Règles : ib-welloresto-api/docs/campagnes-marketing.md § 2.
 //
 //   - client d'une plateforme (Uber Eats, Deliveroo) : jamais contactable ;
-//   - retrait explicite (marketing_opt_out) : false ;
-//   - opt-in explicite (advertising_consent true) : true ;
-//   - sinon (false ou absent, caisse et borne par défaut) : inchangé.
+//   - marketing_consent présent (le client a cliqué) : sa valeur ;
+//   - ancien advertising_consent true : opt-in ;
+//   - sinon (rien, ou advertising_consent false des anciennes caisses) :
+//     inchangé.
 func orderAdvertisingConsent(c *models.CustomerRequest, brand string) *bool {
 	if models.IsMarketplaceBrand(brand) {
 		return boolPtr(false)
 	}
-	if c.MarketingOptOut != nil && *c.MarketingOptOut {
-		return boolPtr(false)
+	if c.MarketingConsent != nil {
+		return boolPtr(*c.MarketingConsent)
 	}
 	if c.AdvertisingConsent != nil && *c.AdvertisingConsent {
 		return boolPtr(true)

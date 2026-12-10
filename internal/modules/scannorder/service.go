@@ -704,6 +704,9 @@ func (s *Service) GetPricingSNO(ctx context.Context, req *models.PricingRequest)
 	}
 	pricing.OrderRequest.IsSNO = true
 	pricing.OrderRequest.Order.IsPaid = false
+	if req.Order.Customer != nil {
+		pricing.CustomerMarketingConsent = req.Order.Customer.KnownMarketingConsent
+	}
 
 	// 🔹 6. Appel module ORDERING (prices now sanitized)
 	return pricing, nil

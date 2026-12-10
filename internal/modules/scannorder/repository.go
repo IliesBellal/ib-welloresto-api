@@ -959,6 +959,14 @@ func (r *Repository) GetCustomerByPhone(ctx context.Context, customer models.Cus
 	// docs/fidelite-parcours-et-cadeaux.md).
 	customer.AvailableRewards = nil
 
+	// Consentement actuel, affiché par le checkout (non bloquant : sans lui,
+	// la case part décochée et rien n'est envoyé sans clic).
+	if consent, err := r.customerRepo.GetAdvertisingConsent(ctx, *existing.CustomerID, *customer.MerchantID); err == nil {
+		customer.KnownMarketingConsent = &consent
+	} else {
+		logger.FromContext(ctx).Warn("GetCustomerByPhone: advertising consent lookup failed", zap.Error(err))
+	}
+
 	return &customer, nil
 }
 

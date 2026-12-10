@@ -546,6 +546,11 @@ type PricingResponse struct {
 	// chargées par le serveur (jamais d'après une liste du client).
 	CustomerRewards []PricingCustomerReward `json:"customer_rewards,omitempty"`
 
+	// CustomerMarketingConsent : consentement actuel du client reconnu par son
+	// téléphone (ScanNOrder) ; absent pour un client inconnu. Le checkout
+	// l'affiche et ne renvoie marketing_consent que si le client clique.
+	CustomerMarketingConsent *bool `json:"customer_marketing_consent,omitempty"`
+
 	// NextRewards : annonce « la prochaine fois » (page de suivi ScanNOrder,
 	// ticket et panier de la caisse).
 	NextRewards []NextReward `json:"next_rewards,omitempty"`

@@ -127,13 +127,18 @@ type CustomerRequest struct {
 	TemporaryPhone     *string `json:"temporary_phone"`
 	TemporaryPhoneCode *string `json:"temporary_phone_code"`
 	GooglePlaceID      *string `json:"google_place_id"`
-	// AdvertisingConsent : true = le client accepte les offres (opt-in
-	// explicite) ; false ou absent = aucune information, la fiche garde son
-	// consentement (la caisse et la borne envoient false par défaut).
+	// MarketingConsent : choix du client, envoyé seulement quand il (ou le
+	// caissier) a touché à la case : true = accepte les offres, false =
+	// refuse. Absent = fiche inchangée. Prime sur AdvertisingConsent.
+	MarketingConsent *bool `json:"marketing_consent,omitempty"`
+	// AdvertisingConsent : ancien champ, toujours envoyé par les caisses et
+	// bornes déjà installées (false par défaut). true = opt-in, false =
+	// ignoré (fiche inchangée). À retirer quand toutes les applications
+	// envoient marketing_consent.
 	AdvertisingConsent *bool `json:"advertising_consent"`
-	// MarketingOptOut : true = le client retire son consentement (ScanNOrder :
-	// case cochée lors d'une commande précédente, décochée cette fois).
-	MarketingOptOut *bool `json:"marketing_opt_out,omitempty"`
+	// KnownMarketingConsent : consentement actuel de la fiche reconnue (lu
+	// par le serveur, renvoyé au pricing ScanNOrder), jamais lu de la requête.
+	KnownMarketingConsent *bool `json:"-"`
 }
 
 type OrderProductPayload struct {

@@ -305,6 +305,17 @@ func (r *CustomersRepository) FindCustomerByEmail(ctx context.Context, email, me
 	return &c, nil
 }
 
+// GetAdvertisingConsent lit le consentement marketing d'une fiche de
+// l'établissement (sql.ErrNoRows si elle n'existe pas).
+func (r *CustomersRepository) GetAdvertisingConsent(ctx context.Context, customerID, merchantID string) (bool, error) {
+	var consent bool
+	err := dbx.GetDB(ctx, r.database).QueryRowContext(ctx,
+		`SELECT advertising_consent FROM customer WHERE customer_id = ? AND merchant_id = ?`,
+		customerID, merchantID,
+	).Scan(&consent)
+	return consent, err
+}
+
 // FindCustomerByPhone recherche un client existant par numéro de téléphone,
 // après normalisation identique aux flux publics (SNO / réservation).
 // Retourne sql.ErrNoRows si aucun client actif n'est trouvé pour le marchand.

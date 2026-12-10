@@ -51,6 +51,12 @@ func TestUpdateOrCreateCustomer_AdvertisingConsent_Postgres(t *testing.T) {
 	if !consent(*id) {
 		t.Fatal("mise à jour sans information : le consentement doit rester true")
 	}
+	if got, err := repo.GetAdvertisingConsent(ctx, *id, merchantID); err != nil || !got {
+		t.Fatalf("GetAdvertisingConsent = %v, %v ; attendu true", got, err)
+	}
+	if _, err := repo.GetAdvertisingConsent(ctx, *id, "autre-etablissement"); err == nil {
+		t.Fatal("GetAdvertisingConsent ne doit pas lire la fiche d'un autre établissement")
+	}
 
 	// Retrait explicite.
 	if _, err := repo.UpdateOrCreateCustomer(ctx, &models.Customer{MerchantID: merchantID, CustomerID: id, AdvertisingConsent: &no}); err != nil {

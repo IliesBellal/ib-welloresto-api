@@ -15,12 +15,12 @@ func TestOrderAdvertisingConsent(t *testing.T) {
 		expect *bool
 	}{
 		{"caisse ou borne sans information", models.CustomerRequest{}, models.BrandWelloResto, nil},
-		{"false = aucune information", models.CustomerRequest{AdvertisingConsent: &no}, models.BrandWelloResto, nil},
-		{"opt-in explicite", models.CustomerRequest{AdvertisingConsent: &yes}, models.BrandWelloResto, &yes},
-		{"retrait explicite", models.CustomerRequest{MarketingOptOut: &yes}, models.BrandWelloResto, &no},
-		{"retrait l'emporte sur l'opt-in", models.CustomerRequest{AdvertisingConsent: &yes, MarketingOptOut: &yes}, models.BrandWelloResto, &no},
-		{"marketing_opt_out false = aucune information", models.CustomerRequest{MarketingOptOut: &no}, models.BrandWelloResto, nil},
-		{"Uber Eats jamais contactable", models.CustomerRequest{AdvertisingConsent: &yes}, models.BrandUberEats, &no},
+		{"ancien false = aucune information", models.CustomerRequest{AdvertisingConsent: &no}, models.BrandWelloResto, nil},
+		{"ancien true = opt-in", models.CustomerRequest{AdvertisingConsent: &yes}, models.BrandWelloResto, &yes},
+		{"clic : accepte", models.CustomerRequest{MarketingConsent: &yes}, models.BrandWelloResto, &yes},
+		{"clic : refuse", models.CustomerRequest{MarketingConsent: &no}, models.BrandWelloResto, &no},
+		{"le clic prime sur l'ancien champ", models.CustomerRequest{AdvertisingConsent: &yes, MarketingConsent: &no}, models.BrandWelloResto, &no},
+		{"Uber Eats jamais contactable", models.CustomerRequest{MarketingConsent: &yes}, models.BrandUberEats, &no},
 		{"Deliveroo jamais contactable", models.CustomerRequest{}, models.BrandDeliveroo, &no},
 	}
 	for _, c := range cases {
