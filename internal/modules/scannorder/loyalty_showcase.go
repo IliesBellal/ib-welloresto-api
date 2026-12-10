@@ -198,6 +198,7 @@ func (r *Repository) GetAvailableLoyaltyRewards(ctx context.Context, merchantID,
 	db := dbx.GetDB(ctx, r.database)
 	rows, err := db.QueryContext(ctx, `
 		SELECT CAST(cr.reward_id AS TEXT), cr.reward_type, cr.reward_value, cr.expires_at,
+		       COALESCE(cr.reward_order_type, ''),
 		       COALESCE((SELECT string_agg(x.product_id, ',' ORDER BY x.product_id) FROM (
 		           SELECT CAST(crp.product_id AS TEXT) AS product_id FROM customer_reward_products crp WHERE crp.reward_id = cr.reward_id
 		           UNION
@@ -221,7 +222,7 @@ func (r *Repository) GetAvailableLoyaltyRewards(ctx context.Context, merchantID,
 		var rw LoyaltyAvailableReward
 		var expires sql.NullTime
 		var products string
-		if err := rows.Scan(&rw.RewardID, &rw.RewardType, &rw.Value, &expires, &products); err != nil {
+		if err := rows.Scan(&rw.RewardID, &rw.RewardType, &rw.Value, &expires, &rw.OrderTypes, &products); err != nil {
 			return nil, err
 		}
 		if expires.Valid {

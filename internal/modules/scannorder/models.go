@@ -434,6 +434,9 @@ type LoyaltyAvailableReward struct {
 	Value      int        `json:"reward_value"`
 	ProductIDs []string   `json:"product_ids,omitempty"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	// OrderTypes : types de commande où elle s'applique (« IN TAKE_AWAY »),
+	// vide = tous. Sert au badge « Offert » de la carte.
+	OrderTypes string `json:"order_types"`
 }
 
 type DiscountsResponse struct {

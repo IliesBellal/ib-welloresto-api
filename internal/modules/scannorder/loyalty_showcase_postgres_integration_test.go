@@ -155,7 +155,7 @@ func TestLoyaltyShowcase_Postgres(t *testing.T) {
 		t.Fatal("un programme inactif ne doit pas apparaître")
 	}
 	if len(resp.Rewards) != 1 || resp.Rewards[0].RewardType != "free_product" || len(resp.Rewards[0].ProductIDs) != 1 ||
-		resp.Rewards[0].ProductIDs[0] != tiramisu || resp.Rewards[0].ExpiresAt == nil {
+		resp.Rewards[0].ProductIDs[0] != tiramisu || resp.Rewards[0].ExpiresAt == nil || resp.Rewards[0].OrderTypes != "IN TAKE_AWAY DELIVERY" {
 		t.Fatalf("récompenses = %+v", resp.Rewards)
 	}
 }
