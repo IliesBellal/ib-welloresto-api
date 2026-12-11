@@ -329,6 +329,9 @@ type CleaningSessionsListParams struct {
 	ZoneID string `json:"zone_id"`
 }
 
+// defaultActivitiesPageSize s'applique quand la requête ne précise pas page_size.
+const defaultActivitiesPageSize = 20
+
 type ActivitiesListParams struct {
 	Date     string `json:"date"`
 	From     string `json:"from"`

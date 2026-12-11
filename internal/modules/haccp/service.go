@@ -309,12 +309,12 @@ func (s *Service) ListActivities(ctx context.Context, params ActivitiesListParam
 
 	page := params.Page
 	if page <= 0 {
-		page = 1
+		return nil, models.ErrInvalidPage
 	}
 
 	pageSize := params.PageSize
 	if pageSize <= 0 {
-		pageSize = 20
+		return nil, models.ErrInvalidPageSize
 	}
 	if pageSize > 100 {
 		pageSize = 100
@@ -343,7 +343,13 @@ func (s *Service) ListActivities(ctx context.Context, params ActivitiesListParam
 	}, nil
 }
 
+// normalizeActivitiesDateRange renvoie des bornes nulles (zero time) quand
+// aucune date n'est demandée : la liste couvre alors tout l'historique.
 func normalizeActivitiesDateRange(params ActivitiesListParams, now time.Time, tz string) (time.Time, time.Time, string, string, string, error) {
+	if strings.TrimSpace(params.Date) == "" && strings.TrimSpace(params.From) == "" && strings.TrimSpace(params.To) == "" {
+		return time.Time{}, time.Time{}, "", "", "", nil
+	}
+
 	loc := time.UTC
 	if tz != "" {
 		if l, err := time.LoadLocation(tz); err == nil {
@@ -380,9 +386,6 @@ func normalizeActivitiesDateRange(params ActivitiesListParams, now time.Time, tz
 	}
 
 	responseDate := strings.TrimSpace(params.Date)
-	if responseDate == "" {
-		responseDate = now.In(loc).Format("2006-01-02")
-	}
 
 	normalizedDate, err := normalizeTemperatureReadingsDate(params.Date, now, tz)
 	if err != nil {

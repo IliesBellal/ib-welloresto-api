@@ -131,15 +131,16 @@ func (h *Handler) GetActivities(w http.ResponseWriter, r *http.Request) {
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 	}
 
-	if rawPage := strings.TrimSpace(r.URL.Query().Get("page")); rawPage != "" {
-		parsed, err := strconv.Atoi(rawPage)
-		if err != nil {
-			models.SendErrorJSON(w, "haccp", "get_activities", models.ErrInvalidPage)
-			return
-		}
-		params.Page = parsed
+	// page est obligatoire : sans date, la liste couvre tout l'historique, elle
+	// se demande donc toujours page par page. page_size vaut 20 par défaut.
+	parsedPage, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page")))
+	if err != nil {
+		models.SendErrorJSON(w, "haccp", "get_activities", models.ErrInvalidPage)
+		return
 	}
+	params.Page = parsedPage
 
+	params.PageSize = defaultActivitiesPageSize
 	if rawPageSize := strings.TrimSpace(r.URL.Query().Get("page_size")); rawPageSize != "" {
 		parsed, err := strconv.Atoi(rawPageSize)
 		if err != nil {

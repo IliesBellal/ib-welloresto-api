@@ -130,6 +130,19 @@ func TestNormalizeActivitiesDateRange(t *testing.T) {
 		}
 	})
 
+	t.Run("no date means whole history", func(t *testing.T) {
+		startAt, endAt, responseDate, responseFrom, responseTo, err := normalizeActivitiesDateRange(ActivitiesListParams{}, now, "Europe/Paris")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !startAt.IsZero() || !endAt.IsZero() {
+			t.Fatalf("bounds = (%v, %v), want zero (no period filter)", startAt, endAt)
+		}
+		if responseDate != "" || responseFrom != "" || responseTo != "" {
+			t.Fatalf("filters = (%q, %q, %q), want empty", responseDate, responseFrom, responseTo)
+		}
+	})
+
 	t.Run("invalid range order", func(t *testing.T) {
 		_, _, _, _, _, err := normalizeActivitiesDateRange(ActivitiesListParams{
 			From: "2026-07-29",

@@ -1684,6 +1684,11 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			Put("/settings", haccpH.PutSettings)
 		r.Get("/hub", haccpH.GetHub)
 
+		// Rappels de relevé des températures : préférence de l'utilisateur
+		// connecté + instants à programmer en notifications locales.
+		r.Get("/temperature-reminders", haccpH.GetTemperatureReminders)
+		r.Put("/temperature-reminders", haccpH.PutTemperatureReminders)
+
 		r.Get("/activities", haccpH.GetActivities)
 
 		r.Get("/temperature-zones", haccpH.GetTemperatureZones)

@@ -35,13 +35,15 @@ func (r *Repository) ListTemperatureZones(ctx context.Context, merchantID string
 		SELECT id, merchant_id, name, target_temp_min, target_temp_max, created_at, updated_at, enabled, deleted_at
 		FROM temperature_zones
 		WHERE merchant_id = ? AND enabled = TRUE
-		ORDER BY created_at DESC
+		ORDER BY created_at ASC, id ASC
 	`, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
+	// Ordre de création : le restaurateur crée ses frigos dans l'ordre de sa
+	// tournée de relevés, la caisse les présente dans ce même ordre.
 	zones := make([]Zone, 0)
 	for rows.Next() {
 		var z Zone
@@ -1370,8 +1372,22 @@ func (r *Repository) GetCleaningSessionDetail(ctx context.Context, merchantID, s
 	return &detail, nil
 }
 
+// ListActivities liste les activités HACCP, les plus récentes d'abord. Des
+// bornes startAt/endAt nulles (zero time) couvrent tout l'historique.
 func (r *Repository) ListActivities(ctx context.Context, merchantID string, startAt, endAt time.Time, activityType, activityStatus string, page, pageSize int) ([]ActivityItem, int, error) {
 	db := dbx.GetDB(ctx, r.db)
+
+	// Condition de période d'une des trois requêtes, et ses arguments.
+	periodFilter := func(column string) (string, []interface{}) {
+		args := []interface{}{merchantID}
+		if startAt.IsZero() {
+			return "", args
+		}
+		return " AND " + column + " >= ? AND " + column + " < ?", append(args, startAt.UTC(), endAt.UTC())
+	}
+	temperaturePeriod, temperatureArgs := periodFilter("ts.created_at")
+	cleaningPeriod, cleaningArgs := periodFilter("cs.created_at")
+	traceabilityPeriod, traceabilityArgs := periodFilter("trc.created_at")
 
 	temperatureQuery := `
 		SELECT
@@ -1396,12 +1412,9 @@ func (r *Repository) ListActivities(ctx context.Context, merchantID string, star
 			AND tr.enabled = TRUE
 		LEFT JOIN users u ON u.user_id = ts.created_by
 		WHERE ts.merchant_id = ?
-		  AND ts.enabled = TRUE
-		  AND ts.created_at >= ?
-		  AND ts.created_at < ?
+		  AND ts.enabled = TRUE` + temperaturePeriod + `
 		GROUP BY ts.id, ts.created_by, u.name, ts.created_at
 	`
-	temperatureArgs := []interface{}{merchantID, startAt.UTC(), endAt.UTC()}
 
 	cleaningQuery := `
 		SELECT
@@ -1422,12 +1435,9 @@ func (r *Repository) ListActivities(ctx context.Context, merchantID string, star
 			AND ce.enabled = TRUE
 		LEFT JOIN users u ON u.user_id = cs.created_by
 		WHERE cs.merchant_id = ?
-		  AND cs.enabled = TRUE
-		  AND cs.created_at >= ?
-		  AND cs.created_at < ?
+		  AND cs.enabled = TRUE` + cleaningPeriod + `
 		GROUP BY cs.id, cs.status, cs.created_by, u.name, cs.created_at
 	`
-	cleaningArgs := []interface{}{merchantID, startAt.UTC(), endAt.UTC()}
 
 	traceabilityQuery := `
 		SELECT
@@ -1452,12 +1462,9 @@ func (r *Repository) ListActivities(ctx context.Context, merchantID string, star
 			ON tp.record_id = trc.id
 		LEFT JOIN users u ON u.user_id = trc.created_by
 		WHERE trc.merchant_id = ?
-		  AND trc.enabled = TRUE
-		  AND trc.created_at >= ?
-		  AND trc.created_at < ?
+		  AND trc.enabled = TRUE` + traceabilityPeriod + `
 		GROUP BY trc.id, trc.created_by, u.name, trc.created_at, trc.comment
 	`
-	traceabilityArgs := []interface{}{merchantID, startAt.UTC(), endAt.UTC()}
 
 	var unionParts []string
 	args := make([]interface{}, 0, 9)
