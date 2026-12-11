@@ -1,0 +1,347 @@
+# Module de réservation — cadrage « au niveau de Zenchef »
+
+| | |
+|---|---|
+| **Objet** | Ce qu'il manque au module de réservation pour tenir face à Zenchef, et comment le construire sans risque |
+| **Statut** | Cadrage. **Rien n'est codé.** Décisions d'Ilies des 2026-12-10 et 2026-12-11 |
+| **Suit** | `cadrage-fonctionnel-reservation-welloresto.md` (v0.6), `cadrage-technico-fonctionnel-lot1.md` |
+| **Dépôts touchés** | `ib-welloresto-api`, `wello_resto_flutter` (caisse), `wello-back-office`, `luxury-table-booking` (site de réservation) |
+
+---
+
+## 0. Décisions
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| D1 | Les **combinaisons de tables** sont calculées automatiquement depuis le plan de salle, et le restaurateur peut les corriger (en retirer, en ajouter). À réévaluer après les premiers établissements pilotes. | Rien de plus à paramétrer que le plan déjà dessiné. |
+| D2 | L'**empreinte bancaire** est une **carte enregistrée** (Stripe SetupIntent), pas un montant bloqué. | Un blocage expire au bout d'environ 7 jours (§4.1) : inutilisable pour une réservation à plusieurs semaines, et incompatible avec D3. |
+| D3 | Le **prélèvement** est **manuel uniquement**, depuis la caisse ou le back-office, et peut être fait **plusieurs jours après** le service. | Ne jamais prélever un client venu qu'on aurait oublié de marquer installé. |
+| D4 | **Délai maximum de prélèvement** : Ilies a demandé « le maximum que Stripe propose ». Stripe n'impose **aucune limite** pour une carte enregistrée (§4.1). On retient **30 jours après l'heure de la réservation**, au-delà la carte est supprimée. ⏳ **À confirmer.** | Il faut une limite à nous : données de carte gardées le moins longtemps possible, et plus un prélèvement est tardif, plus il est contesté ou bloqué par la banque. 30 jours, c'est aussi la plus longue autorisation que Stripe propose (autorisation prolongée). |
+| D5 | **Stripe indisponible** au moment de la réservation : la réservation est **acceptée sans empreinte**, signalée en caisse, et l'équipe WelloResto est alertée. | Ne pas perdre un client à cause d'une panne qui n'est pas la sienne. |
+| D6 | **Aucune commission** WelloResto sur les prélèvements (pas d'`application_fee_amount`). Les frais Stripe restent à la charge du restaurant (paiement sur son propre compte). | Décision commerciale. Les frais Stripe sont à préciser dans l'offre. |
+| D7 | **Pas de permission dédiée** pour prélever ou libérer une empreinte, mais **chaque action est tracée** : qui, quand, depuis quel écran, quel montant, quel résultat. | Simplicité pour l'établissement, sans perdre la trace d'une action qui touche à l'argent. |
+| D8 | Les **alertes à l'équipe WelloResto** partent **par e-mail**, à une adresse donnée par une **variable d'environnement** (`OPS_ALERT_EMAIL`). | Une panne silencieuse (SMS non envoyés, Stripe en erreur) ne doit pas durer des jours. |
+| D9 | Une **commande ouverte sur une table réservée appartient au client de la réservation** : sa fidélité progresse, ses récompenses s'appliquent, et il reçoit la demande d'avis Google. | Demande d'Ilies. |
+| D10 | **Aucune action ne doit pouvoir faire tomber l'API**, et **chaque repli est signalé** (au restaurant s'il peut agir, à l'équipe sinon). | Demande d'Ilies, valable pour tout le module et au-delà. |
+
+Les propositions suivantes ont été présentées le 2026-12-10 sans objection ; elles sont retenues sauf avis contraire :
+
+- placement automatique sur **la plus petite table qui convient**, puis la plus petite combinaison (§3.5) ;
+- **repli sur le mode actuel « par couverts »** quand le plan de salle est inutilisable ou que le calcul échoue (§3.7) ;
+- **verrou par établissement** pendant la vérification et la création d'une réservation (§3.7) ;
+- **demande d'avis Google ouverte aux abonnés Réservation** (sans ScanNOrder), et déclenchée aussi par une réservation terminée (§2.5) ;
+- **mise en route progressive** du placement par tables, établissement par établissement (§3.6).
+
+---
+
+## 1. Écart avec Zenchef (2026-12-10)
+
+Comparé aux fonctions de Zenchef décrites sur ses pages et ses notes de version 2026.
+
+| Fonction | Zenchef | WelloResto aujourd'hui | Où c'est traité |
+|---|---|---|---|
+| Empreinte bancaire / prépaiement | Oui, par service et par expérience | Absent | §4 (empreinte) ; acompte plus tard |
+| Disponibilité par table, combinaisons, placement automatique | Oui | Disponibilité calculée en couverts par plage horaire, placement manuel | §3 |
+| Rappel + reconfirmation | Oui | Rappel 24 h avant (délai codé en dur) ; réponse OUI/NON traitée mais **SMS de demande jamais envoyé** (`SendReconfirmation`) | Hors de ce cadrage, petit chantier à part |
+| Avis après la visite | Oui, publiables sur Google / TripAdvisor | Demande d'avis Google pour les commandes seulement, et seulement avec ScanNOrder ; `SendPostVisit` jamais appelé | §2.5 |
+| Fiche client (allergies, tags, préférences) | Oui, tags automatiques depuis mai 2026 | Note, anniversaire, nombre de commandes et de réservations, total dépensé | Plus tard |
+| Campagnes e-mail / SMS | Oui | En conception (`docs/campagnes-marketing.md`) | Chantier existant |
+| Widget intégrable, Réserver avec Google, Instagram, langues | Oui | Page `/restaurant/:slug` en français uniquement | Plus tard |
+| Statistiques (no-show, sources, remplissage) | Oui | Aucune | Plus tard |
+| Expériences prépayées, bons cadeaux | Oui | Absent | Plus tard |
+| Assistant téléphonique IA | Option payante | Absent | Plus tard |
+
+Avantage propre à WelloResto : la caisse est dans le même système. La dépense réelle du client est visible à son arrivée, et la réservation devient une commande sans ressaisie.
+
+---
+
+## 2. Client de la réservation sur la commande (D9)
+
+### 2.1 Existant
+
+À la création d'une commande en caisse sur des tables, `order_life_cycle.CreateOrder` appelle `BookingsService.AutoSeatForOrder` (`internal/modules/bookings/auto_hooks.go`) :
+
+1. `FindConfirmedBookingForAutoSeat` cherche une réservation **`confirmed`** attribuée à l'une de ces tables, dont la plage `[début − 30 min ; fin + 30 min]` contient l'heure actuelle ;
+2. la réservation passe `seated` et reçoit `order_id` ;
+3. `AttachBookingCustomerToOrder` pose le client de la réservation sur la commande **si elle n'en a pas** (ajouté le 2026-11-30, `docs/fidelite-parcours-et-cadeaux.md` §10.6).
+
+La commande close compte alors pour la fidélité du client et peut déclencher la demande d'avis Google (`internal/modules/reviewrequests`).
+
+### 2.2 Ce qui ne marche pas
+
+| Cas | Effet |
+|---|---|
+| Réservation **installée à la main** (`PATCH /bookings/{id}/seat`) avant l'ouverture de la commande | Le crochet ne cherche que `confirmed` : ni lien, ni client. Probablement le cas le plus courant. |
+| Réservation sans table attribuée, ou commande ouverte sur une autre table | Ni lien, ni client. |
+| Tables changées après l'ouverture (`POST /orders/{id}/update`) | Le crochet ne joue qu'à la création. |
+| Client installé depuis la liste d'attente | Jamais relié (`booking_waitlist` ne porte ni table ni commande). |
+| Fidélité | Le client est posé **après** la création : le calcul du prix de la création ne le connaît pas. Les récompenses ne s'appliquent qu'à la modification suivante, et la caisse ne les affiche pas au premier envoi. |
+| Demande d'avis | Exige `subscriptions.scannorder_enabled` : **jamais envoyée** à un établissement abonné à la seule réservation. Réglage (lien Google, activation) uniquement dans la page ScanNOrder du back-office. E-mail obligatoire en ligne, **facultatif en caisse** : une réservation prise par téléphone sans e-mail ne déclenche rien. |
+
+### 2.3 Règle cible
+
+> Une commande ouverte sur une table dont une réservation `confirmed` ou `seated` (sans commande liée) couvre l'heure actuelle, de 30 min avant le début à la fin prévue, appartient au client de cette réservation, sauf si la caisse a déjà choisi un autre client.
+
+Si deux réservations couvrent la même table (créneaux dos à dos), la plus proche de l'heure actuelle l'emporte (règle actuelle).
+
+### 2.4 Mise en œuvre
+
+**Caisse (Flutter) — le client connu dès le premier article.**
+
+- `GET /locations` : `models.LocationBooking` (`internal/models/orders_model.go`) gagne le client de la réservation (`customer_id`, prénom, nom, téléphone, e-mail), et le statut `seated` sans commande est inclus.
+- À l'ouverture d'une nouvelle commande sur une table réservée, si `CustomerSession` est vide, la caisse la remplit avec le client de la réservation et affiche « Réservation de Jean Dupont · 4 couverts ». Le personnel peut retirer ou changer le client.
+- Le calcul du prix connaît donc le client dès le premier article : le bandeau des récompenses (`LoyaltyRewardsBanner`) s'affiche tout de suite.
+
+**API — filet de sécurité** (anciennes versions de la caisse, ScanNOrder, cas oubliés) :
+
+- `FindConfirmedBookingForAutoSeat` accepte aussi `seated` sans `order_id`, sur la plage de la règle §2.3 ;
+- le crochet est aussi appelé par `UpdateOrder` quand les tables de la commande changent ;
+- liste d'attente : « Installer » demande la table (facultatif). `booking_waitlist` gagne `location_id` et `seated_at` ; le crochet rattache aussi le client d'une entrée installée sur cette table depuis moins de 30 min ;
+- une commande qui a déjà un autre client n'est jamais modifiée : événement `order_customer_kept` dans `booking_events`, sans alerte.
+
+Le crochet reste « fire-and-forget » : une erreur ne fait jamais échouer la commande, elle est enregistrée dans `diagnostic_events` (§5).
+
+### 2.5 Demande d'avis Google
+
+- **Abonnement** : la condition devient « module ScanNOrder **ou** Réservation actif » (`scannorder_enabled OR bookings_enabled`).
+- **Réglage** : le stockage ne bouge pas (`scannorder_settings.review_request_enabled`, `google_review_url`, ligne créée à la demande). Le même bloc « Demande d'avis Google » est affiché dans Réservations › Paramètres et dans la page ScanNOrder.
+- **Réservation sans commande** : une réservation `completed` (ou `seated` dont l'heure de fin est passée), avec e-mail, sans commande close éligible, devient candidate. `review_requests` gagne `booking_id` (nullable, unique). Délai, plage horaire et plafond d'un envoi par client tous les 90 jours inchangés : un client ne reçoit jamais deux demandes pour la même visite. Jamais pour `no_show`, `cancelled`, `denied`.
+- **SMS** : plus tard, en option facturée (compteur `merchantsms`).
+
+### 2.6 Tests
+
+Intégration Postgres pour chaque ligne du tableau §2.2 : client posé, commande déjà dotée d'un client non modifiée, réservation hors plage ignorée, demande d'avis envoyée une seule fois (commande + réservation de la même visite).
+
+---
+
+## 3. Disponibilité par table, combinaisons, placement automatique (D1)
+
+### 3.1 Principes
+
+- **Zéro réglage nouveau obligatoire.** Le moteur se sert du plan déjà dessiné : tables, places, positions, rotation, obstacles (`POST /locations/plan/publish`).
+- **Jamais de refus silencieux.** Quand le moteur ne trouve pas de table, la réservation est refusée en ligne (créneau non proposé) ou acceptée « à placer » (personnel, surréservation) — jamais perdue.
+- **Repli automatique** sur le mode actuel par couverts dès que quelque chose ne va pas (§3.7).
+
+### 3.2 Données
+
+| Donnée | Détail |
+|---|---|
+| Attribut de table **« Réservée au passage »** | `walk_in_only`, dans `locations.attributes`, **faux par défaut**. Une table cochée n'est jamais proposée en ligne ; le personnel peut toujours y placer une réservation. Nommé en négatif exprès : un attribut absent (ancienne donnée, ancien client) vaut « réservable ». |
+| Table `table_combinations` | `merchant_id`, `floor_id`, ensemble trié de 2 ou 3 `location_id`, `seats` (somme des places, modifiable), `source` (`auto` / `manual`), `enabled`, dates. |
+| Réglage `bookings_settings.table_mode` | `covers` (mode actuel, défaut) ou `tables`. |
+| Réservation | `booked_location` gagne `assigned_by` (`auto` / `staff`) : une attribution faite à la main n'est jamais changée automatiquement. |
+
+### 3.3 Calcul des combinaisons
+
+Fait **après** la publication du plan, hors de sa transaction : un échec ne bloque jamais la publication (combinaisons inchangées, événement `table_combinations_failed`, alerte équipe).
+
+Deux tables sont **voisines** si :
+
+- elles sont dans la même salle (`floor_id`) ;
+- l'écart entre leurs bords (rectangles tournés) est au plus la moitié du plus petit côté de la plus petite des deux — règle relative, car le plan n'est pas à l'échelle ;
+- le segment entre leurs centres ne traverse aucun obstacle de type mur, bar, escalier, pilier, caisse, porte ou plante.
+
+Une **combinaison** = 2 tables voisines, ou 3 tables en chaîne (A–B, B–C). Au plus 200 combinaisons par établissement (les plus petites en places d'abord), pour borner le calcul.
+
+À chaque publication : les combinaisons `auto` sont recalculées ; une combinaison `auto` que le restaurateur a désactivée **reste désactivée** si les mêmes tables existent encore ; les combinaisons `manual` sont gardées tant que leurs tables existent.
+
+**Éditeur du back-office** : liens en pointillés entre les tables combinées. Un clic permet de désactiver le lien ou de changer le nombre de places ; « Combiner » sur 2 ou 3 tables sélectionnées crée une combinaison `manual`.
+
+### 3.4 Disponibilité (mode `tables`)
+
+Pour un créneau et un nombre de couverts N :
+
+1. **Plafond actuel** : la capacité par plage horaire (`hours_of_operation.booking_capacity`, surréservation comprise) reste vérifiée — c'est le rythme de la cuisine.
+2. **Simulation de placement** sur la durée de la réservation (`ResolveDurationMinutes`) :
+   - les réservations actives qui chevauchent la durée gardent leurs tables ; celles sans table sont placées d'abord, de la plus grande à la plus petite ;
+   - pour le jour même, une table avec une commande ouverte est occupée jusqu'à l'ouverture de la commande + la durée par défaut ;
+   - le créneau est proposé s'il reste une table libre de N places ou plus, sinon une combinaison libre ;
+   - en ligne, les tables `walk_in_only` sont exclues.
+
+**Personnel** : jamais bloqué. Sans table, avertissement en caisse puis réservation « à placer ».
+
+**Surréservation** (`overbooking_percent > 0`) : si la simulation échoue mais que le plafond en couverts, surréservation comprise, le permet, la réservation en ligne est acceptée « à placer ».
+
+### 3.5 Placement automatique
+
+À la confirmation (acceptation automatique ou acceptation par le personnel) :
+
+1. la plus petite table libre de N places ou plus ;
+2. sinon la plus petite combinaison libre ;
+3. à égalité, celle dont la plage libre colle le mieux à la durée (moins de trous dans la soirée).
+
+À la modification (heure ou couverts), les tables actuelles sont gardées si elles conviennent et restent libres ; sinon nouveau placement. Sans table : « à placer », notification en caisse. Le personnel change toujours les tables en caisse (`PATCH /bookings/{id}/locations`, qui passe `assigned_by` à `staff`).
+
+### 3.6 Mise en route
+
+- Back-office, Réservations › Paramètres : interrupteur « Placement automatique par table » (`table_mode`), avec un contrôle de préparation : au moins une table avec des places, sinon interrupteur grisé et explication.
+- Établissements existants en `covers` ; activation sur quelques pilotes avant d'en faire le défaut des nouveaux établissements.
+
+### 3.7 Sans risque
+
+| Situation | Ce qui se passe | Restaurant | Équipe |
+|---|---|---|---|
+| Deux réservations simultanées sur la dernière table | Vérification, création et placement dans **une seule transaction**, sous `pg_advisory_xact_lock` par établissement. Aujourd'hui la disponibilité est vérifiée hors transaction (`reservation.CreateReservation`) : deux réservations simultanées peuvent prendre la dernière place, **à corriger aussi en mode `covers`**. | — | — |
+| Plan inutilisable (aucune table avec des places) | Mode `covers` pour cet établissement, affiché dans les réglages. | Message dans les réglages | — |
+| Erreur ou calcul de plus de 2 s | Mode `covers` pour cette demande ; réservation acceptée si le plafond le permet, marquée « à placer ». | Pastille « à placer » | Alerte (`booking_table_engine_failed`) |
+| Aucune table au placement | Réservation « à placer », jamais refusée après coup. | Notification + pastille | — |
+| Panique dans le moteur | Rattrapée (§5.2), même repli que l'erreur. | Pastille « à placer » | Alerte |
+
+---
+
+## 4. Empreinte bancaire (D2 à D7)
+
+### 4.1 Mécanisme Stripe
+
+| | Montant bloqué (`capture_method=manual`) | **Carte enregistrée (`SetupIntent`) — retenu** |
+|---|---|---|
+| Ce que voit le client | Le montant bloqué sur son compte | Rien |
+| Prélever | Capture du montant bloqué | Paiement « hors session » du montant prévu |
+| Annuler | Libération du blocage | Suppression de la carte enregistrée |
+| Durée | 7 jours en général pour un paiement en ligne ; jusqu'à environ 30 jours en « autorisation prolongée », selon le réseau de la carte et l'activité, avec des frais | Pas de limite imposée par Stripe ; la carte reste utilisable tant qu'elle est valide |
+
+Stripe prévient qu'un paiement hors session peut quand même exiger une nouvelle validation par la banque du client : il faut un parcours de rattrapage (§4.5, lien de paiement).
+
+**Connect.** Les paiements ScanNOrder sont des *direct charges* sur le compte Express de l'établissement (`docs/stripe-connect-scannorder.md`). L'empreinte suit le même modèle : client Stripe, SetupIntent et prélèvement créés **sur le compte connecté** (`Stripe-Account`). L'argent arrive sur le compte du restaurant, sous son nom.
+
+### 4.2 Prérequis
+
+Compte Stripe Connect actif (`charges_enabled`). L'activation, aujourd'hui dans la page ScanNOrder, est aussi proposée depuis Réservations › Paramètres (même compte, même parcours `POST /integrations/scannorder/onboarding`). Sans compte actif, l'interrupteur « Empreinte bancaire » est grisé avec un bouton « Activer les paiements ».
+
+### 4.3 Réglages (back-office, `bookings_settings`)
+
+| Réglage | Défaut |
+|---|---|
+| `guarantee_enabled` | faux |
+| `guarantee_amount_per_person_cents` | aucun, obligatoire à l'activation |
+| `guarantee_min_party_size` | 1 (empreinte demandée dès 1 couvert) |
+| `guarantee_free_cancellation_hours` | 24 |
+
+Le texte de la politique est **généré** à partir de ces valeurs, jamais saisi librement : « En cas d'absence ou d'annulation moins de 24 h avant, 20 € par personne pourront être prélevés, au plus tard 30 jours après la réservation. » Affiché avant la saisie de la carte, dans l'e-mail de confirmation et sur la page de la réservation.
+
+### 4.4 Parcours client (site de réservation)
+
+1. Choix du créneau et coordonnées, comme aujourd'hui.
+2. Si l'empreinte s'applique, la réservation est créée au statut **`awaiting_guarantee`** (nouveau) : elle **occupe le créneau** (`IsActiveForConflict`, `ActiveStatusesSQL`) mais n'apparaît pas dans les listes de la caisse.
+3. Création du client Stripe sur le compte connecté, puis redirection vers **Stripe Checkout `mode=setup`** pour ce client — page hébergée par Stripe, même principe que le paiement ScanNOrder, 3-D Secure compris, carte enregistrée pour un usage hors session. Métadonnées `channel=booking_guarantee`, `booking_id`, `merchant_id`.
+4. Retour sur la page de la réservation, qui attend la confirmation. Source de vérité : Stripe.
+   - Webhook `checkout.session.completed` (aiguillé par `channel`, comme `posQREvent` et `customerAccountEvent` dans `internal/webhook/stripe/service.go`) → lecture du SetupIntent → empreinte `active` (marque et 4 derniers chiffres de la carte gardés pour l'affichage) → réservation `confirmed`, ou `pending` si l'acceptation automatique est coupée → message de confirmation habituel.
+   - Si le webhook tarde, la page de retour demande à l'API, qui interroge Stripe elle-même.
+5. Abandon : sans confirmation 15 min après la création, la réservation est annulée par le système et le créneau libéré. Avant d'annuler, la tâche interroge Stripe (une session payée mais un webhook perdu ne doit jamais annuler une réservation valable).
+
+**Modification par le client** : la carte est gardée ; le montant suit le nombre de couverts (montant par personne figé à la réservation). **Annulation par le client** : avant le délai gratuit, empreinte libérée ; après, réservation `cancelled` avec `late_cancellation = true`, empreinte prélevable.
+
+### 4.5 Actions du personnel (caisse et back-office)
+
+Fiche de la réservation : « Empreinte Visa •••• 4242 — active ». Aucune permission dédiée (D7).
+
+| Action | Quand | Détail |
+|---|---|---|
+| **Prélever** | Réservation `no_show`, ou annulée tardivement, jusqu'à 30 jours après l'heure de la réservation (D4) | Montant proposé = montant par personne × couverts ; modifiable **à la baisse seulement**. Fenêtre de confirmation avec le montant. Paiement hors session, clé d'idempotence `bkg-guarantee-{booking_id}-{tentative}`, sans `application_fee_amount` (D6). E-mail au client : montant, motif, établissement. |
+| **Libérer** | Tant que l'empreinte est active | Suppression de la carte sur le compte connecté, rien n'est prélevé. |
+| **Envoyer un lien de paiement** | Prélèvement refusé parce que la banque demande une validation | Checkout `mode=payment` du même montant, sur le modèle de `customer_accounts/payment_link.go`, envoyé par e-mail ou SMS. |
+| **Réessayer** | Prélèvement refusé (fonds insuffisants, carte refusée) | Au plus 3 tentatives, motif affiché. |
+
+Le bouton est désactivé pendant un prélèvement en cours : jamais deux prélèvements pour la même réservation.
+
+Back-office, liste des réservations : filtre « Empreintes à traiter » (absences et annulations tardives avec une empreinte active).
+
+### 4.6 Cycle de vie automatique
+
+| Événement | Empreinte |
+|---|---|
+| Réservation `completed` (le client est venu) | Libérée tout de suite |
+| Annulée dans les délais, refusée (`denied`), abandon du paiement | Libérée |
+| Absence ou annulation tardive non prélevée 30 jours après | Libérée (tâche quotidienne), événement `guarantee_expired` |
+
+### 4.7 Traçabilité (D7)
+
+- Table **`booking_guarantees`** : réservation, établissement, statut (`awaiting`, `active`, `unavailable`, `charge_pending`, `charged`, `charge_failed`, `requires_action`, `released`, `expired`), montant par personne figé, politique figée (délai gratuit), compte Stripe, client Stripe, SetupIntent, moyen de paiement, marque et 4 derniers chiffres, PaymentIntent de chaque tentative, montant prélevé, date et auteur de chaque action. **Jamais de numéro de carte.**
+- **`booking_events`** : nouveaux types `guarantee_requested`, `guarantee_saved`, `guarantee_unavailable`, `guarantee_charge_attempted` (auteur, montant, écran), `guarantee_charged`, `guarantee_charge_failed` (code de refus Stripe), `guarantee_payment_link_sent`, `guarantee_released` (auteur ou système, motif), `guarantee_expired`. Nouvelle source `backoffice` à côté de `pos`, `system`, `sms`, `public`.
+- Historique visible sur la fiche de la réservation en caisse et au back-office : « Prélevé 40 € par Marie le 14/12 à 10:12 depuis le back-office ».
+
+### 4.8 Comptabilité — ⏳ point ouvert
+
+Un prélèvement d'empreinte n'est pas une commande : il n'entre pas dans la chaîne fiscale de la caisse. Au lancement : liste des prélèvements au back-office et section à part dans l'export comptable. **Le traitement TVA et la question de son passage par la caisse sont à faire valider par un expert-comptable avant le code de cette partie.**
+
+### 4.9 Sans risque (D5, D10)
+
+| Situation | Ce qui se passe | Restaurant | Équipe |
+|---|---|---|---|
+| Stripe ne répond pas (délai 10 s) ou refuse la création | Réservation acceptée **sans empreinte** (D5), empreinte `unavailable`. | Pastille « Sans empreinte » | Alerte (`guarantee_stripe_unavailable`) |
+| Webhook en retard | La page de retour interroge Stripe via l'API. | — | — |
+| Webhook perdu | La tâche d'expiration interroge Stripe avant d'annuler. | — | Alerte si incohérence |
+| Prélèvement sans réponse | `charge_pending`, réglé par `payment_intent.succeeded` / `payment_intent.payment_failed`, ou relu chez Stripe au bout de 10 min. | « Prélèvement en cours » | Alerte si encore en attente après 1 h |
+| Même événement Stripe reçu deux fois | Traitement idempotent (statut déjà posé = rien). | — | — |
+
+### 4.10 Plus tard
+
+- **Réservation prise par téléphone** : bouton « Demander une empreinte » qui envoie au client un lien (Checkout `mode=setup`) par SMS ou e-mail. La réservation reste confirmée, avec la pastille « Empreinte demandée ».
+- **Acompte** déduit de l'addition : un vrai encaissement, à faire entrer dans la chaîne fiscale.
+- **Empreinte par service** (seulement le samedi soir, par exemple).
+
+---
+
+## 5. Robustesse et alertes (D8, D10)
+
+### 5.1 Existant
+
+- **Requête HTTP** : une panique est rattrapée par `middleware/logging.go` (réponse 500, le serveur continue).
+- **Tâches planifiées** : `cron.Recover` et `cron.SkipIfStillRunning` (`cmd/api/tasks.go`).
+- **Journal** : `diagnostics.Record` écrit dans `diagnostic_events` sans jamais bloquer (`docs/DIAGNOSTIC_EVENTS.md`). **Personne n'est prévenu** : c'est une table, pas une alerte.
+- **Goroutines** : 27 `go func()` dans 16 fichiers, pas toutes protégées — par exemple `mailer.SendAsync`. En Go, une panique dans une goroutine non protégée **arrête toute l'API, pour tous les établissements** ; le `recover` du middleware HTTP ne la voit pas.
+- **Échecs silencieux** : l'échec d'un envoi d'e-mail n'est écrit que par `log.Printf` (`internal/infrastructure/mailer/service.go`).
+
+### 5.2 Règles
+
+1. **Toute goroutine** passe par un lanceur protégé (`safego.Go(name, fn)`) : rattrape la panique, la journalise avec la pile, écrit `panic_recovered` (sévérité `error`) dans `diagnostic_events`. Appliqué aux 27 sites, pas seulement à la réservation.
+2. **Tout appel externe** (Stripe, Brevo, Redis, Google) a un délai maximum et un repli défini. L'échec d'un message (e-mail, SMS) ne fait jamais échouer l'action qui l'a déclenché.
+3. **Idempotence** de chaque tâche et de chaque paiement : un redémarrage ne renvoie pas un message, ne prélève jamais deux fois (modèle `reminder_sent_at`, clés d'idempotence Stripe).
+4. **Échecs rendus visibles** : les échecs d'envoi Brevo (e-mail, SMS), les erreurs de crochet, les replis du moteur de tables et les indisponibilités Stripe écrivent un événement `diagnostic_events`.
+5. **Deux destinataires** :
+   - **le restaurant**, pour ce sur quoi il peut agir : notification et pastille en caisse (« à placer », « sans empreinte », « prélèvement refusé ») ;
+   - **l'équipe WelloResto**, pour ce qu'il faut corriger chez nous : §5.3.
+
+### 5.3 Alerte e-mail à l'équipe (D8)
+
+- **Variable** `OPS_ALERT_EMAIL` (optionnelle : absente, avertissement au démarrage via `config.LogStartupEnv` et aucun e-mail, comme `docs/startup-env-warnings.md`).
+- **Tâche toutes les 15 min** : lit les `diagnostic_events` de sévérité `error` pas encore signalés (`alerted_at` nul), les regroupe par type et établissement (nombre, première et dernière occurrence, un exemple), envoie **un seul e-mail** via le mailer existant, puis pose `alerted_at`.
+- **Pas de répétition** : un même type pour un même établissement n'est pas re-signalé pendant 6 h (les occurrences restent comptées dans le journal).
+- **Rien quand tout va bien.**
+- Un échec d'envoi de l'alerte elle-même reste dans les logs (`alerted_at` non posé, nouvelle tentative au passage suivant).
+
+Exemples d'alertes : moteur de tables en repli, Stripe indisponible, envois Brevo refusés (crédit épuisé, clé invalide), tâche planifiée en échec à chaque passage, panique rattrapée.
+
+---
+
+## 6. Découpage
+
+| Lot | Contenu | Pourquoi dans cet ordre |
+|---|---|---|
+| **A — Robustesse** | `safego` sur les 27 goroutines, échecs Brevo dans `diagnostic_events`, `alerted_at` + tâche d'alerte e-mail, verrou par établissement à la création de réservation (mode `covers`) | Prérequis de tout le reste (D10), petit, sans risque fonctionnel |
+| **B — Client de la réservation** | §2 : caisse qui remplit le client, crochet étendu, liste d'attente, demande d'avis ouverte à la réservation | Petit, effet immédiat sur la fidélité et les avis |
+| **C — Empreinte** | §4, après la réponse de l'expert-comptable pour §4.8 | Le plus attendu commercialement |
+| **D — Tables** | §3, en pilote | Le plus lourd ; s'appuie sur la refonte du plan de salle déjà livrée (obstacles, publication par lot) |
+
+Petits chantiers à part, déjà repérés : envoi de la demande de reconfirmation (`SendReconfirmation`) et délai du rappel réglable ; message après la visite (`SendPostVisit`).
+
+### Migrations prévues (numéros attribués au moment du code, après 235)
+
+`review_requests.booking_id` ; `booking_waitlist.location_id`, `seated_at` ; `table_combinations` ; `booked_location.assigned_by` ; `bookings_settings.table_mode` et réglages d'empreinte ; statut `awaiting_guarantee` et `bookings.late_cancellation` ; `booking_guarantees` ; `diagnostic_events.alerted_at`. Chacune avec son `.down`, le code tolérant leur absence au déploiement (modèle de la migration 182).
+
+---
+
+## 7. Points ouverts
+
+| # | Question | Pour |
+|---|---|---|
+| Q1 | Délai maximum de prélèvement : 30 jours (D4) ? | Ilies |
+| Q2 | Traitement TVA d'un prélèvement d'empreinte, et passage ou non par la caisse (§4.8) | Expert-comptable |
+| Q3 | Mention de la politique d'empreinte dans les CGV de WelloResto (le restaurant fixe sa politique, WelloResto l'exécute) | Ilies |
+
+---
+
+## Sources
+
+- Stripe — [Place a hold on a payment method](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method), [Extended authorization](https://docs.stripe.com/payments/extended-authorization), [Save a card and charge it later](https://docs.stripe.com/payments/cards/save-and-reuse), [The Setup Intents API](https://docs.stripe.com/payments/setup-intents)
+- Zenchef — [Release notes](https://zenchef.com/release-notes), [Payment solutions](https://www.zenchef.com/solution/payment-solutions), [Guest profiles](https://www.zenchef.com/solution/guest-profiles-restaurant), [Reviews](https://www.zenchef.com/solution/reviews-restaurant), [Call AI](https://help.zenchef.com/hc/en-gb/articles/32270919614493-Zenchef-s-Call-AI-Overview-and-Setup)
