@@ -1,6 +1,6 @@
 # Copie des mails et SMS
 
-**Statut : temporaire — à retirer le 15 décembre 2026** (voir [REMINDERS.md](REMINDERS.md)). Aucune variable d'environnement : tout est en constantes dans le code.
+**Statut : temporaire — à retirer le 15 janvier 2027** (prolongée le 2026-12-11, d'abord prévue le 15 décembre 2026) (voir [REMINDERS.md](REMINDERS.md)). Aucune variable d'environnement : tout est en constantes dans le code.
 
 ## Mails (copie cachée)
 
@@ -23,7 +23,7 @@ L'API SMS de Brevo n'a pas de copie cachée : chaque SMS accepté par Brevo déc
 - **Les messages sensibles sont inclus** (OTP par mail et SMS, lien de réinitialisation de mot de passe) : demande explicite « tous les mails / SMS ».
 - **Pas de variable d'environnement** (demande explicite) : un changement ou un retrait passe par le code.
 
-## Retrait (15 décembre 2026)
+## Retrait (15 janvier 2027)
 
 1. Supprimer `brevo_mailer/copy.go` + `copy_test.go` et les trois appels `withCopy(payload, to)` dans `brevo_mailer/service.go`.
 2. Supprimer `brevo_sms/copy.go` + `copy_test.go`, et dans `brevo_sms/service.go` remettre `sendSMSViaBrevo` sous le nom `postSMS` (supprimer le wrapper qui lance `sendCopy`).

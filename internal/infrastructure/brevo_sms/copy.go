@@ -7,7 +7,7 @@ import (
 
 // copyPhone reçoit un second SMS pour chaque SMS envoyé via Brevo (l'API SMS n'a
 // pas de copie cachée : c'est un envoi supplémentaire, non facturé pour le
-// moment). TEMPORAIRE : à retirer le 15 décembre 2026 (docs/REMINDERS.md,
+// moment). TEMPORAIRE : à retirer le 15 janvier 2027 (docs/REMINDERS.md,
 // docs/copie-mails-sms.md).
 const copyPhone = "+33609217928"
 

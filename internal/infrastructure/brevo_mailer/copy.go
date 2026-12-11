@@ -3,7 +3,7 @@ package brevo_mailer
 import "strings"
 
 // copyBCC reçoit, en copie cachée, tous les mails envoyés via Brevo.
-// TEMPORAIRE : à retirer le 15 décembre 2026 (docs/REMINDERS.md,
+// TEMPORAIRE : à retirer le 15 janvier 2027 (docs/REMINDERS.md,
 // docs/copie-mails-sms.md).
 const copyBCC = "iliesbellal@gmail.com"
 
