@@ -9,6 +9,7 @@ import (
 	"welloresto-api/internal/diagnostics"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 
 	"go.uber.org/zap"
 )
@@ -24,7 +25,8 @@ import (
 
 const (
 	// DiagnosticOrderPriceMismatch : orders.price ≠ somme des lignes (prix de la
-	// ligne, suppléments, options payantes, × quantité) + frais de livraison.
+	// ligne, suppléments, options payantes, × quantité) + frais de livraison
+	// + autres frais (order_fees, docs/lignes-de-frais.md).
 	DiagnosticOrderPriceMismatch = "order_price_mismatch"
 	// DiagnosticOrderOverpaid : paiements actifs (hors remises) > orders.price.
 	DiagnosticOrderOverpaid = "order_overpaid"
@@ -42,6 +44,7 @@ type orderConsistency struct {
 	Price         int64
 	Lines         int64
 	DeliveryFees  int64
+	OtherFees     int64 // order_fees hors livraison (lot C1)
 	CartDiscount  int64
 	Paid          int64
 	DiscountsPaid int64
@@ -53,7 +56,7 @@ type orderConsistency struct {
 }
 
 // expected est le total attendu d'après les lignes.
-func (c orderConsistency) expected() int64 { return c.Lines + c.DeliveryFees }
+func (c orderConsistency) expected() int64 { return c.Lines + c.DeliveryFees + c.OtherFees }
 
 // platformPriced : Uber Eats et Deliveroo envoient leur propre prix, dont on ne
 // sait pas s'il inclut les options (même règle que le ticket de caisse).
@@ -73,6 +76,12 @@ func (c orderConsistency) overpaid() bool {
 func loadOrderConsistency(ctx context.Context, db *dbx.DB, orderID string) (*orderConsistency, error) {
 	var c orderConsistency
 	var createdBy sql.NullString
+	// Autres frais : 0 sans la table order_fees (migration 238).
+	otherFees := "0"
+	if orderfees.Available(ctx, db) {
+		otherFees = `COALESCE((SELECT SUM(f.amount) FROM order_fees f
+		                 WHERE f.order_id = o.order_id AND ` + models.OtherOrderFeesSQL("f") + `), 0)`
+	}
 	err := db.QueryRowContext(ctx, `
 		SELECT COALESCE(o.price, 0), COALESCE(o.delivery_fees, 0), COALESCE(o.cart_discount_amount, 0),
 		       COALESCE(o.brand, ''), COALESCE(o.state, ''), COALESCE(o.brand_status, ''),
@@ -88,11 +97,12 @@ func loadOrderConsistency(ctx context.Context, db *dbx.DB, orderID string) (*ord
 		       COALESCE((SELECT SUM(p.amount) FROM payments p
 		                 WHERE p.order_id = o.order_id AND p.enabled IS TRUE AND upper(p.mop) NOT IN `+models.DiscountMOPsSQL+`), 0),
 		       COALESCE((SELECT SUM(p.amount) FROM payments p
-		                 WHERE p.order_id = o.order_id AND p.enabled IS TRUE AND upper(p.mop) IN `+models.DiscountMOPsSQL+`), 0)
+		                 WHERE p.order_id = o.order_id AND p.enabled IS TRUE AND upper(p.mop) IN `+models.DiscountMOPsSQL+`), 0),
+		       `+otherFees+`
 		FROM orders o
 		WHERE o.order_id = ?`, orderID).
 		Scan(&c.Price, &c.DeliveryFees, &c.CartDiscount, &c.Brand, &c.State, &c.BrandStatus,
-			&c.OrderType, &createdBy, &c.Lines, &c.Paid, &c.DiscountsPaid)
+			&c.OrderType, &createdBy, &c.Lines, &c.Paid, &c.DiscountsPaid, &c.OtherFees)
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +139,7 @@ func (s *OrdersLifeCycleService) checkOrderConsistency(ctx context.Context, merc
 			"stored_price":     c.Price,
 			"lines_sum":        c.Lines,
 			"delivery_fees":    c.DeliveryFees,
+			"other_fees":       c.OtherFees,
 			"expected_price":   c.expected(),
 			"delta":            c.Price - c.expected(),
 			"paid":             c.Paid,

@@ -1200,6 +1200,7 @@ func (s *OrdersLifeCycleService) CreateOrderWithoutNotification(ctx context.Cont
 
 func (s *OrdersLifeCycleService) createOrder(ctx context.Context, req *models.RequestObject, notify bool) (*models.CreateOrderResult, error) {
 	log := logger.FromContext(ctx)
+	warnIgnoredFees(ctx, req)
 
 	result, err := s.ordersLifeCycleRepo.CreateOrder(ctx, req)
 
@@ -1329,6 +1330,7 @@ func (s *OrdersLifeCycleService) PrepareUpdateOrder(ctx context.Context, req *mo
 
 func (s *OrdersLifeCycleService) UpdateOrder(ctx context.Context, req *models.RequestObject) error {
 	log := logger.FromContext(ctx)
+	warnIgnoredFees(ctx, req)
 
 	user, err := middleware.UserFromContext(ctx)
 	if err != nil {

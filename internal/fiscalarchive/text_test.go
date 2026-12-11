@@ -1,6 +1,9 @@
 package fiscalarchive
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTextProtectsFormulas(t *testing.T) {
 	for in, want := range map[string]string{
@@ -24,5 +27,20 @@ func TestEuros(t *testing.T) {
 		if got := euros(in); got != want {
 			t.Errorf("euros(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestNotice_FeesFileOnlyWhenPresent(t *testing.T) {
+	without := notice(false)
+	if strings.Contains(without, "frais.csv") || strings.Contains(without, "{frais}") {
+		t.Fatalf("notice sans frais : frais.csv ou marqueur présent")
+	}
+	with := notice(true)
+	if !strings.Contains(with, "- frais.csv :") {
+		t.Fatalf("notice avec frais : frais.csv absent")
+	}
+	if strings.Index(with, "- frais.csv") < strings.Index(with, "- commandes_lignes.csv") ||
+		strings.Index(with, "- frais.csv") > strings.Index(with, "- paiements.csv") {
+		t.Fatalf("frais.csv doit être décrit entre commandes_lignes.csv et paiements.csv")
 	}
 }

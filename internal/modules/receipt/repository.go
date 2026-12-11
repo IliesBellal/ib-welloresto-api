@@ -8,6 +8,7 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/fiscal"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 )
 
 type ReceiptRepository interface {
@@ -154,10 +155,14 @@ func (r *receiptRepository) InsertReceipt(ctx context.Context, receipt *models.R
 //     le prix unitaire de la plateforme inclut ses modificateurs (le compter
 //     deux fois serait pire que l'omettre), voir le brief du lot D ;
 //   - ses suppléments : prix × quantité de l'article, au taux de l'article ;
-//   - les frais de livraison non nuls, à leur propre taux.
+//   - les frais de livraison non nuls, à leur propre taux ;
+//   - les autres frais (order_fees hors livraison, lot C1 de
+//     docs/lignes-de-frais.md), un par ligne, à leur taux ; un frais sans
+//     taux fait échouer l'émission du ticket.
 //
 // Une seule requête (chemin de chaque clôture de vente) ; les parts sont
-// triées par article (article, options, suppléments), puis la livraison.
+// triées par article (article, options, suppléments), puis la livraison et
+// les autres frais.
 func (r *receiptRepository) GetOrderSaleLines(ctx context.Context, orderID string) ([]fiscal.SaleLine, int64, error) {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -167,6 +172,21 @@ func (r *receiptRepository) GetOrderSaleLines(ctx context.Context, orderID strin
 		INNER JOIN products p ON p.product_id = oi.product_id
 		INNER JOIN tva_categories tva ON tva.tva_id = ` + models.OrderItemTVAIDSQL("oi", "o", "p")
 	itemRate := models.OrderItemTVARateSQL("oi", "tva")
+	args := []interface{}{orderID, orderID, orderID, orderID}
+	// Frais autres que la livraison (order_fees, lot C1) : une ligne chacun,
+	// à son taux, après la livraison. LEFT JOIN : un frais sans taux ni
+	// catégorie remonte un taux NULL, refusé ci-dessous.
+	otherFees := ""
+	if orderfees.Available(ctx, db) {
+		otherFees = `
+		UNION ALL
+		SELECT 'X', NULL, 4, f.id::bigint, f.label, 1, f.amount::bigint, ` + models.OrderFeeTVARateSQL("f", "tva_of") + `
+		FROM order_fees f
+		LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+		WHERE f.order_id = ? AND ` + models.OtherOrderFeesSQL("f")
+		args = append(args, orderID)
+	}
+	args = append(args, orderID)
 	rows, err := db.QueryContext(ctx, `
 		SELECT 'A' AS kind, oi.order_item_id AS sort_item, 1 AS sort_kind, 0::bigint AS sort_sub,
 		       COALESCE(p.name, '') AS label, oi.quantity::bigint AS qty, oi.price::bigint AS unit, `+itemRate+` AS rate
@@ -192,11 +212,11 @@ func (r *receiptRepository) GetOrderSaleLines(ctx context.Context, orderID strin
 		SELECT 'F', NULL, 4, 0, 'Frais de livraison', 1, o_fees.delivery_fees::bigint, `+models.DeliveryFeesTVARateSQL("o_fees", "tva_fees")+`
 		FROM orders o_fees
 		INNER JOIN tva_categories tva_fees ON tva_fees.tva_id = -1
-		WHERE o_fees.order_id = ? AND o_fees.delivery_fees <> 0
+		WHERE o_fees.order_id = ? AND o_fees.delivery_fees <> 0`+otherFees+`
 		UNION ALL
 		SELECT 'D', NULL, 5, 0, '', 1, COALESCE(SUM(amount), 0)::bigint, 0 FROM payments
 		WHERE order_id = ? AND enabled = TRUE AND upper(mop) IN `+models.DiscountMOPsSQL+`
-		ORDER BY sort_item NULLS LAST, sort_kind, sort_sub`, orderID, orderID, orderID, orderID, orderID)
+		ORDER BY sort_item NULLS LAST, sort_kind, sort_sub`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("load order sale lines: %w", err)
 	}
@@ -207,11 +227,15 @@ func (r *receiptRepository) GetOrderSaleLines(ctx context.Context, orderID strin
 		var kind, label string
 		var item sql.NullInt64
 		var sortKind, sortSub, qty, unit int64
-		var rate float64
+		var rate sql.NullFloat64
 		if err := rows.Scan(&kind, &item, &sortKind, &sortSub, &label, &qty, &unit, &rate); err != nil {
 			return nil, 0, fmt.Errorf("scan order sale line: %w", err)
 		}
-		l := fiscal.SaleLine{Label: label, Quantity: qty, UnitTTC: unit, Rate: rate}
+		if !rate.Valid {
+			// Jamais un taux 0 par défaut : le ticket n'est pas émis.
+			return nil, 0, fmt.Errorf("load order sale lines: ligne %q (%s) de la commande %s sans taux de TVA", label, kind, orderID)
+		}
+		l := fiscal.SaleLine{Label: label, Quantity: qty, UnitTTC: unit, Rate: rate.Float64}
 		if item.Valid {
 			l.Item = strconv.FormatInt(item.Int64, 10)
 		}
@@ -224,6 +248,8 @@ func (r *receiptRepository) GetOrderSaleLines(ctx context.Context, orderID strin
 			l.Kind = models.SnapshotKindSupplement
 		case "F":
 			l.Kind = models.SnapshotKindDelivery
+		case "X":
+			l.Kind = models.SnapshotKindFee
 		case "D":
 			discount = unit
 			continue

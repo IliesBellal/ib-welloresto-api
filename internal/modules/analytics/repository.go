@@ -11,6 +11,7 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/auth"
+	"welloresto-api/internal/orderfees"
 	"welloresto-api/internal/permission"
 )
 
@@ -519,6 +520,51 @@ const deliveryFeeJoins = `
 // branch's row count proportional to orders that actually paid a delivery
 // fee, not every order in scope.
 const deliveryFeeFilter = " AND o.delivery_fees > 0"
+
+// Frais autres que la livraison (order_fees, lot C1 de docs/lignes-de-frais.md,
+// par exemple les frais de non-présentation) : troisième branche des requêtes
+// de TVA, chacun à son taux (figé sur la ligne, à défaut celui de sa
+// catégorie). Même forme CASE que deliveryFeeHTExpr.
+var otherFeeVATRateExpr = "COALESCE(" + models.OrderFeeTVARateSQL("f", "tva_of") + ", 0)"
+
+var otherFeeHTExpr = `
+	CASE
+		WHEN ` + otherFeeVATRateExpr + ` = 0 THEN f.amount
+		ELSE f.amount * 100.0 / (100.0 + ` + otherFeeVATRateExpr + `)
+	END
+`
+
+var otherFeeJoins = `
+	FROM orders o
+	INNER JOIN order_fees f ON f.order_id = o.order_id AND ` + models.OtherOrderFeesSQL("f") + `
+	LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+`
+
+// otherFeeBranch renvoie la branche UNION ALL des autres frais, dont cols
+// écrit la liste de colonnes à partir des expressions du taux, du TTC et du
+// HT (mêmes colonnes que la branche de la livraison), filtrée par where.
+// Vide sans la table order_fees (migration 238) : l'appelant n'ajoute alors
+// pas les arguments de where une troisième fois.
+func (r *Repository) otherFeeBranch(ctx context.Context, where string, cols func(rate, ttc, ht string) string) string {
+	if !orderfees.Available(ctx, r.db) {
+		return ""
+	}
+	return `
+			UNION ALL
+			SELECT ` + cols(otherFeeVATRateExpr, "f.amount", otherFeeHTExpr) + `
+	` + "\n\t\t" + strings.TrimSpace(otherFeeJoins) + `
+			WHERE ` + where + `
+`
+}
+
+// withOtherFeeArgs ajoute les arguments de la branche des autres frais
+// quand elle est présente.
+func withOtherFeeArgs(allArgs []interface{}, branch string, args []interface{}) []interface{} {
+	if branch == "" {
+		return allArgs
+	}
+	return append(allArgs, args...)
+}
 
 // GetRevenueTotalsHT recomputes HT line-by-line from orders×orderitems×
 // products×tva_categories. It CANNOT come from orders.ht/orders.tva: 100% of
@@ -1211,6 +1257,9 @@ type VATTotals struct {
 // through this second branch, on orders.delivery_fees.
 func (r *Repository) GetVATTotals(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) (VATTotals, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(_, ttc, ht string) string {
+		return ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT COALESCE(SUM(ttc_cents), 0) AS ttc_cents,
 			`+roundToIntExpr("COALESCE(SUM(ht_raw), 0)")+` AS ht_cents
@@ -1222,11 +1271,11 @@ func (r *Repository) GetVATTotals(ctx context.Context, merchantIDs []string, sta
 			UNION ALL
 			SELECT o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	var totals VATTotals
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
@@ -1271,6 +1320,9 @@ func (r *Repository) GetVATTotalsThreePeriods(ctx context.Context, merchantIDs [
 	currentFragment, currentArgs := vatTotalsSelectFragment(current)
 	previousFragment, previousArgs := vatTotalsSelectFragment(previous)
 	previousYearFragment, previousYearArgs := vatTotalsSelectFragment(previousYear)
+	otherFees := r.otherFeeBranch(ctx, scopeWhere, func(_, ttc, ht string) string {
+		return ttc + " AS ttc_cents, " + ht + " AS ht_raw, o.creation_date AS creation_date"
+	})
 
 	query := strings.TrimSpace(`
 		SELECT
@@ -1287,7 +1339,7 @@ func (r *Repository) GetVATTotalsThreePeriods(ctx context.Context, merchantIDs [
 			SELECT o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw,
 				o.creation_date AS creation_date
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + scopeWhere + deliveryFeeFilter + `
+			WHERE ` + scopeWhere + deliveryFeeFilter + otherFees + `
 		) lines
 	`
 
@@ -1295,8 +1347,9 @@ func (r *Repository) GetVATTotalsThreePeriods(ctx context.Context, merchantIDs [
 	args = append(args, currentArgs...)
 	args = append(args, previousArgs...)
 	args = append(args, previousYearArgs...)
-	args = append(args, scopeArgs...) // branch 1 WHERE
-	args = append(args, scopeArgs...) // branch 2 WHERE
+	args = append(args, scopeArgs...)                   // branch 1 WHERE
+	args = append(args, scopeArgs...)                   // branch 2 WHERE
+	args = withOtherFeeArgs(args, otherFees, scopeArgs) // branch 3 WHERE
 
 	err = r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
 		return tx.QueryRowContext(ctx, query, args...).Scan(
@@ -1331,6 +1384,9 @@ type VATRateShare struct {
 // tab groups "how much was taxed at this rate," not "which category".
 func (r *Repository) GetVATByRate(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]VATRateShare, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(rate, ttc, ht string) string {
+		return rate + " AS rate, " + ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT rate, COALESCE(SUM(ttc_cents), 0) AS ttc_cents, COALESCE(SUM(ht_raw), 0) AS ht_raw
 		FROM (
@@ -1342,13 +1398,13 @@ func (r *Repository) GetVATByRate(ctx context.Context, merchantIDs []string, sta
 			UNION ALL
 			SELECT ` + deliveryFeeVATRateExpr + ` AS rate, o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 		GROUP BY rate
 		ORDER BY rate
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	var result []VATRateShare
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
@@ -1389,6 +1445,9 @@ type VATChannelShare struct {
 // plain `orders o` (no orderitems join needed there).
 func (r *Repository) GetVATByChannel(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]VATChannelShare, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(_, ttc, ht string) string {
+		return channelCaseExpr + " AS channel, " + ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT channel, COALESCE(SUM(ttc_cents), 0) AS ttc_cents, COALESCE(SUM(ht_raw), 0) AS ht_raw
 		FROM (
@@ -1400,13 +1459,13 @@ func (r *Repository) GetVATByChannel(ctx context.Context, merchantIDs []string, 
 			UNION ALL
 			SELECT ` + channelCaseExpr + ` AS channel, o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 		GROUP BY channel
 		ORDER BY channel
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	var result []VATChannelShare
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
@@ -1454,6 +1513,9 @@ type VATMerchantTotals struct {
 
 func (r *Repository) GetVATTotalsByMerchant(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]VATMerchantTotals, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(_, ttc, ht string) string {
+		return "o.merchant_id AS merchant_id, " + ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT merchant_id,
 			COALESCE(SUM(ttc_cents), 0) AS ttc_cents,
@@ -1467,13 +1529,13 @@ func (r *Repository) GetVATTotalsByMerchant(ctx context.Context, merchantIDs []s
 			UNION ALL
 			SELECT o.merchant_id AS merchant_id, o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 		GROUP BY merchant_id
 		ORDER BY merchant_id
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	result := make([]VATMerchantTotals, 0, len(merchantIDs))
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
@@ -1509,6 +1571,9 @@ type VATRateShareByMerchant struct {
 
 func (r *Repository) GetVATByRateByMerchant(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]VATRateShareByMerchant, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(rate, ttc, ht string) string {
+		return "o.merchant_id AS merchant_id, " + rate + " AS rate, " + ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT merchant_id, rate, COALESCE(SUM(ttc_cents), 0) AS ttc_cents, COALESCE(SUM(ht_raw), 0) AS ht_raw
 		FROM (
@@ -1520,13 +1585,13 @@ func (r *Repository) GetVATByRateByMerchant(ctx context.Context, merchantIDs []s
 			UNION ALL
 			SELECT o.merchant_id AS merchant_id, ` + deliveryFeeVATRateExpr + ` AS rate, o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 		GROUP BY merchant_id, rate
 		ORDER BY merchant_id, rate
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	var result []VATRateShareByMerchant
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {
@@ -1562,6 +1627,9 @@ type VATChannelShareByMerchant struct {
 
 func (r *Repository) GetVATByChannelByMerchant(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]VATChannelShareByMerchant, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
+	otherFees := r.otherFeeBranch(ctx, where, func(_, ttc, ht string) string {
+		return "o.merchant_id AS merchant_id, " + channelCaseExpr + " AS channel, " + ttc + " AS ttc_cents, " + ht + " AS ht_raw"
+	})
 	query := strings.TrimSpace(`
 		SELECT merchant_id, channel, COALESCE(SUM(ttc_cents), 0) AS ttc_cents, COALESCE(SUM(ht_raw), 0) AS ht_raw
 		FROM (
@@ -1573,13 +1641,13 @@ func (r *Repository) GetVATByChannelByMerchant(ctx context.Context, merchantIDs 
 			UNION ALL
 			SELECT o.merchant_id AS merchant_id, ` + channelCaseExpr + ` AS channel, o.delivery_fees AS ttc_cents, ` + deliveryFeeHTExpr + ` AS ht_raw
 	` + "\n\t\t" + strings.TrimSpace(deliveryFeeJoins) + `
-			WHERE ` + where + deliveryFeeFilter + `
+			WHERE ` + where + deliveryFeeFilter + otherFees + `
 		) lines
 		GROUP BY merchant_id, channel
 		ORDER BY merchant_id, channel
 	`
 
-	allArgs := append(append([]interface{}{}, args...), args...)
+	allArgs := withOtherFeeArgs(append(append([]interface{}{}, args...), args...), otherFees, args)
 
 	var result []VATChannelShareByMerchant
 	err := r.runTx(ctx, func(ctx context.Context, tx *dbx.DB) error {

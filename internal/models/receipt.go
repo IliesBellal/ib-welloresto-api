@@ -36,7 +36,7 @@ type SnapshotItem struct {
 	TaxRate   int64  `json:"tax_rate"` // Taux en points de base (ex: 1000 pour 10%)
 	TaxAmount int64  `json:"tax_amount"`
 
-	Kind     string `json:"kind,omitempty"` // article, option, supplement, livraison, remise
+	Kind     string `json:"kind,omitempty"` // article, option, supplement, livraison, frais, remise
 	TotalTTC int64  `json:"total_ttc,omitempty"`
 	TotalHT  int64  `json:"total_ht,omitempty"`
 	TotalTVA int64  `json:"total_tva,omitempty"`
@@ -50,6 +50,10 @@ const (
 	SnapshotKindSupplement = "supplement"
 	SnapshotKindDelivery   = "livraison"
 	SnapshotKindDiscount   = "remise"
+	// SnapshotKindFee : ligne de frais autre que la livraison (order_fees,
+	// par exemple frais de non-présentation), rendue comme un article sans
+	// quantité.
+	SnapshotKindFee = "frais"
 )
 
 type SnapshotPayment struct {

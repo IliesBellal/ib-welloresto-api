@@ -178,6 +178,31 @@ func TestComputeInvoiceVATBreakdown_MultipleRatesAndDeliveryFeesSumToFrozenTotal
 	}
 }
 
+func TestComputeInvoiceVATBreakdown_NoShowFeeOnly(t *testing.T) {
+	// Commande de non-présentation (lot D) : aucune ligne, un frais de 30 € à
+	// 10 %. Une ligne « frais » de livraison dans Fees n'est pas recomptée.
+	order := &models.Order{
+		OrderType: strPtr(models.OrderTypeIn),
+		Fees: []models.OrderFee{
+			{Type: models.OrderFeeTypeNoShow, Label: "Frais de non-présentation", Amount: 3000, TVARate: floatPtr(10)},
+			{Type: models.OrderFeeTypeDelivery, Amount: 999, TVARate: floatPtr(20)},
+		},
+	}
+	lines := computeInvoiceVATBreakdown(order, nil, 3000, 2727)
+	if len(lines) != 1 {
+		t.Fatalf("computeInvoiceVATBreakdown() = %+v, want 1 line", lines)
+	}
+	if got := lines[0]; got.Rate != 10 || got.TTC != 3000 || got.HT != 2727 || got.TVA != 273 {
+		t.Fatalf("computeInvoiceVATBreakdown() = %+v, want 10%% / TTC 3000 / HT 2727 / TVA 273", got)
+	}
+
+	// Frais sans taux : pas de détail plutôt qu'un détail faux.
+	order.Fees[0].TVARate = nil
+	if lines := computeInvoiceVATBreakdown(order, nil, 3000, 2727); lines != nil {
+		t.Fatalf("frais sans taux : computeInvoiceVATBreakdown() = %+v, want nil", lines)
+	}
+}
+
 func TestComputeInvoiceVATBreakdown_OmittedWhenDataIsInconsistent(t *testing.T) {
 	tests := []struct {
 		name             string

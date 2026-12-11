@@ -49,6 +49,10 @@ type OrderRequest struct {
 	ExpectedPayment             *ExpectedPaymentPayload `json:"expected_payment,omitempty"`
 	Locations                   []OrderLocation       `json:"locations,omitempty"`
 	DeliveryFees                int                   `json:"delivery_fees"`
+	// IgnoredFees : champ « fees » envoyé par un client, jamais enregistré —
+	// seuls le serveur et le calcul du prix créent des lignes de frais
+	// (docs/lignes-de-frais.md §7.2). Lu pour le signaler dans les logs.
+	IgnoredFees                 json.RawMessage       `json:"fees,omitempty"`
 	EstimatedReady              string                `json:"estimated_ready"`
 	DeliveryTravelSeconds       *int                  `json:"delivery_travel_seconds,omitempty"`
 	IsScheduled                 bool                  `json:"is_scheduled"`

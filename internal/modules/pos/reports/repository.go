@@ -7,6 +7,7 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 )
 
 // reportDayKey formate un timestamp en 'YYYY-MM-DD' selon le dialecte.
@@ -46,9 +47,36 @@ func NewReportsRepository(db *sql.DB) *ReportsRepository {
 // GetTVAReportData récupère les données de TVA par jour et par type de livraison.
 // Exclut les commandes closes jamais vendues (models.VoidOrderBrandStatusesSQL :
 // refusées, annulées, livraison avortée), comme pos/accounting.GetTVAData.
+// Frais autres que la livraison (order_fees, docs/lignes-de-frais.md) : chacun
+// à son taux, mêmes filtres que la livraison, si la table existe.
 func (r *ReportsRepository) GetTVAReportData(ctx context.Context, merchantID, dateFrom, dateTo string) ([]TVADayReport, error) {
 	db := dbx.GetDB(ctx, r.database)
 	log := logger.FromContext(ctx)
+
+	args := []interface{}{dateFrom, dateTo, merchantID, dateFrom, dateTo, merchantID}
+	otherFees := ""
+	if orderfees.Available(ctx, db) {
+		otherFees = `
+		UNION ALL
+		SELECT
+			` + reportDayKey("o_of.creation_date") + ` AS report_date,
+			o_of.order_type,
+			COALESCE(tva_of.tva_title, f.label) AS title,
+			COALESCE(` + models.OrderFeeTVARateSQL("f", "tva_of") + `, 0) AS rate,
+			f.amount AS TTC
+		FROM order_fees f
+		INNER JOIN orders o_of ON o_of.order_id = f.order_id
+		LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+		WHERE o_of.creation_date >= ` + reportDayStart() + `
+		  AND o_of.creation_date <= ` + reportDayEnd() + `
+		  AND o_of.merchant_id = ?
+		  AND o_of.brand = 'WELLO_RESTO'
+		  AND o_of.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND upper(o_of.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
+		  AND o_of.state = 'CLOSED'
+		  AND ` + models.OtherOrderFeesSQL("f")
+		args = append(args, dateFrom, dateTo, merchantID)
+	}
 
 	sqlQuery := `
 		SELECT
@@ -90,11 +118,11 @@ func (r *ReportsRepository) GetTVAReportData(ctx context.Context, merchantID, da
 		  AND o_fees.created_by NOT IN ('-1', 'SCANNORDER')
 		  AND upper(o_fees.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
 		  AND o_fees.state = 'CLOSED'
-		  AND o_fees.delivery_fees <> 0
+		  AND o_fees.delivery_fees <> 0` + otherFees + `
 		ORDER BY report_date, order_type, title
 	`
 
-	rows, err := db.QueryContext(ctx, sqlQuery, dateFrom, dateTo, merchantID, dateFrom, dateTo, merchantID)
+	rows, err := db.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		log.Error(fmt.Sprintf("Error fetching TVA report data: %v", err))
 		return nil, err

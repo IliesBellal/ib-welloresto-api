@@ -9,6 +9,7 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 )
 
 // Ventilation TVA d'un registre de caisse (ticket Z), présentée comme Square
@@ -59,7 +60,27 @@ type registerVATCategory struct {
 func (r *CashRegisterRepository) computeRegisterVAT(ctx context.Context, cashRegisterID string) (*registerVATReport, error) {
 	db := dbx.GetDB(ctx, r.database)
 
-	// 1) Parts TTC par commande et par (catégorie, taux).
+	// 1) Parts TTC par commande et par (catégorie, taux). Frais autres que la
+	// livraison (order_fees, docs/lignes-de-frais.md) : une part chacun, à sa
+	// catégorie et à son taux, si la table existe.
+	lineArgs := append(RegisterOrdersArgs(cashRegisterID), RegisterOrdersArgs(cashRegisterID)...)
+	otherFees := ""
+	if orderfees.Available(ctx, db) {
+		otherFees = `
+		UNION ALL
+		SELECT o_of.order_id,
+		       COALESCE(f.tva_id, 0),
+		       COALESCE(` + models.OrderFeeTVARateSQL("f", "tva_of") + `, 0) AS rate,
+		       f.amount AS ttc
+		FROM order_fees f
+		INNER JOIN orders o_of ON o_of.order_id = f.order_id
+		LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+		WHERE ` + RegisterOrdersSQL("o_of") + `
+		  AND o_of.state = 'CLOSED'
+		  AND ` + models.OtherOrderFeesSQL("f") + `
+		  AND upper(o_of.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL
+		lineArgs = append(lineArgs, RegisterOrdersArgs(cashRegisterID)...)
+	}
 	lineRows, err := db.QueryContext(ctx, `
 		SELECT o.order_id,
 		       tva.tva_id,
@@ -88,8 +109,8 @@ func (r *CashRegisterRepository) computeRegisterVAT(ctx context.Context, cashReg
 		WHERE `+RegisterOrdersSQL("o_fees")+`
 		  AND o_fees.state = 'CLOSED'
 		  AND o_fees.delivery_fees <> 0
-		  AND upper(o_fees.brand_status) NOT IN `+models.VoidOrderBrandStatusesSQL+`
-	`, append(RegisterOrdersArgs(cashRegisterID), RegisterOrdersArgs(cashRegisterID)...)...)
+		  AND upper(o_fees.brand_status) NOT IN `+models.VoidOrderBrandStatusesSQL+otherFees+`
+	`, lineArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("register VAT lines: %w", err)
 	}

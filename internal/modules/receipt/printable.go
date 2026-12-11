@@ -63,7 +63,7 @@ type PrintableReceipt struct {
 
 // PrintableLine est une ligne de ticket.
 type PrintableLine struct {
-	Kind         string  `json:"kind"` // article, option, supplement, livraison, remise
+	Kind         string  `json:"kind"` // article, option, supplement, livraison, frais, remise
 	Name         string  `json:"name"`
 	Quantity     int     `json:"quantity"`
 	UnitPriceTTC int64   `json:"unit_price_ttc"`

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"welloresto-api/internal/database/dbx"
+	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 )
 
 // Charges utiles v2, une par chaîne. Elles contiennent les données que le
@@ -158,6 +160,59 @@ type OrderClosurePayload struct {
 	CartDiscountAmount int64              `json:"cart_discount_amount"`
 	DeliveredOn        string             `json:"delivered_on"`
 	Lines              []OrderLinePayload `json:"lines"`
+	// Fees : frais autres que la livraison (order_fees, lot C1 de
+	// docs/lignes-de-frais.md), triés par id ; la livraison reste dans
+	// DeliveryFees. Absent du JSON sans tel frais : l'empreinte d'une commande
+	// sans frais, donc de toute commande d'avant le lot, est inchangée à
+	// l'octet près (HashVersion n'est pas incrémenté).
+	Fees []OrderFeePayload `json:"fees,omitempty"`
+}
+
+// OrderFeePayload est une ligne de frais scellée avec sa commande. TVARate
+// est le taux figé sur la ligne, jamais celui de la catégorie : l'empreinte
+// ne doit pas dépendre d'un taux modifiable.
+type OrderFeePayload struct {
+	ID      int64    `json:"id"`
+	Type    string   `json:"type"`
+	Label   string   `json:"label"`
+	Amount  int64    `json:"amount"`
+	TVARate *float64 `json:"tva_rate"`
+}
+
+// loadOrderFeePayloads lit, en une requête, les frais hors livraison des
+// commandes retenues par where (alias o = orders), par commande. Rien sans
+// la table order_fees (migration 238) : comportement d'avant le lot.
+func loadOrderFeePayloads(ctx context.Context, db *dbx.DB, where string, args ...interface{}) (map[int64][]OrderFeePayload, error) {
+	if !orderfees.Available(ctx, db) {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT f.order_id, f.id, f.fee_type, f.label, f.amount, f.tva_rate
+		FROM order_fees f
+		INNER JOIN orders o ON o.order_id = f.order_id
+		WHERE `+where+` AND `+models.OtherOrderFeesSQL("f")+`
+		ORDER BY f.order_id, f.id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("fiscal: load order fees: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]OrderFeePayload{}
+	for rows.Next() {
+		var orderID int64
+		var f OrderFeePayload
+		var rate sql.NullFloat64
+		if err := rows.Scan(&orderID, &f.ID, &f.Type, &f.Label, &f.Amount, &rate); err != nil {
+			return nil, fmt.Errorf("fiscal: scan order fee: %w", err)
+		}
+		if rate.Valid {
+			f.TVARate = &rate.Float64
+		}
+		out[orderID] = append(out[orderID], f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("fiscal: load order fees: %w", err)
+	}
+	return out, nil
 }
 
 // LoadOrderClosure lit l'en-tête et les lignes d'une commande. deliveredOn est
@@ -225,9 +280,15 @@ func loadOrderClosure(ctx context.Context, db *dbx.DB, orderID string) (OrderClo
 	if err := rows.Err(); err != nil {
 		return OrderClosurePayload{}, fmt.Errorf("fiscal: load order %s: %w", orderID, err)
 	}
+	rows.Close() // libère la connexion (transaction) avant la requête des frais
 	if !found {
 		return OrderClosurePayload{}, fmt.Errorf("fiscal: load order %s: %w", orderID, sql.ErrNoRows)
 	}
+	fees, err := loadOrderFeePayloads(ctx, db, "o.order_id = ?", orderID)
+	if err != nil {
+		return OrderClosurePayload{}, err
+	}
+	p.Fees = fees[p.OrderID]
 	return p, nil
 }
 

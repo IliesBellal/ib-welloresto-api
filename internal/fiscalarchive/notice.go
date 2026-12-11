@@ -7,10 +7,24 @@ import (
 )
 
 // notice est la notice explicative en français jointe à chaque archive
-// (BOI-TVA-DECLA-30-10-30 §230).
-func notice() string {
-	return strings.ReplaceAll(noticeText, "{logiciel}", version.Product+" "+version.Version)
+// (BOI-TVA-DECLA-30-10-30 §230). withFees : l'archive contient frais.csv,
+// décrit alors à sa place ; sans lui, la notice est celle d'avant les lignes
+// de frais, mot pour mot.
+func notice(withFees bool) string {
+	fees := ""
+	if withFees {
+		fees = noticeFees
+	}
+	text := strings.ReplaceAll(noticeText, "{frais}", fees)
+	return strings.ReplaceAll(text, "{logiciel}", version.Product+" "+version.Version)
 }
+
+const noticeFees = `- frais.csv : frais des commandes closes dans la période autres que la
+  livraison (par exemple frais de non-présentation d'une réservation) :
+  commande, frais, type, libellé, montant TTC et taux de TVA figé. Les frais
+  de livraison sont dans la colonne « frais_livraison_centimes » de
+  commandes.csv. Ce fichier n'existe que si la période en compte.
+`
 
 const noticeText = `ARCHIVE FISCALE — NOTICE EXPLICATIVE
 Logiciel de caisse : {logiciel}
@@ -57,7 +71,7 @@ d'empreintes signée tenue par le logiciel.
   leur statut (vente, annulation, refus...), leurs montants et leur canal.
 - commandes_lignes.csv : lignes de ces commandes (articles, options,
   suppléments) telles qu'enregistrées, avec le taux de TVA figé à la vente.
-- paiements.csv : règlements enregistrés dans la période (moyen, montant, type
+{frais}- paiements.csv : règlements enregistrés dans la période (moyen, montant, type
   vente ou remboursement, registre). Un paiement annulé reste présent
   (« actif » = non) : son annulation est tracée dans journal.csv. Le moyen
   ACCOUNT est une commande réglée sur le compte du client (« client_compte »),

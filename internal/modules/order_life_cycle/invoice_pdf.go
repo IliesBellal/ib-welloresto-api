@@ -196,8 +196,8 @@ func formatVATRate(rate float64) string {
 }
 
 // computeInvoiceVATBreakdown ventile les totaux figés du ticket (totalTTC/totalHT) par taux de
-// TVA, au prorata du TTC des lignes de la commande (prix remisé + suppléments) et des frais de
-// livraison. Le taux le plus représenté absorbe les écarts d'arrondi, si bien que la somme des
+// TVA, au prorata du TTC des lignes de la commande (prix remisé + suppléments), des frais de
+// livraison et des autres frais (order.Fees hors livraison, docs/lignes-de-frais.md). Le taux le plus représenté absorbe les écarts d'arrondi, si bien que la somme des
 // lignes égale exactement les totaux du ticket.
 //
 // Renvoie nil — pas de détail imprimé, le total de TVA reste affiché — dès qu'un taux est
@@ -243,6 +243,17 @@ func computeInvoiceVATBreakdown(order *models.Order, deliveryFeesRate *float64, 
 		}
 		weights[*deliveryFeesRate] += *order.DeliveryFees
 	}
+	otherFees := 0
+	for _, fee := range order.Fees {
+		if fee.Type == models.OrderFeeTypeDelivery || fee.Amount <= 0 {
+			continue // la livraison est comptée par DeliveryFees
+		}
+		if fee.TVARate == nil {
+			return nil
+		}
+		weights[*fee.TVARate] += fee.Amount
+		otherFees++
+	}
 
 	var weightSum int64
 	rates := make([]float64, 0, len(weights))
@@ -281,7 +292,7 @@ func computeInvoiceVATBreakdown(order *models.Order, deliveryFeesRate *float64, 
 		return nil
 	}
 	// Tolérance : un arrondi au centime par ligne de commande dans le HT d'origine.
-	tolerance := int64(len(order.Products)) + 1
+	tolerance := int64(len(order.Products)+otherFees) + 1
 	if diff := mainHT - invoiceHTFromTTC(mainTTC, mainRate); diff > tolerance || diff < -tolerance {
 		return nil
 	}

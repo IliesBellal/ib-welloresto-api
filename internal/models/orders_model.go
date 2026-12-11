@@ -389,6 +389,12 @@ type Order struct {
 	DeliveryArrivalAt     *int             `json:"delivery_arrival_at"`
 	MerchantApproval      string           `json:"merchant_approval"`
 	DeliveryFees          *int64           `json:"delivery_fees"`
+	// Fees : lignes de frais de la commande (order_fees, triées par id),
+	// toujours un tableau dans les commandes lues par l'API. Lot C1 : la
+	// livraison n'y est pas encore, elle reste dans DeliveryFees ; afficher
+	// DeliveryFees puis chaque frais dont le type n'est pas « delivery »
+	// (docs/lignes-de-frais.md §7.1).
+	Fees                  []OrderFee       `json:"fees"`
 	Customer              *Customer        `json:"customer"`
 	Comment               *string          `json:"comment,omitempty"`
 	Payments              []Payment        `json:"payments"`

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Remplacer le champ unique `orders.delivery_fees` par des **lignes de frais** (table `order_fees`), chacune avec son libellé, son montant et son taux de TVA |
-| **Statut** | Plan final du 2026-12-11, prêt à coder. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0) |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0). **C1 codé le 2026-12-11** (API, caisse, back-office ; choix faits en codant : §12) ; migration 238 à jouer sur staging pour finir les tests de C1. C2 à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot C) |
 | **Dépôts touchés** | `ib-welloresto-api` (l'essentiel), `wello_resto_flutter` et `wello-back-office` (affichage, facultatif dans ce lot) |
 | **Bloque** | Lot D (empreinte), qui n'a besoin que de C1 : la dernière étape du prélèvement crée une commande avec une ligne de frais `no_show` |
@@ -372,6 +372,8 @@ Critère d'acceptation de C1 : migration + code C1 → `cmd/verify_fiscal --all`
 | Q1 | ~~Taux de TVA des frais de livraison~~ : **catégorie -1** (décision d'Ilies, 2026-12-11, conforme à `docs/TVA_FIGEE_LIGNES_COMMANDE.md`). Le calcul du prix (`applyDeliveryRules`) prenait le taux le plus élevé du panier ; C2 l'aligne sur la catégorie -1 (§3.2, test 9). | — |
 | Q2 | ~~Autres types de frais~~ : pas besoin pour l'instant (Ilies, 2026-12-11). | — |
 | Q3 | Supprimer `orders.delivery_fees` quand tous les fronts lisent `fees` (pas avant la migration de l'empreinte fiscale vers `fees`, qui demanderait une version de format). | Plus tard |
+| Q4 | Une commande de non-présentation ne doit pas pouvoir être modifiée : l'API enregistre le total envoyé par la caisse, et le calcul du prix (§7.3) ignore les frais. Une modification ramènerait donc son total à 0. Depuis C1, la garde de total de la caisse (`OrderTotalGuard`) compte les frais et refuse un tel enregistrement ; côté API, la modification ou la réouverture d'une commande portant une ligne `no_show` est à refuser dans le lot D. | Lot D |
+| Q5 | Libellé de compte des lignes `no_show` dans l'export comptable : C1 prend le titre de la catégorie de TVA (`tva_title` de la catégorie -2, créée par le lot D), sinon le libellé de la ligne. À confirmer par Ilies au lot D (§6). | Lot D |
 
 ---
 
@@ -389,18 +391,18 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 
 **C1**
 
-- [ ] Migration `order_fees` `.up` / `.down` (table seule).
-- [ ] `models.OrderFee`, `OrderFeeTVARateSQL`, `SnapshotKindFee`.
-- [ ] `insertOrderFee` (types autres que `delivery`, taux figé obligatoire).
-- [ ] `OrderClosurePayload.Fees` (`omitempty`, hors `delivery`), dans `loadOrderClosure` **et** `loadDayOrderClosures` ; `HashVersion` inchangé.
-- [ ] Ticket : livraison inchangée, plus une ligne par frais d'un autre type.
-- [ ] Facture PDF, contrôle de cohérence, rapport de caisse, export comptable, rapports, analyses : `delivery_fees` plus les lignes autres que `delivery`.
-- [ ] DTO API : `fees`.
-- [ ] Archive : `frais.csv` facultatif, `verify.go`, `notice.go`.
-- [ ] Tolérance à la table absente.
-- [ ] Fronts (§10), avant la mise en service du lot D.
-- [ ] Tests §8 de C1.
-- [ ] `docs/decisions.md` : une entrée datée du jour du code.
+- [x] Migration `order_fees` `.up` / `.down` (table seule) : `238_order_fees`.
+- [x] `models.OrderFee`, `OrderFeeTVARateSQL`, `SnapshotKindFee`.
+- [x] `insertOrderFee` (types autres que `delivery`, taux figé obligatoire) : `InsertOrderFee`, §12.
+- [x] `OrderClosurePayload.Fees` (`omitempty`, hors `delivery`), dans `loadOrderClosure` **et** `loadDayOrderClosures` ; `HashVersion` inchangé.
+- [x] Ticket : livraison inchangée, plus une ligne par frais d'un autre type.
+- [x] Facture PDF, contrôle de cohérence, rapport de caisse, export comptable, rapports, analyses : `delivery_fees` plus les lignes autres que `delivery`.
+- [x] DTO API : `fees`.
+- [x] Archive : `frais.csv` facultatif, `verify.go` (inchangé, déjà générique), `notice.go`.
+- [x] Tolérance à la table absente.
+- [x] Fronts (§10), avant la mise en service du lot D.
+- [ ] Tests §8 de C1 : écrits ; passés sans la table (anciens chemins, test 8) ; les assertions avec la table attendent la migration 238 sur staging.
+- [x] `docs/decisions.md` : une entrée datée du jour du code.
 
 **C2**
 
@@ -415,3 +417,41 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 - [ ] Tests §8, dont la comparaison avant/après au centime.
 - [ ] `docs/decisions.md` : une entrée datée du jour du code.
 - [ ] Après déploiement : `--apply`, `--check` à 0, `cmd/verify_fiscal --all`.
+
+---
+
+## 12. Implémentation C1 (2026-12-11)
+
+### 12.1 Ce qui a été codé
+
+| Où | Quoi |
+|---|---|
+| `migrations/todo/238_order_fees.up.sql` / `.down.sql` | Table `order_fees` (§3.1), index sur `order_id` et `(merchant_id, fee_type)`. À jouer avant le code ; sans elle, l'API fonctionne comme avant. |
+| `internal/models/order_fees.go` | `OrderFee`, `OrderFeeTypeDelivery`, `OrderFeeTypeNoShow`, `OrderFeeTVARateSQL(fee, cat)` (`COALESCE(f.tva_rate, cat.tva_rate)`), `OtherOrderFeesSQL(alias)` (`fee_type <> 'delivery'`), partagés par tous les lecteurs. |
+| `internal/orderfees` | `Available(ctx, db)` : la table existe-t-elle ? (§12.2, point 1). |
+| `order_life_cycle/order_fees.go` | `InsertOrderFee` (écriture, lot D) et `warnIgnoredFees` (§7.2). |
+| `receipt/repository.go` | `GetOrderSaleLines` : une ligne de genre `frais` par ligne autre que `delivery`, après la livraison. |
+| `fiscal/payloads.go`, `fiscal/closures.go` | `OrderClosurePayload.Fees`, chargé en une requête dans `loadOrderClosure` et dans `loadDayOrderClosures`. |
+| `order_consistency.go`, `invoice_pdf.go`, `cash_registers/register_vat.go`, `pos/accounting/repository.go`, `pos/reports/repository.go`, `analytics/repository.go` (7 fonctions, une branche partagée `otherFeeBranch`) | Les lignes autres que `delivery` s'ajoutent à `delivery_fees`, chacune à son taux. |
+| `orders/orders_fetcher_builder.go`, `models/orders_model.go` | `fees` dans chaque commande renvoyée, chargé en une requête pour toute la page, jamais `null`. |
+| `fiscalarchive/build.go`, `notice.go` | `frais.csv` seulement s'il a des lignes ; la notice ne le décrit que dans ce cas. |
+| Caisse (`wello_resto_flutter`) | `OrderFeeResponse` (lecture tolérante), `OrderFeeDto`, `OrderDto.fees` ; historique et ticket : livraison puis une ligne par frais autre que `delivery` ; ligne `frais` du ticket figé sans quantité ; `OrderTotalGuard` compte les frais. |
+| Back-office (`wello-back-office-staging`) | Type `OrderFee`, `Order.fees?` ; `src/lib/orderFees.ts` (`extraOrderFees`, `orderFeeLabel`) ; une ligne par frais dans le détail de l'historique des commandes. |
+
+### 12.2 Choix faits en codant (non prévus par la fiche)
+
+1. **Table absente** : au lieu d'attraper l'erreur SQL de chaque lecteur, `orderfees.Available` vérifie `to_regclass('order_fees')` avant de construire la requête. Chaque lecteur garde ainsi son ancien SQL mot pour mot tant que la table n'existe pas. Une table vue est mémorisée pour toujours ; une table absente est revérifiée au plus une fois par minute (la migration jouée est prise en compte sans redémarrage). L'absence enregistre une seule fois `order_fees_table_missing` (`error`) ; une erreur de vérification n'est pas mémorisée et compte comme « absente ».
+2. **Empreinte** : `OrderFeePayload.TVARate` est le taux **figé de la ligne** (`*float64`, `null` s'il n'y en a pas), jamais celui de la catégorie : l'empreinte ne doit pas changer si la catégorie change. Ligne sans frais : JSON identique, octet pour octet, à celui d'avant (test `order_fees_payload_test.go`).
+3. **Taux absent** : le ticket refuse une ligne sans taux (erreur explicite, §5.2). Les lecteurs agrégés (Z, export comptable, rapports, analyses) lisent `COALESCE(taux, 0)` pour ne jamais faire échouer un rapport ; un tel cas ne peut venir que d'une écriture hors `InsertOrderFee`, qui refuse une ligne sans taux.
+4. **`InsertOrderFee`** est exportée (le lot D l'appelle depuis un autre paquet) et renvoie l'identifiant de la ligne. Elle verrouille la commande (`FOR UPDATE`), et refuse une commande d'un autre établissement (`ErrNotFound`) ou déjà close (`ErrOrderClosed`) : le lot D pose la ligne avant de clore la commande. Table absente : `ErrOrderFeesMissing`.
+5. **DTO** : `fees` contient toutes les lignes de `order_fees`, livraison comprise s'il y en avait (aucune en C1). La règle des fronts (afficher `delivery_fees`, puis les frais autres que `delivery`) reste juste après C2.
+6. **Entrée** : un champ `fees` envoyé à la création ou à la modification d'une commande est lu dans `OrderRequest.IgnoredFees` et seulement journalisé (`Warn`), jamais enregistré.
+7. **Archive** : colonnes de `frais.csv` en français, comme les autres fichiers de l'archive : `commande;frais;type;libelle;montant_centimes;taux_tva_fige;date_locale;date_utc`. Sans ligne de frais dans la période, l'archive et sa notice sont identiques à celles d'avant le lot.
+8. **Caisse** : DTO écrits à la main, comme le reste de `lib/data/api/responses` (pas de `json_serializable`). Un élément de `fees` illisible ou sans montant est ignoré : une ligne abîmée ne doit jamais empêcher l'affichage d'une commande. La garde de total de la caisse compte les frais : une commande de non-présentation est cohérente, et une modification qui ramènerait son total à 0 est refusée (§9, Q4).
+9. **Rapport de caisse** : une ligne à la catégorie -2 entre dans le total et dans la répartition des remises, mais la catégorie ne s'affiche dans la ventilation qu'une fois ajoutée aux catégories affichées par le lot D (`docs/reservation-empreinte.md`, `register_vat.go`). Rien ne s'affiche à tort d'ici là : aucune ligne de ce type n'existe avant le lot D.
+10. **Tests existants corrigés en chemin** : `archive_postgres_integration_test.go` comptait 11 fichiers au lieu de 12 depuis l'ajout de `comptes_clients.csv` (il échouait déjà avant le lot) ; le scénario S28 des tests du cycle de vie vérifie aussi le lien rétabli par le lot B (`docs/tests-cycle-de-vie-commande.md`, A12).
+
+### 12.3 Tests
+
+- Unitaires (sans base) : `orderfees/available_test.go`, `receipt/sale_lines_fees_test.go`, `fiscal/order_fees_payload_test.go`, `order_life_cycle/order_fees_test.go`, cas ajoutés dans `order_consistency_test.go`, `invoice_pdf_test.go` et `fiscalarchive/text_test.go`. Caisse : `test/models/order_fees_test.dart` (lecture, garde de total, ticket, ticket figé). Back-office : `src/lib/orderFees.test.ts`.
+- Postgres (`-tags postgres_integration`) : `orderfees/readers_postgres_integration_test.go` (tous les lecteurs, avant et avec une ligne `no_show` ; écriture ; ticket réel ; archive ; ligne sans taux), `cash_registers/order_fees_postgres_integration_test.go`, `pos/accounting/order_fees_postgres_integration_test.go`, `order_life_cycle/order_fees_postgres_integration_test.go`. Sans la table, ils vérifient l'ancien comportement (test 8) puis s'arrêtent (`SKIP`) ; avec la table, ils comparent chaque lecteur avant et après l'ajout d'une ligne.

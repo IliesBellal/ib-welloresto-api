@@ -189,8 +189,9 @@ func TestFiscalArchive_Postgres(t *testing.T) {
 		t.Fatalf("archive row: %+v", a)
 	}
 
-	// Contenu : 9 CSV, notice, manifeste ; chaque empreinte du manifeste se
-	// recalcule.
+	// Contenu : 10 CSV (dont comptes_clients.csv ; pas de frais.csv sans frais
+	// autre que la livraison), notice, manifeste ; chaque empreinte du
+	// manifeste se recalcule.
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		t.Fatal(err)
@@ -202,14 +203,14 @@ func TestFiscalArchive_Postgres(t *testing.T) {
 		rc.Close()
 		files[f.Name] = b
 	}
-	if len(files) != 11 {
-		t.Fatalf("expected 11 files, got %d", len(files))
+	if len(files) != 12 {
+		t.Fatalf("expected 12 files, got %d", len(files))
 	}
 	var manifest Manifest
 	if err := json.Unmarshal(files["MANIFEST.json"], &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(files["MANIFEST.json"])) != a.ManifestSHA256 || len(manifest.Fichiers) != 10 {
+	if fmt.Sprintf("%x", sha256.Sum256(files["MANIFEST.json"])) != a.ManifestSHA256 || len(manifest.Fichiers) != 11 {
 		t.Fatalf("manifest: %+v", manifest)
 	}
 	for _, mf := range manifest.Fichiers {
@@ -260,7 +261,7 @@ func TestFiscalArchive_Postgres(t *testing.T) {
 	// clôtures journalières recalculées depuis les tickets, mois = somme des
 	// jours.
 	report, err := Verify(zipBytes)
-	if err != nil || !report.OK() || report.Files != 10 || report.Tickets != 3 || report.Days != 30 || report.Months != 1 {
+	if err != nil || !report.OK() || report.Files != 11 || report.Tickets != 3 || report.Days != 30 || report.Months != 1 {
 		t.Fatalf("Verify(September) = (%+v, %v)", report, err)
 	}
 	// Archive retouchée : un montant de ticket modifié dans tickets.csv.

@@ -18,6 +18,7 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/fiscal"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/orderfees"
 	"welloresto-api/internal/version"
 )
 
@@ -84,13 +85,13 @@ func Build(ctx context.Context, database *sql.DB, merchantID string, start, end 
 	b.zw = zip.NewWriter(&buf)
 	b.generatedAt = generatedAt
 
-	steps := []func() error{b.tickets, b.orders, b.orderLines, b.payments, b.accountOperations, b.journal, b.closures, b.registers}
+	steps := []func() error{b.tickets, b.orders, b.orderLines, b.orderFees, b.payments, b.accountOperations, b.journal, b.closures, b.registers}
 	for _, step := range steps {
 		if err := step(); err != nil {
 			return nil, err
 		}
 	}
-	if err := b.addFile("NOTICE.txt", []byte(notice()), 0); err != nil {
+	if err := b.addFile("NOTICE.txt", []byte(notice(b.hasFees)), 0); err != nil {
 		return nil, err
 	}
 
@@ -267,6 +268,7 @@ type builder struct {
 	open             []*csvFile
 	manifest         []ManifestFile
 	err              error
+	hasFees          bool // frais.csv présent (décrit alors dans la notice)
 }
 
 func (b *builder) local(t time.Time) string { return t.In(b.loc).Format("2006-01-02 15:04:05") }
@@ -438,6 +440,55 @@ func (b *builder) orderLines() error {
 			unit, catalog, strings.Replace(tvaRate, ".", ",", 1), discount)
 	}
 	return b.finish(rows.Err())
+}
+
+// orderFees écrit frais.csv : les frais autres que la livraison des
+// commandes closes de la période (order_fees, docs/lignes-de-frais.md), la
+// livraison restant dans la colonne frais_livraison_centimes de
+// commandes.csv. Fichier créé seulement s'il a des lignes : l'archive d'une
+// période sans tel frais (toutes celles d'avant le lot) ne change pas. Rien
+// sans la table order_fees (migration 238).
+func (b *builder) orderFees() error {
+	if !orderfees.Available(b.ctx, b.db) {
+		return nil
+	}
+	rows, err := b.db.QueryContext(b.ctx, `
+		SELECT f.order_id, f.id, f.fee_type, f.label, f.amount, COALESCE(f.tva_rate::text, ''), f.created_at
+		FROM order_fees f
+		WHERE f.order_id IN (`+closedOrdersSQL+`) AND `+models.OtherOrderFeesSQL("f")+`
+		ORDER BY f.order_id, f.id`, b.merchantID, b.from, b.to)
+	if err != nil {
+		return fmt.Errorf("fiscalarchive: order fees: %w", err)
+	}
+	type feeRow struct {
+		order, id, amount int64
+		typ, label, rate  string
+		createdAt         time.Time
+	}
+	var fees []feeRow
+	for rows.Next() {
+		var r feeRow
+		if err := rows.Scan(&r.order, &r.id, &r.typ, &r.label, &r.amount, &r.rate, &r.createdAt); err != nil {
+			rows.Close()
+			return fmt.Errorf("fiscalarchive: order fees: %w", err)
+		}
+		fees = append(fees, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("fiscalarchive: order fees: %w", err)
+	}
+	if len(fees) == 0 {
+		return nil
+	}
+	b.hasFees = true
+	f := b.buffered("frais.csv", "commande", "frais", "type", "libelle", "montant_centimes", "taux_tva_fige",
+		"date_locale", "date_utc")
+	for _, r := range fees {
+		f.row(strconv.FormatInt(r.order, 10), strconv.FormatInt(r.id, 10), r.typ, text(r.label), cents(r.amount),
+			strings.Replace(r.rate, ".", ",", 1), b.local(r.createdAt), utc(r.createdAt))
+	}
+	return b.finish(nil)
 }
 
 func (b *builder) payments() error {

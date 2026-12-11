@@ -12,6 +12,7 @@ import (
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/deliveryzone"
+	"welloresto-api/internal/orderfees"
 
 	"go.uber.org/zap"
 )
@@ -459,6 +460,48 @@ func (r *OrdersFetcher) FetchAndBuildOrders(ctx context.Context, merchantID stri
 					OperationType: operationType.String,
 				},
 			)
+		}
+	}
+
+	// --- 6bis. FRAIS (order_fees, docs/lignes-de-frais.md) ---
+	// Une requête pour toutes les commandes lues ; rien sans la table
+	// (migration 238).
+	feesByOrderID := map[string][]models.OrderFee{}
+	if orderfees.Available(ctx, db) {
+		step := "fees"
+		q := `
+		SELECT f.order_id, f.id, f.fee_type, f.label, f.amount, f.tva_id,
+		       ` + models.OrderFeeTVARateSQL("f", "tva_of") + `
+		FROM orders o
+		INNER JOIN order_fees f ON f.order_id = o.order_id
+		LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+		WHERE o.merchant_id = ? ` + whereFilters.SQL + `
+		ORDER BY f.order_id, f.id`
+
+		rows, err := runQuery(step, q, filteredArgs()...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var orderID string
+			var fee models.OrderFee
+			var tvaID sql.NullInt64
+			var tvaRate sql.NullFloat64
+			if err := rows.Scan(&orderID, &fee.ID, &fee.Type, &fee.Label, &fee.Amount, &tvaID, &tvaRate); err != nil {
+				return nil, err
+			}
+			if tvaID.Valid {
+				id := int(tvaID.Int64)
+				fee.TVAID = &id
+			}
+			if tvaRate.Valid {
+				fee.TVARate = &tvaRate.Float64
+			}
+			feesByOrderID[orderID] = append(feesByOrderID[orderID], fee)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("%s rows error: %w", step, err)
 		}
 	}
 
@@ -987,6 +1030,11 @@ func (r *OrdersFetcher) FetchAndBuildOrders(ctx context.Context, merchantID stri
 				ord.Location = []models.Location{}
 			}
 			ord.Cancellation = cancellationsByOrderID[orderID.String]
+			if fees, ok := feesByOrderID[orderID.String]; ok {
+				ord.Fees = fees
+			} else {
+				ord.Fees = []models.OrderFee{}
+			}
 
 			orders = append(orders, ord)
 		}

@@ -206,7 +206,7 @@ message d'erreur venu d'un service externe, passer par `diagnostics.SafeError(er
 | `email_send_failed` | error, **warn si Brevo répond 400** (adresse invalide saisie par le client) | `brevo_mailer` : envoi asynchrone échoué (`subject_id` = gabarit, `data` : étape `render`/`send`, statut HTTP, erreur masquée) |
 | `sms_send_failed` | error, **warn si 400** (numéro invalide) | `brevo_sms` et `merchantsms` (envoi asynchrone ; `merchant_id` quand il est connu) |
 | `stripe_async_failed` | error | `infrastructure/stripe` : capture, annulation ou remboursement lancé en arrière-plan échoué (`subject_id` = PaymentIntent ou charge, `data.operation`) |
-| `order_fees_table_missing` | error | lot C (à venir) |
+| `order_fees_table_missing` | error | `internal/orderfees` : la table `order_fees` (migration 238) est absente ; les lecteurs gardent leur ancien calcul et l'écriture des frais (lot D) est refusée. Écrit une fois par démarrage (`subject_type` = `migration`, `subject_id` = `238_order_fees`). Action : jouer la migration |
 | `booking_hook_failed` | error | `order_life_cycle` : la commande est enregistrée mais son lien avec la réservation de sa table (et le client de celle-ci) n'a pas pu être posé, panique comprise (`subject_id` = commande, `data.stage` = `create`/`update`, erreur masquée) |
 | `guarantee_*` | error | lot D (à venir) |
 | `booking_table_engine_failed`, `table_combinations_failed` | error | lot E (à venir) |

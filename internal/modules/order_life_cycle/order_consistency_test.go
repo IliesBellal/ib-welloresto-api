@@ -27,6 +27,7 @@ func TestOrderConsistency_Cases(t *testing.T) {
 	}{
 		{"cohérente", orderConsistency{Price: 870, Lines: 870, Paid: 870, Brand: models.BrandWelloResto}, false, false},
 		{"livraison comptée", orderConsistency{Price: 1170, Lines: 870, DeliveryFees: 300, Brand: models.BrandWelloResto}, false, false},
+		{"frais de non-présentation comptés", orderConsistency{Price: 3000, OtherFees: 3000, Paid: 3000, Brand: models.BrandWelloResto}, false, false},
 		{"total trop haut", orderConsistency{Price: 2070, Lines: 870, Brand: models.BrandWelloResto}, true, false},
 		{"total trop bas", orderConsistency{Price: 500, Lines: 870, Brand: models.BrandWelloResto}, true, false},
 		{"trop-perçu", orderConsistency{Price: 870, Lines: 870, Paid: 1000, Brand: models.BrandWelloResto}, false, true},

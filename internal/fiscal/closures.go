@@ -499,7 +499,21 @@ func loadDayOrderClosures(ctx context.Context, d *dbx.DB, merchantID string, fro
 		cur := &out[len(out)-1].payload
 		cur.Lines = append(cur.Lines, l)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // libère la connexion (transaction) avant la requête des frais
+	// Frais hors livraison, même forme que LoadOrderClosure, en une requête.
+	fees, err := loadOrderFeePayloads(ctx, d,
+		"o.merchant_id = ? AND o.state = 'CLOSED' AND o.delivered_on >= ? AND o.delivered_on < ?",
+		merchantID, from.UTC(), to.UTC())
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].payload.Fees = fees[out[i].payload.OrderID]
+	}
+	return out, nil
 }
 
 // ComputeOpening : tickets de l'établissement antérieurs à son premier jour

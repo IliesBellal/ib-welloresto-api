@@ -12,6 +12,7 @@ import (
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
 	cashregisters "welloresto-api/internal/modules/cash_registers"
+	"welloresto-api/internal/orderfees"
 )
 
 // acctCastChar caste une expression en texte selon le dialecte (jointures
@@ -275,8 +276,9 @@ func (s orderScope) predicate(alias string) (string, []interface{}) {
 
 // GetOrderVATLines renvoie, pour chaque commande du périmètre sur
 // [from, toExclusive[, ses parts TTC par catégorie de TVA : chaque ligne
-// (prix + suppléments) × quantité, et les frais de livraison non nuls à leur
-// propre taux. Catégorie et taux lus en priorité sur la ligne (TVA figée à la
+// (prix + suppléments) × quantité, les frais de livraison non nuls à leur
+// propre taux, et les autres frais (order_fees hors livraison,
+// docs/lignes-de-frais.md) chacun à son taux, si la table existe. Catégorie et taux lus en priorité sur la ligne (TVA figée à la
 // vente, migration 164). Commandes closes uniquement, hors commandes jamais
 // vendues (models.VoidOrderBrandStatusesSQL : refusées, annulées, livraison
 // avortée), ancrées sur leur date de création. Les catégories masquées du
@@ -291,6 +293,32 @@ func (r *AccountingRepository) GetOrderVATLines(ctx context.Context, merchantID 
 	toParam := acctUTCParam(toExclusive)
 	itemsScope, itemsScopeArgs := scope.predicate("o")
 	feesScope, feesScopeArgs := scope.predicate("o_fees")
+
+	otherFees := ""
+	var otherFeesArgs []interface{}
+	if orderfees.Available(ctx, db) {
+		otherScope, otherScopeArgs := scope.predicate("o_of")
+		otherFees = `
+		UNION ALL
+		SELECT
+			o_of.order_id,
+			COALESCE(tva_of.tva_title, f.label) AS title,
+			COALESCE(` + models.OrderFeeTVARateSQL("f", "tva_of") + `, 0) AS rate,
+			TRUE AS reported,
+			COALESCE(o_of.order_source, '') AS source,
+			LOWER(COALESCE(o_of.order_type, '')) AS order_type,
+			f.amount AS ttc
+		FROM order_fees f
+		INNER JOIN orders o_of ON o_of.order_id = f.order_id
+		LEFT JOIN tva_categories tva_of ON tva_of.tva_id = f.tva_id
+		WHERE o_of.creation_date >= ?
+		  AND o_of.creation_date < ?
+		  AND o_of.merchant_id = ?
+		  AND o_of.state = 'CLOSED'
+		  AND ` + models.OtherOrderFeesSQL("f") + `
+		  AND upper(o_of.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + otherScope
+		otherFeesArgs = append([]interface{}{fromParam, toParam, merchantID}, otherScopeArgs...)
+	}
 
 	sqlQuery := `
 		SELECT
@@ -332,13 +360,14 @@ func (r *AccountingRepository) GetOrderVATLines(ctx context.Context, merchantID 
 		  AND o_fees.merchant_id = ?
 		  AND o_fees.state = 'CLOSED'
 		  AND o_fees.delivery_fees <> 0
-		  AND upper(o_fees.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + feesScope + `
+		  AND upper(o_fees.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + feesScope + otherFees + `
 	`
 
 	args := []interface{}{fromParam, toParam, merchantID}
 	args = append(args, itemsScopeArgs...)
 	args = append(args, fromParam, toParam, merchantID)
 	args = append(args, feesScopeArgs...)
+	args = append(args, otherFeesArgs...)
 
 	rows, err := db.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
