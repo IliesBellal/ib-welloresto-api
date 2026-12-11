@@ -1,0 +1,554 @@
+# Empreinte bancaire des réservations (lot D)
+
+| | |
+|---|---|
+| **Objet** | Demander une carte bancaire à la réservation en ligne, et permettre au restaurant de prélever des frais en cas d'absence ou d'annulation tardive, ou de libérer la carte |
+| **Statut** | Plan final du 2026-12-11, prêt à coder. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15) |
+| **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot D, §4) |
+| **Dépôts touchés** | `ib-welloresto-api`, `luxury-table-booking` (site de réservation), `wello_resto_flutter` (caisse), `wello-back-office` |
+| **Prérequis** | Lot A (robustesse, alertes). **Lot C1 (lignes de frais : table et lecteurs) codé et recetté** avant de recetter le prélèvement (§14) ; le reste du lot peut être codé en parallèle |
+
+---
+
+## 0. Comment lire cette fiche
+
+- Écrite pour être codée par une autre session. Chemins et lignes du 2026-12-11 : si une ligne a bougé, chercher la fonction.
+- Montants **en centimes**, devise **EUR**.
+- Tout appel Stripe se fait **sur le compte connecté** de l'établissement (en-tête `Stripe-Account`, `params.SetStripeAccount(acct)` dans stripe-go), avec un délai de 10 s (lot A).
+- Modèle de code à suivre : `internal/infrastructure/stripe/checkout_pos_qr.go` (stripe-go **v84**) et `internal/webhook/stripe/pos_qr.go` (aiguillage d'un canal par métadonnée).
+
+---
+
+## 1. Décisions
+
+| # | Décision |
+|---|---|
+| D2 | L'empreinte est une **carte enregistrée** (Stripe SetupIntent), pas un montant bloqué. |
+| D3 | Le prélèvement est **manuel**, depuis la caisse ou le back-office, possible **plusieurs jours après** le service. Jamais automatique. |
+| D4 | Délai maximum : **7 jours après l'heure de la réservation** (décision d'Ilies, 2026-12-11). Au-delà, la carte est libérée. Constante dans le code (`GuaranteeChargeWindow = 7 * 24 * time.Hour`), pas un réglage. |
+| D5 | Stripe indisponible à la réservation → réservation **acceptée sans empreinte**, signalée en caisse, alerte à l'équipe. |
+| D6 | **Aucune commission** WelloResto (pas d'`application_fee_amount`). |
+| D7 | **Pas de permission dédiée**, mais chaque action est **tracée** (qui, quand, depuis quel écran, quel montant, quel résultat). |
+| D11 | Un prélèvement réussi est enregistré comme une **commande clôturée** portant **une ligne de frais** `no_show` (lot C) et un paiement Stripe. Elle passe par la caisse : ticket, chaîne fiscale, clôture du **jour du prélèvement**. |
+| D12 | L'**annulation tardive** est traitée comme une absence : même type de frais, libellé différent (« Frais de non-présentation » / « Frais d'annulation tardive »). |
+| D15 | Le frais a **sa propre catégorie de TVA, à 10 %** : `tva_categories.tva_id = -2` (constante `models.TVACategoryNoShowID`, comme `-1` pour la livraison), créée par la migration §3.1. **Aucun réglage par établissement.** Le taux est lu dans la catégorie, jamais écrit dans le code : le changer, c'est modifier la ligne ; les commandes déjà créées gardent leur taux figé. Décision d'Ilies (2026-12-11) : 10 %, on reste là-dessus pour le moment. |
+| D14 | Le client **coche une case d'acceptation** de la politique avant de saisir sa carte ; le texte exact et l'heure d'acceptation sont enregistrés. |
+
+La commande de frais est **exclue** de : la fidélité (aucun gain), la demande d'avis Google, les statistiques client (nombre de commandes, total dépensé, panier moyen), la production (aucun ticket cuisine, aucune impression automatique). Le client reçoit son **ticket par e-mail**. Un remboursement ou un litige perdu produit un **avoir**.
+
+---
+
+## 2. Vue d'ensemble du parcours
+
+```
+Site de réservation                API                                   Stripe (compte du restaurant)
+───────────────────                ───                                   ─────────────────────────────
+créneau + coordonnées
+politique + case cochée  ──►  création résa « awaiting_guarantee »
+                               client Stripe + Checkout mode=setup ──►  formulaire Stripe intégré à la page
+                               (ui_mode=embedded, lot F §5)              (carte, 3-D Secure)
+                                                                    ◄──  checkout.session.completed (webhook)
+                               empreinte « active », résa confirmée
+fin du formulaire         ◄──   (ou interrogation de Stripe si le webhook tarde)
+
+Caisse / back-office
+résa « no_show » ou annulation tardive
+« Prélever 40 € »        ──►  PaymentIntent hors session        ──►  paiement
+                                                                    ◄──  succès (réponse + webhook)
+                               commande clôturée + ligne de frais + paiement STRIPE + ticket
+                               e-mail au client avec le ticket
+```
+
+---
+
+## 3. Données
+
+### 3.1 Migration `booking_guarantees` (numéro : le suivant libre)
+
+Types (DDL de production et de staging du 2026-12-11) : `bookings.booking_id` et `orders.order_id` sont des `integer` ; `bookings.status` est un `varchar(20)` **sans contrainte** (`awaiting_guarantee` tient en 18 caractères : rien à modifier en base) ; `bookings_settings.merchant_id` est un `varchar(64)` ; `orders.cash_register_id` est un `varchar(11)` (`RESERVATION` en fait 11) ; `tva_categories.tva_id` est une colonne d'identité.
+
+```sql
+-- up
+
+-- Réglages (bookings_settings, une ligne par établissement)
+ALTER TABLE bookings_settings
+    ADD COLUMN IF NOT EXISTS guarantee_enabled                  boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS guarantee_amount_per_person_cents  integer NULL,
+    ADD COLUMN IF NOT EXISTS guarantee_min_party_size           integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS guarantee_free_cancellation_hours  integer NOT NULL DEFAULT 24;
+
+-- Réservation
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS late_cancellation boolean NOT NULL DEFAULT false;
+-- bookings.status : varchar(20) sans contrainte, rien à faire pour 'awaiting_guarantee'.
+
+-- Empreinte : une ligne par réservation
+CREATE TABLE IF NOT EXISTS booking_guarantees (
+    id                        bigserial    PRIMARY KEY,
+    booking_id                integer      NOT NULL UNIQUE,   -- bookings.booking_id
+    merchant_id               varchar(64)  NOT NULL,
+    status                    varchar(20)  NOT NULL,
+    amount_per_person_cents   integer      NOT NULL,
+    party_size                integer      NOT NULL,
+    free_cancellation_hours   integer      NOT NULL,
+    policy_text               text         NOT NULL,
+    policy_accepted_at        timestamptz  NULL,
+    stripe_account_id         varchar(64)  NULL,
+    stripe_customer_id        varchar(64)  NULL,
+    checkout_session_id       varchar(255) NULL,
+    setup_intent_id           varchar(255) NULL,
+    payment_method_id         varchar(255) NULL,
+    card_brand                varchar(20)  NULL,
+    card_last4                char(4)      NULL,
+    charged_amount_cents      integer      NULL,
+    refunded_amount_cents     integer      NOT NULL DEFAULT 0,
+    fee_order_id              integer      NULL,              -- orders.order_id
+    charge_deadline           timestamptz  NOT NULL,
+    released_at               timestamptz  NULL,
+    released_reason           varchar(40)  NULL,
+    created_at                timestamptz  NOT NULL DEFAULT now(),
+    updated_at                timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT chk_booking_guarantees_status CHECK (status IN (
+        'awaiting', 'active', 'unavailable', 'charge_pending', 'charged',
+        'charge_failed', 'requires_action', 'released', 'expired', 'refunded', 'disputed'))
+);
+CREATE INDEX IF NOT EXISTS idx_booking_guarantees_merchant_status ON booking_guarantees (merchant_id, status);
+CREATE INDEX IF NOT EXISTS idx_booking_guarantees_deadline ON booking_guarantees (charge_deadline)
+    WHERE status IN ('active', 'charge_failed', 'requires_action');
+
+-- Tentatives de prélèvement (hors session ou lien de paiement)
+CREATE TABLE IF NOT EXISTS booking_guarantee_attempts (
+    id                  bigserial    PRIMARY KEY,
+    guarantee_id        bigint       NOT NULL REFERENCES booking_guarantees(id),
+    attempt_no          integer      NOT NULL,
+    kind                varchar(20)  NOT NULL,
+    amount_cents        integer      NOT NULL,
+    fee_label           varchar(120) NOT NULL,
+    payment_intent_id   varchar(255) NULL UNIQUE,
+    checkout_session_id varchar(255) NULL,
+    status              varchar(20)  NOT NULL,
+    decline_code        varchar(60)  NULL,
+    error_message       text         NULL,
+    actor_user_id       varchar(64)  NULL,
+    actor_source        varchar(20)  NOT NULL,
+    fee_order_id        integer      NULL,
+    created_at          timestamptz  NOT NULL DEFAULT now(),
+    updated_at          timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_bga_attempt UNIQUE (guarantee_id, attempt_no),
+    CONSTRAINT chk_bga_kind   CHECK (kind IN ('off_session', 'payment_link')),
+    CONSTRAINT chk_bga_status CHECK (status IN ('pending', 'succeeded', 'failed', 'requires_action', 'canceled')),
+    CONSTRAINT chk_bga_source CHECK (actor_source IN ('pos', 'backoffice', 'system')),
+    CONSTRAINT chk_bga_amount CHECK (amount_cents >= 50)
+);
+-- Jamais deux tentatives en cours pour la même empreinte.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bga_one_pending ON booking_guarantee_attempts (guarantee_id) WHERE status = 'pending';
+
+-- Canal de vente de la commande de frais
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS chk_orders_order_source;
+ALTER TABLE orders ADD CONSTRAINT chk_orders_order_source
+    CHECK (order_source IS NULL OR order_source IN ('WELLO_RESTO_POS', 'KIOSK', 'SCANNORDER', 'UBER_EATS', 'DELIVEROO', 'RESERVATION'));
+
+-- Catégorie de TVA dédiée aux frais de non-présentation (D15) : 10 %.
+-- tva_id fixe (-2, comme -1 pour la livraison), d'où OVERRIDING SYSTEM VALUE
+-- (tva_id est une colonne d'identité). Type NO_SHOW : aucun libellé
+-- order_type, donc absente de GET /tva_rates (taux proposés pour les produits).
+-- Vérifier avant de jouer que -2 est libre en production :
+--   SELECT * FROM tva_categories WHERE tva_id < 1;
+INSERT INTO tva_categories (tva_id, delivery_type, tva_title, tva_desc, tva_rate, show_in_report, enabled)
+OVERRIDING SYSTEM VALUE
+VALUES (-2, 'NO_SHOW', 'TVA Non-présentation 10%',
+        'Frais de non-présentation et d''annulation tardive des réservations', 10, false, true)
+ON CONFLICT (tva_id) DO NOTHING;
+
+-- Type de frais 'no_show' : déjà prévu par la migration order_fees (lot C1).
+```
+
+```sql
+-- down
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS chk_orders_order_source;
+ALTER TABLE orders ADD CONSTRAINT chk_orders_order_source
+    CHECK (order_source IS NULL OR order_source IN ('WELLO_RESTO_POS', 'KIOSK', 'SCANNORDER', 'UBER_EATS', 'DELIVEROO'));
+-- (échoue s'il existe des commandes RESERVATION : voulu, on ne les efface pas)
+DELETE FROM tva_categories WHERE tva_id = -2 AND delivery_type = 'NO_SHOW';
+DROP TABLE IF EXISTS booking_guarantee_attempts;
+DROP TABLE IF EXISTS booking_guarantees;
+ALTER TABLE bookings DROP COLUMN IF EXISTS late_cancellation;
+ALTER TABLE bookings_settings
+    DROP COLUMN IF EXISTS guarantee_free_cancellation_hours,
+    DROP COLUMN IF EXISTS guarantee_min_party_size,
+    DROP COLUMN IF EXISTS guarantee_amount_per_person_cents,
+    DROP COLUMN IF EXISTS guarantee_enabled;
+```
+
+Commentaires SQL (`COMMENT ON`) sur chaque table et colonne non évidente, comme les migrations récentes. **Jamais de numéro de carte** : seulement marque et 4 derniers chiffres.
+
+Code tolérant à la migration absente : réglages illisibles → empreinte considérée désactivée (log `Warn` une fois). La réservation fonctionne comme aujourd'hui.
+
+### 3.2 Statut de réservation `awaiting_guarantee`
+
+Fichier : `internal/modules/bookingcore/status_machine.go`.
+
+- Nouveau statut `StatusAwaitingGuarantee = "awaiting_guarantee"`.
+- Transitions : `awaiting_guarantee → confirmed | pending | cancelled`.
+- **Occupe le créneau** : ajouté à `ActiveStatusesSQL` et à `IsActiveForConflict`.
+- **Invisible** dans les listes du personnel (caisse, back-office, `GET /locations`) : exclu par défaut des requêtes de liste (`ListBookingsBackOffice`, `SearchBookings`, chargement des réservations de `locations`). Attention : `locations/repository.go` (`activeBookingStatuses`) réutilise `ActiveStatusesSQL` : l'y exclure explicitement. Paramètre `include_awaiting=true` pour le back-office si besoin de diagnostic.
+- Jamais de rappel, de demande d'avis ni de message pour une réservation dans ce statut.
+
+### 3.3 Statuts de l'empreinte
+
+| Statut | Sens | Suivants possibles |
+|---|---|---|
+| `awaiting` | Checkout créé, carte pas encore enregistrée | `active`, `released` (abandon), `unavailable` |
+| `unavailable` | Stripe indisponible ou compte inactif : réservation sans empreinte (D5) | — (terminal) |
+| `active` | Carte enregistrée, prélevable selon la réservation | `charge_pending`, `charged`, `charge_failed`, `requires_action`, `released`, `expired` |
+| `charge_pending` | Prélèvement envoyé, résultat attendu | `charged`, `charge_failed`, `requires_action` |
+| `charge_failed` | Dernier prélèvement refusé ; carte toujours enregistrée | `charge_pending`, `requires_action`, `released`, `expired` |
+| `requires_action` | La banque demande une validation : seul le lien de paiement peut aboutir | `charge_pending`, `charged`, `released`, `expired` |
+| `charged` | Prélevé ; commande de frais créée | `refunded`, `disputed` |
+| `released` | Carte supprimée sans prélèvement (venu, annulé à temps, refusé, libéré à la main, abandon) | — |
+| `expired` | Délai D4 dépassé, carte supprimée | — |
+| `refunded` | Entièrement remboursé (avoir émis) | — |
+| `disputed` | Litige ouvert par le client | `charged` (gagné), `refunded` (perdu) |
+
+Toute transition passe par **une seule fonction** du dépôt qui vérifie le statut de départ (`UPDATE … WHERE id = ? AND status IN (…)`, 0 ligne = transition refusée, aucune action Stripe). C'est ce qui rend webhooks et doubles clics sans danger.
+
+---
+
+## 4. Réglages (back-office)
+
+Réservations › Paramètres, bloc « Empreinte bancaire ». Écriture par `PUT /bookings/settings` (permission existante `bookings.manage`), lecture par `GET /bookings/settings`.
+
+| Champ | Règle |
+|---|---|
+| `guarantee_enabled` | Activable seulement si le compte Stripe Connect est **actif** (`charges_enabled`, même recherche que `qrPaymentStripeAccount` dans `order_life_cycle/qr_payment.go` ~l. 196 — extraire une fonction partagée) **et** si les champs ci-dessous sont valides. Sinon `422` avec un code (`guarantee_stripe_not_ready`, `guarantee_amount_required`, `guarantee_tva_missing` si la catégorie `-2` est absente ou désactivée). |
+| `guarantee_amount_per_person_cents` | Obligatoire à l'activation, de 100 (1 €) à 50 000 (500 €). |
+| `guarantee_min_party_size` | ≥ 1 ; empreinte demandée à partir de ce nombre de couverts. |
+| `guarantee_free_cancellation_hours` | 0 à 168. |
+
+- `GET /bookings/settings/guarantee` renvoie, en plus des réglages, l'état du compte Stripe (`stripe_ready`), l'aperçu du texte de politique (§4.1) et le taux de TVA appliqué (lu dans la catégorie `-2`, affiché pour information, non modifiable).
+- **Interaction avec `cancel_booking_limit_offset_hours`** (réglage existant, délai jusqu'auquel le client peut annuler en ligne, **48 h** par défaut en base, DDL du 2026-12-11) : entre `guarantee_free_cancellation_hours` et ce délai, l'annulation en ligne reste possible mais est **tardive** ; après ce délai, le client ne peut plus annuler en ligne. Avec les valeurs par défaut (48 h pour annuler en ligne, 24 h gratuites), une annulation en ligne n'est donc jamais tardive : l'annulation tardive passe toujours par le personnel (§7.5). Afficher cette explication sous les champs.
+- Bouton « Activer les paiements » quand Stripe n'est pas prêt : même parcours que la page ScanNOrder (`POST /integrations/scannorder/onboarding`), retour vers Réservations › Paramètres.
+
+### 4.1 Texte de la politique
+
+**Généré** par une fonction unique `bookingguarantee.PolicyText(amountPerPerson, freeCancellationHours int, partySize int) string`, jamais saisi librement :
+
+> « En cas d'absence ou d'annulation moins de 24 h avant votre réservation, des frais de 20,00 € par personne (80,00 € pour 4 personnes) pourront être prélevés sur cette carte, au plus tard 7 jours après la date de la réservation. Aucun montant n'est prélevé aujourd'hui. »
+
+Avec 0 h de délai gratuit : « En cas d'absence, … ». Le texte affiché au client est **celui qui est enregistré** dans `booking_guarantees.policy_text` (D14).
+
+---
+
+## 5. Parcours du client (site de réservation)
+
+### 5.1 API publique
+
+| Méthode et chemin | Changement |
+|---|---|
+| `GET /rsv/{slug}/open-hours` (ou la route qui renvoie la configuration publique) | Ajoute `guarantee: { enabled, amount_per_person_cents, min_party_size, free_cancellation_hours }` (absent si désactivé ou Stripe pas prêt). |
+| `POST /rsv/{slug}/booking/create` | Corps : nouveau champ `guarantee_accepted` (booléen). Si l'empreinte s'applique (activée, `party_size >= min`, compte prêt) et que `guarantee_accepted` n'est pas `true` → `{"status": "guarantee_acceptance_required"}` sans rien créer. Sinon, réponse habituelle + `guarantee: { required: true, client_secret, stripe_account_id, policy_text }` et statut de réservation `awaiting_guarantee`. |
+| `GET /rsv/{slug}/booking/{booking_id}` | Ajoute `guarantee: { status, card_brand, card_last4, policy_text, late_cancellation_fee_cents }` (`late_cancellation_fee_cents` > 0 si une annulation maintenant serait tardive). |
+| `GET /rsv/{slug}/booking/{booking_id}/guarantee-status` | **Nouveau.** Renvoie `{ booking_status, guarantee_status }`. Si l'empreinte est `awaiting` depuis plus de 10 s, l'API interroge Stripe (session Checkout) et applique le résultat comme le ferait le webhook (§6.1), puis répond. Limité comme les autres routes publiques. |
+| `POST /rsv/{slug}/booking/{booking_id}/guarantee/retry` | **Nouveau.** Si la réservation est encore `awaiting_guarantee` : nouvelle session Checkout (l'ancienne est expirée), renvoie son `client_secret`. Sinon `409`. |
+| `DELETE /rsv/{slug}/booking/{booking_id}/cancel` | Si l'annulation est tardive et l'empreinte `active` : réservation `cancelled`, `late_cancellation = true`, empreinte **gardée** (prélevable). Sinon : empreinte libérée. |
+| `POST /rsv/{slug}/booking/{booking_id}/update` | Changement de couverts : `party_size` de l'empreinte mis à jour (montant par personne inchangé). Si le nouveau nombre passe sous `min_party_size` : empreinte libérée. S'il passe au-dessus pour une réservation sans empreinte : pas de nouvelle demande (le client n'est pas renvoyé vers Stripe), noté dans `booking_events`. |
+
+### 5.2 Création (dans `reservation.CreateReservation`)
+
+Dans la transaction verrouillée du lot A (§5 de `docs/robustesse-alertes.md`), **sans aucun appel Stripe** :
+
+1. créer la réservation au statut `awaiting_guarantee` ;
+2. créer la ligne `booking_guarantees` : `status = 'awaiting'`, réglages figés, `policy_text`, `policy_accepted_at = now()`, `charge_deadline = début de la réservation + 7 jours`, `stripe_account_id`.
+
+Après le `COMMIT` :
+
+3. créer le client Stripe sur le compte connecté (e-mail, nom, téléphone ; métadonnées `booking_id`, `merchant_id`) ;
+4. créer la session **Checkout `mode=setup`, `ui_mode=embedded`** (formulaire intégré à la page, widget compris : `docs/reservation-widget.md` §5) : `customer`, `payment_method_types=[card]`, `currency=eur`, `setup_intent_data.metadata` et `metadata` = `{channel: "booking_guarantee", booking_id, merchant_id, guarantee_id}`, `custom_text.submit.message` = le texte de la politique (≤ 1 200 caractères), `return_url` = `{site}/restaurant/{slug}/booking/{bookingNumber}?guarantee=return&session_id={CHECKOUT_SESSION_ID}`, `redirect_on_completion=if_required`, `expires_at` = maintenant + 31 min (minimum Stripe : 30 min) ;
+5. enregistrer `stripe_customer_id`, `checkout_session_id` ; répondre `client_secret`.
+
+À vérifier en tout premier, en mode test : `mode=setup` avec `ui_mode=embedded` sur un compte connecté (stripe-go v84). Refusé → s'arrêter et le signaler (repli : page Stripe hébergée dans un nouvel onglet, `docs/reservation-widget.md` §5).
+
+**Échec à l'étape 3 ou 4** (délai de 10 s, erreur Stripe, compte devenu inactif) → D5 : réservation passée au statut qu'elle aurait eu sans empreinte (`confirmed` si acceptation automatique, sinon `pending`), empreinte `unavailable`, messages de confirmation habituels, `booking_events` `guarantee_unavailable`, `diagnostics.Record` `guarantee_stripe_unavailable` (sévérité `error` → alerte équipe). La réponse au client est une confirmation normale, sans `client_secret`.
+
+URL du site de réservation : chercher la variable ou la constante déjà utilisée pour les liens des e-mails de réservation (`bookingcomm`), ne pas en créer une seconde.
+
+### 5.3 Site `luxury-table-booking`
+
+Fichiers : `src/pages/Index.tsx` (parcours), `src/pages/Reservation.tsx` (page de la réservation), `src/lib/api.ts` (types et appels).
+
+- Après les coordonnées, si `guarantee` s'applique au nombre de couverts : encadré « Empreinte bancaire » avec le texte de politique (calculé côté client pour l'aperçu, **remplacé** par `policy_text` renvoyé par l'API), et une **case à cocher obligatoire** : « J'accepte ces conditions et l'enregistrement de ma carte. » Bouton « Continuer vers le paiement sécurisé ».
+- Réponse avec `client_secret` → étape « Carte bancaire » dans le parcours : `loadStripe(VITE_STRIPE_PUBLISHABLE_KEY, { stripeAccount })`, puis `stripe.initEmbeddedCheckout({ fetchClientSecret, onComplete })` monté dans l'étape, sans redirection (même parcours dans le widget). Nouvelle variable de construction du site : `VITE_STRIPE_PUBLISHABLE_KEY` (clé publique de la plateforme, de test sur staging).
+- `onComplete` (ou retour `?guarantee=return` si Stripe a dû rediriger) : écran « Validation de votre carte… », appel de `guarantee-status` toutes les 2 s pendant 60 s au plus ; `confirmed`/`pending` → écran de confirmation habituel (avec « Carte Visa •••• 4242 enregistrée ») ; échec ou délai → message et bouton « Réessayer » (`guarantee/retry`).
+- Client qui quitte l'étape sans enregistrer sa carte (retour, fermeture du widget) puis revient sur la page de sa réservation : « Votre réservation n'est pas encore confirmée » + « Enregistrer ma carte » (`guarantee/retry`) ; rappel que la place est gardée 15 minutes.
+- Page de la réservation : politique et carte affichées ; le bouton d'annulation affiche, si `late_cancellation_fee_cents > 0`, « Annulation tardive : 80,00 € pourront être prélevés » avant confirmation.
+- Vérifier le parcours avec la compétence `verify` du dépôt (navigateur contre un faux `/rsv`).
+
+### 5.4 Abandon
+
+Tâche `ExpireAwaitingGuarantees` toutes les 5 min (`cmd/api/tasks.go`, à côté de `ExpireWaitlistNotifications`) : pour chaque empreinte `awaiting` créée il y a plus de **15 min** :
+
+1. relire la session Checkout chez Stripe : `complete` → traiter comme le webhook (§6.1) et passer à la suivante ;
+2. sinon : expirer la session (`checkout/sessions/{id}/expire`), réservation `cancelled` (source `system`, motif `guarantee_abandoned`), empreinte `released` (`released_reason = 'abandoned'`), créneau libéré. Aucun message au client (il n'a jamais reçu de confirmation).
+3. Stripe injoignable → ne rien annuler, réessayer au passage suivant ; après 1 h, alerte `guarantee_state_mismatch`.
+
+---
+
+## 6. Webhooks Stripe
+
+Nouveau fichier `internal/webhook/stripe/booking_guarantee.go`. Dans `dispatchEvent` (`internal/webhook/stripe/service.go`), **avant** le `switch` par défaut (comme `posQREvent`), pour que les traitements ScanNOrder ne s'appliquent jamais à ces paiements :
+
+- `checkout.session.*`, `payment_intent.*`, `setup_intent.*` : aiguillés si `metadata.channel == "booking_guarantee"` (fonction `bookingGuaranteeEvent(data)`, modèle `posQREvent`) ;
+- `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` : aiguillés si le `payment_intent` de la charge existe dans `booking_guarantee_attempts` (**recherche en base**, ne pas compter sur les métadonnées de la charge).
+
+Le service webhook reçoit une interface `bookingGuaranteeHandler` (implémentée par le module `bookingguarantee`), injectée dans `cmd/api/routes.go`. L'`event.Account` est passé à chaque méthode et comparé au `stripe_account_id` de l'empreinte (différent → refus, `guarantee_state_mismatch`).
+
+### 6.1 Carte enregistrée (`checkout.session.completed`, `mode=setup`)
+
+1. Relire le SetupIntent (`expand: payment_method`) sur le compte connecté : `status == succeeded`.
+2. Transition `awaiting → active` (si 0 ligne : déjà traité, retour `200`) ; enregistrer `setup_intent_id`, `payment_method_id`, `card_brand`, `card_last4`.
+3. Réservation `awaiting_guarantee → confirmed` (acceptation automatique) ou `pending`, par `bookingcore` (transition et événement habituels).
+4. Messages habituels de confirmation (le gabarit `booking_confirmation.html` gagne un bloc « Empreinte bancaire » avec la politique enregistrée).
+5. `booking_events` `guarantee_saved`.
+
+Réservation déjà `cancelled` par l'abandon (course entre la tâche et le paiement) → supprimer la carte (detach), empreinte `released` (`released_reason = 'late_setup'`), `diagnostics` `guarantee_state_mismatch` en `warn`.
+
+### 6.2 Prélèvement (`payment_intent.succeeded` / `payment_intent.payment_failed`, et `checkout.session.completed` `mode=payment` du lien de paiement)
+
+Appellent la même fonction que la réponse synchrone du prélèvement (§7.2) : `finalizeAttempt(ctx, attemptID, piStatus)`. Idempotente.
+
+### 6.3 Remboursement (`charge.refunded`)
+
+`refunded_amount_cents` = cumul remboursé de la charge ; pour la **différence** avec ce qui est déjà enregistré : avoir (§8.3). Cumul = montant prélevé → empreinte `refunded`.
+
+### 6.4 Litige
+
+- `charge.dispute.created` → empreinte `disputed`, `booking_events` `guarantee_disputed`, notification au restaurant (caisse) et `diagnostics` `guarantee_disputed` en `warn`. La réponse au litige se fait dans le tableau de bord Stripe du restaurant ; la fiche de la réservation fournit les preuves (politique acceptée, heure d'acceptation, e-mail de confirmation envoyé, statut d'absence et son auteur).
+- `charge.dispute.closed` : `won` → `charged` ; `lost` → avoir du montant contesté (§8.3), `refunded`.
+
+---
+
+## 7. Actions du personnel
+
+### 7.1 Routes (module `internal/modules/bookingguarantee`)
+
+Sous `r.Route("/bookings", …)` (`cmd/api/routes.go` ~l. 2305), authentification habituelle, **aucune permission supplémentaire** (D7) :
+
+| Méthode et chemin | Corps | Réponse |
+|---|---|---|
+| `GET /bookings/{booking_id}/guarantee` | — | Empreinte, tentatives, historique (événements `guarantee_*`), actions possibles (`can_charge`, `max_amount_cents`, `can_release`, `can_send_link`, `can_refund`) |
+| `POST /bookings/{booking_id}/guarantee/charge` | `{ "amount_cents": 8000, "source": "pos" \| "backoffice" }` | `{ "status": "charged" \| "charge_pending" \| "charge_failed" \| "requires_action", "message": "…", "fee_order_id": "…" }` |
+| `POST /bookings/{booking_id}/guarantee/payment-link` | `{ "amount_cents": 8000, "channel": "email" \| "sms", "source": … }` | `{ "status": "sent", "expires_at": "…" }` |
+| `POST /bookings/{booking_id}/guarantee/release` | `{ "reason": "…" (facultatif), "source": … }` | empreinte |
+| `POST /bookings/{booking_id}/guarantee/refund` | `{ "amount_cents": 8000, "reason": "…", "source": … }` | `{ "status": "refund_pending" }` (l'avoir est émis au webhook) |
+| `GET /bookings/guarantees?filter=to_process` | — | Réservations `no_show` ou annulées tardivement avec une empreinte `active`, `charge_failed` ou `requires_action`, avant leur échéance |
+
+L'auteur (`user_id`) vient du jeton ; `source` vient du corps (`pos` ou `backoffice`, défaut `pos`).
+
+### 7.2 Prélever
+
+Conditions (sinon `409` avec un code) : réservation `no_show`, ou `cancelled` avec `late_cancellation = true` ; empreinte `active` ou `charge_failed` ; maintenant ≤ `charge_deadline` ; montant entre 50 et `amount_per_person_cents × party_size` (à la **baisse** seulement) ; moins de 3 tentatives `off_session`.
+
+Déroulé :
+
+1. Dans une transaction verrouillée (`dbutils.RunInTxLocked`, clé `"booking-guarantee:" + bookingID`) : créer la tentative `pending` (`attempt_no` suivant ; l'index unique `uq_bga_one_pending` garantit une seule tentative en cours), empreinte → `charge_pending`, `booking_events` `guarantee_charge_attempted` (auteur, montant, source). Libellé du frais figé dans la tentative : « Frais de non-présentation » ou « Frais d'annulation tardive ».
+2. Après le `COMMIT`, PaymentIntent sur le compte connecté : `amount`, `currency=eur`, `customer`, `payment_method`, `off_session=true`, `confirm=true`, `description` = « {libellé} — {nom de l'établissement} — réservation {numéro} », `metadata` = `{channel: "booking_guarantee", booking_id, merchant_id, guarantee_id, attempt_id}`, **clé d'idempotence** `bkg-guarantee-{booking_id}-{attempt_no}`, **pas** d'`application_fee_amount` (D6).
+3. Enregistrer `payment_intent_id` sur la tentative, puis `finalizeAttempt` selon le statut renvoyé :
+   - `succeeded` → §8 (commande de frais), tentative `succeeded`, empreinte `charged`, `charged_amount_cents` ;
+   - `processing` → reste `charge_pending` (le webhook conclura) ;
+   - erreur carte `authentication_required` (ou statut `requires_action`) → tentative `requires_action`, empreinte `requires_action`, message « La banque du client demande une validation : envoyez-lui un lien de paiement » ;
+   - autre refus → tentative `failed` (`decline_code`, message Stripe traduit en français pour les codes courants : fonds insuffisants, carte expirée, carte refusée), empreinte `charge_failed` ;
+   - délai ou erreur réseau → reste `charge_pending` ; la tâche §9.2 relira le PaymentIntent.
+4. `booking_events` `guarantee_charged` ou `guarantee_charge_failed` (code de refus).
+
+Le bouton de la caisse et du back-office est désactivé tant qu'une tentative est en cours.
+
+### 7.3 Lien de paiement
+
+Quand la banque demande une validation (ou au choix du personnel après un refus) : session **Checkout `mode=payment`** sur le compte connecté (modèle `internal/modules/customer_accounts/payment_link.go`, sans commission), une ligne au libellé du frais, `customer` = le client Stripe, `metadata` = mêmes clés + `attempt_id`, `expires_at` = maintenant + 24 h. Tentative `kind = 'payment_link'`, `pending`. Envoi par e-mail (nouveau gabarit `booking_guarantee_payment_link.html`) ou SMS (compteur `merchantsms`, texte court avec le lien). Au plus 3 liens par empreinte. `booking_events` `guarantee_payment_link_sent`. Le paiement conclut par le webhook (§6.2).
+
+### 7.4 Libérer
+
+Conditions : empreinte `active`, `charge_failed` ou `requires_action`. Supprimer la carte (`payment_methods/{id}/detach` sur le compte connecté), empreinte `released` (`released_reason = 'staff'`), `booking_events` `guarantee_released` (auteur, motif). Échec Stripe → `502` au personnel avec « Réessayez », rien n'est changé.
+
+### 7.5 Annulation par le personnel
+
+`PATCH /bookings/{booking_id}/cancel` accepte un champ facultatif `late` (booléen). La caisse et le back-office, quand l'annulation intervient après le délai gratuit et qu'une empreinte est active, demandent : « Annulation tardive (frais prélevables) ? » — **non** par défaut. `late = true` → `late_cancellation = true`, empreinte gardée ; sinon empreinte libérée.
+
+---
+
+## 8. Commande de frais (D11)
+
+### 8.1 Création
+
+Nouvelle fonction dans `internal/modules/order_life_cycle` : `CreateBookingFeeOrder(ctx, in BookingFeeOrderInput) (orderID string, err error)`.
+
+```go
+type BookingFeeOrderInput struct {
+	MerchantID      string
+	CustomerID      *string // client de la réservation
+	BookingID       string
+	FeeLabel        string  // « Frais de non-présentation » / « Frais d'annulation tardive »
+	AmountCents     int64
+	PaymentIntentID string
+	StripeAccountID string
+	ActorUserID     string  // auteur du prélèvement, ou models.StripeWebhookUserID
+	CustomerEmail   *string
+}
+```
+
+Dans **une transaction** `dbutils.RunInTxLocked(ctx, db, "booking-fee-order:" + PaymentIntentID, …)` :
+
+1. **Idempotence** : si un paiement existe déjà pour ce PaymentIntent (`stripe_payments.payment_intent_id`, cf. `GetActivePaymentsByIntent` dans `internal/webhook/stripe/repository.go`), renvoyer sa commande sans rien créer.
+2. Lire le taux de la catégorie `models.TVACategoryNoShowID` (`-2`, D15) dans `tva_categories` ; introuvable ou désactivée → erreur et `diagnostics` en `error` (pas de taux par défaut).
+3. Insérer la commande **par le même chemin que les autres commandes** (`insertOrderBase` de `repository.go` ~l. 2372, avec une `models.RequestObject` minimale ; vérifier qu'il accepte une commande sans ligne d'article, sinon extraire de `insertOrderBase` la partie commune plutôt que d'écrire un `INSERT` parallèle) : `brand = WELLO_RESTO`, `order_type = IN`, `created_by = "RESERVATION"`, `cash_register_id = "RESERVATION"` (11 caractères, tient dans `orders.cash_register_id varchar(11)` ; nouvelle sentinelle `models.ReservationCashRegisterID`, à côté de `ScanNOrderCashRegisterID` et `KioskCashRegisterID` dans `internal/models/users_models.go`), `customer_id`, `price = AmountCents`, `ht = arrondi(Amount / (1 + taux/100))` (`helpers.RoundToNearestInt`), `tva = price − ht`, aucune table, aucun article.
+4. `order_source = 'RESERVATION'` : ajouter `SourceReservation = "RESERVATION"` dans `order_life_cycle/source.go` et le cas `createdBy == "RESERVATION"` dans `resolveOrderSource`.
+5. Ligne de frais : `insertOrderFee(ctx, orderID, merchantID string, fee models.OrderFee) error` (lot C1), appelée avec `Type = no_show`, `Label = FeeLabel`, `Amount`, `TVAID = models.TVACategoryNoShowID` et `TVARate` = le taux lu à l'étape 2 (figé dès la création).
+6. Paiement par la fonction d'insertion scellée existante (`AddPayment` du dépôt, ~l. 215 : chaîne `payments`) : `MOP = models.StripeMOP`, `Amount`, `OperationType = Sale`, `PaymentIntentID`, `CashRegisterID = "RESERVATION"`, `UserID = ActorUserID`, `CustomerEmail`.
+7. Clôture par le **même chemin que `DeliverOrder`** : `SetDeliveredLocal` + `HandlerFiscalReceiptGeneration` dans la même transaction (`service.go` ~l. 291). **Ne pas** appeler la suite de `DeliverOrder` (stocks, `AutoCompleteForOrder`, plateformes) : écrire une fonction `closeFeeOnlyOrder` qui ne fait que ces deux étapes.
+8. **Aucune notification de commande** à la caisse (pas d'impression automatique, pas de production). Seule une notification `UpdateBooking` part, après le `COMMIT`.
+
+Après le `COMMIT` : frais Stripe du paiement (`PaymentFees` / `UpdateFees`, comme `pos_qr.go`), au mieux ; e-mail au client (§8.4).
+
+**Échec de la création** alors que Stripe a encaissé : la tentative reste `succeeded` côté Stripe mais sans `fee_order_id`. Empreinte `charged`, `diagnostics.Record` `guarantee_order_creation_failed` (sévérité `error` → alerte), nouvelle tentative de création par la tâche §9.2 toutes les 10 min (idempotente). **Jamais de remboursement automatique.**
+
+### 8.2 Rapport de caisse (Z)
+
+La commande porte la sentinelle `RESERVATION` comme les commandes ScanNOrder portent `SCANNORDER`. Dans `internal/modules/cash_registers/repository.go` :
+
+- `collectedPaymentsPreviewSQL` (~l. 192) : ajouter `OR (p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION')` ;
+- à la fermeture (~l. 470, « Associer paiements ») : même requalification (`paymentsRequalifySQL`) pour `p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION'` ;
+- `register_orders.go` : traiter `RESERVATION` comme `KIOSK` si la liste des commandes d'une caisse en dépend.
+- Ventilation de TVA du rapport : `register_vat.go` n'affiche que les catégories `show_in_report IS TRUE OR tva_id = -1` ; ajouter `OR all_tva.tva_id = -2`, et vérifier qu'une catégorie sans montant n'ajoute pas de ligne vide au rapport.
+
+Le paiement apparaît ainsi dans le Z de la première caisse fermée après le prélèvement. La clôture fiscale du jour le compte par `delivered_on` (jour du prélèvement).
+
+### 8.3 Avoir (remboursement, litige perdu)
+
+Nouvelle fonction `RefundBookingFeeOrder(ctx, orderID string, amountCents int64, stripeRefundID string)` : sur le modèle de `ProcessRefund` (`service.go` ~l. 1108), sans caisse d'appareil : paiement négatif `OperationType = Refund`, `MOP = STRIPE`, `CashRegisterID = "RESERVATION"`, puis `receiptService.GenerateRefundReceipt`. Idempotente par `stripeRefundID` (commentaire du paiement ou colonne dédiée : vérifier ce que `stripe_payments` permet). Le remboursement est **demandé** par l'action du personnel (§7.1, Stripe `refunds` sur le compte connecté, clé d'idempotence `bkg-guarantee-refund-{booking_id}-{n}`) ou fait depuis le tableau de bord Stripe ; **l'avoir est émis au webhook** `charge.refunded` dans les deux cas.
+
+### 8.4 E-mail au client
+
+Gabarit `booking_guarantee_charged.html` : établissement, date de la réservation, motif (libellé), montant, carte (marque et 4 chiffres), rappel de la politique acceptée, et le **ticket PDF en pièce jointe** (même génération que `SendInvoiceByEmail`, `service.go` ~l. 1405 — extraire une fonction qui ne dépend pas du contexte HTTP). Méthode synchrone du mailer ; un échec écrit `booking_events` `guarantee_receipt_email_failed` et un `diagnostics` en `warn`, sans jamais annuler quoi que ce soit.
+
+### 8.5 Exclusions
+
+| Où | Changement |
+|---|---|
+| Fidélité et statistiques client | `customers.CustomersRepository.UpdateLoyaltyFromOrder` (`internal/modules/customers/repository.go` ~l. 1723) : retour immédiat si `order_source = 'RESERVATION'`. Même exclusion dans le périmètre canonique du recalcul (`customers/repository.go` ~l. 1600, `cmd/backfill_customer_stats`, `ReconcileCustomerStats`). |
+| Demande d'avis | `reviewrequests.ListCandidates` : `AND o.order_source IS DISTINCT FROM 'RESERVATION'` (déjà prévu au lot B). |
+| Analyses | Chiffre d'affaires et TVA : **inclus**. Nombre de commandes et panier moyen : **exclus** (`o.order_source IS DISTINCT FROM 'RESERVATION'`). |
+| Export comptable | Canal `RESERVATION` libellé « Réservation » dans le filtre par canal (`docs/EXPORT_COMPTABLE_MODES_CLOTURE.md`, page d'export du back-office). Ligne de produit « Frais de non-présentation » (lot C, §6). |
+| Production, stocks, impression automatique | Rien (commande créée clôturée, sans article, sans notification de commande). Vérifier dans la caisse que `OrderController` n'imprime pas une commande reçue déjà clôturée. |
+
+---
+
+## 9. Cycle de vie automatique
+
+### 9.1 Libérations
+
+| Événement | Action |
+|---|---|
+| Réservation `completed` (le client est venu) | Libérer tout de suite (`released_reason = 'completed'`). |
+| Réservation `seated` | Rien (le prélèvement n'est de toute façon pas possible sur une réservation `seated`). |
+| `cancelled` sans `late_cancellation`, `denied` | Libérer. |
+| Échéance `charge_deadline` passée, pas prélevée | Tâche quotidienne `ExpireBookingGuarantees` (`30 4 * * *`) : détacher la carte, `expired`, `booking_events` `guarantee_expired`. |
+
+Les libérations sont déclenchées par la fonction de transition de réservation de `bookingcore` (un seul point d'appel), **après** le `COMMIT` de la transition, en « fire-and-forget » (`safego.GoCtx`) : un échec Stripe laisse l'empreinte `active` et la tâche quotidienne réessaie (en plus de son travail d'échéance, elle libère les empreintes `active` dont la réservation est `completed`, `denied` ou annulée à temps).
+
+### 9.2 Tâche de rattrapage (toutes les 10 min)
+
+`ReconcileBookingGuarantees` :
+
+- tentatives `pending` de plus de 10 min → relire le PaymentIntent (ou la session du lien) et appeler `finalizeAttempt` ; encore en attente après 1 h → `diagnostics` `guarantee_charge_pending_too_long` (`error`) ;
+- tentatives `succeeded` sans `fee_order_id` → `CreateBookingFeeOrder` (idempotente) ;
+- empreintes `awaiting` : traitées par `ExpireAwaitingGuarantees` (§5.4), pas ici.
+
+---
+
+## 10. Caisse et back-office
+
+### 10.1 Caisse (`wello_resto_flutter`)
+
+Architecture habituelle : `BookingGuaranteeApi` (`lib/data/api/`) → `BookingGuaranteeService` (`lib/data/services/`) → `BookingGuaranteeController` (`lib/controllers/`), enregistrés dans `lib/main.dart`.
+
+- `booking_list_item_tile.dart` : pastille « Empreinte » (carte enregistrée), « Sans empreinte » (`unavailable`), « Prélèvement refusé », « Prélevé ».
+- `booking_detail_sheet.dart` : bloc « Empreinte bancaire » — « Visa •••• 4242 — active », montant prévu, échéance, historique (« Prélevé 80,00 € par Marie le 14/12 à 10:12 depuis la caisse ») ; boutons selon `can_*` : **Prélever** (fenêtre avec le montant, modifiable à la baisse, confirmation), **Envoyer un lien de paiement** (e-mail / SMS), **Libérer**, **Rembourser** (si prélevé).
+- Annulation (`booking_action_buttons.dart`) : la question « Annulation tardive ? » (§7.5).
+- Couleurs via `context.colors` / `context.wello`. Pas de chaîne de prix formatée à la main : `fr_FR` via `intl`.
+
+### 10.2 Back-office (`wello-back-office`)
+
+- `src/pages/reservations/Settings.tsx` : bloc « Empreinte bancaire » (§4), aperçu du texte de politique, taux de TVA appliqué (affiché, non modifiable), état Stripe et bouton « Activer les paiements ».
+- `src/pages/reservations/List.tsx` : colonne ou pastille d'empreinte, filtre « Empreintes à traiter » (`GET /bookings/guarantees?filter=to_process`), mêmes actions que la caisse dans le détail d'une réservation (`source = "backoffice"`).
+
+---
+
+## 11. Événements (`internal/modules/bookingevents/events.go`)
+
+Nouveaux types : `guarantee_requested`, `guarantee_saved`, `guarantee_unavailable`, `guarantee_charge_attempted`, `guarantee_charged`, `guarantee_charge_failed`, `guarantee_payment_link_sent`, `guarantee_released`, `guarantee_expired`, `guarantee_refund_requested`, `guarantee_refunded`, `guarantee_disputed`, `guarantee_dispute_closed`, `guarantee_receipt_email_failed`. Nouvelle source **`backoffice`** à côté de `pos`, `system`, `sms`, `public`. Chaque événement porte dans ses métadonnées : montant, tentative, code de refus Stripe le cas échéant, identifiant de commande de frais. Jamais de donnée de carte autre que marque et 4 chiffres.
+
+---
+
+## 12. Sans risque (D5, D10)
+
+| Situation | Ce qui se passe | Restaurant | Équipe |
+|---|---|---|---|
+| Stripe ne répond pas à la réservation | Réservation acceptée sans empreinte | Pastille « Sans empreinte » | `guarantee_stripe_unavailable` |
+| Webhook en retard | La page de retour interroge Stripe via l'API | — | — |
+| Webhook perdu | Les tâches §5.4 et §9.2 relisent Stripe | — | Alerte après 1 h |
+| Prélèvement sans réponse | `charge_pending`, relu après 10 min | « Prélèvement en cours » | Alerte après 1 h |
+| Double clic, même webhook reçu deux fois | Index unique d'une tentative en cours, transitions conditionnelles, clé d'idempotence Stripe, création de commande idempotente par PaymentIntent | — | — |
+| Prélevé mais commande non créée | Recréée toutes les 10 min | — | `guarantee_order_creation_failed` |
+| Compte Stripe désactivé après coup | Nouvelles réservations sans empreinte ; actions sur les empreintes existantes en erreur explicite | Message dans les réglages | Alerte |
+| Panique dans le module | Rattrapée (`safego`, middleware HTTP, `cron.Recover`) | — | `panic_recovered` |
+
+---
+
+## 13. Tests et critères d'acceptation
+
+- **Stripe** : interface autour des appels Stripe du module (comme les autres services testés) pour des tests unitaires sans réseau ; tests de bout en bout en mode test Stripe sur un compte connecté de test (cartes `4242…` succès, `4000 0027 6000 3184` authentification exigée, `4000 0000 0000 9995` fonds insuffisants).
+- **Intégration Postgres** :
+  - création avec empreinte → `awaiting_guarantee` occupe le créneau ; deux réservations simultanées sur la dernière place → une seule (verrou du lot A) ;
+  - webhook carte enregistrée → `confirmed`, empreinte `active` ; reçu deux fois → un seul effet ;
+  - abandon → annulation et créneau libéré ; abandon alors que la session est payée → confirmée ;
+  - prélèvement réussi → une commande close, `order_source = 'RESERVATION'`, une ligne de frais `no_show` au taux de la catégorie choisie, un paiement `STRIPE` sur la sentinelle `RESERVATION`, un ticket, `cmd/verify_fiscal` OK, pas de crédit fidélité ni de statistique client ;
+  - même PaymentIntent finalisé deux fois (réponse + webhook) → une seule commande ;
+  - refus, authentification exigée, 3 tentatives max, montant au-delà du maximum refusé ;
+  - remboursement partiel puis total → deux avoirs, empreinte `refunded` ;
+  - libération sur `completed`, sur annulation à temps ; échéance passée → `expired` ;
+  - fermeture de caisse → le paiement `RESERVATION` est rattaché et apparaît dans le Z.
+- **Site** : parcours complet avec la compétence `verify` (acceptation obligatoire, retour, annulation tardive annoncée).
+- **Critère** : sur un établissement de test en mode test Stripe, réserver en ligne avec une carte de test, marquer absent en caisse, prélever → le client reçoit l'e-mail avec le ticket, la commande apparaît dans l'historique et dans le Z, la vérification fiscale passe.
+
+---
+
+## 14. Ordre de mise en service
+
+Tout le plan part en production ensemble (D16 de la vue d'ensemble).
+
+1. Staging : lot C1 recetté (lignes de frais : table, lecteurs et fronts, vérification fiscale passée) avant de recetter le prélèvement.
+2. Production : migrations dans l'ordre des lots, dont `booking_guarantees` (et la catégorie de TVA `-2`) ; puis API, back-office, site de réservation, caisse. Empreinte **désactivée** partout (réglage faux par défaut).
+3. CGV de WelloResto mises à jour (mention de la politique d'empreinte), en dernier.
+4. Activation sur un établissement pilote en mode réel, avec Ilies.
+
+---
+
+## 15. Liste de contrôle
+
+- [ ] Migration `booking_guarantees` `.up` / `.down`, commentaires SQL ; catégorie de TVA `-2` (vérifier qu'elle est libre en production) ; constante `models.TVACategoryNoShowID`.
+- [ ] Statut `awaiting_guarantee` (machine d'états, conflits, listes, dont `activeBookingStatuses` de `locations`).
+- [ ] Rapport de caisse : catégorie `-2` dans la ventilation de TVA (§8.2).
+- [ ] Import de carte : vérifier qu'une catégorie de type inconnu (`NO_SHOW`) est ignorée (`loadImportTvaRates` lit toutes les catégories actives).
+- [ ] Module `internal/modules/bookingguarantee` (handler, service, repository, models) + routes.
+- [ ] Méthodes Stripe (`internal/infrastructure/stripe/booking_guarantee.go`) : client, Checkout setup, SetupIntent, PaymentIntent hors session, Checkout paiement, detach, refund, relectures.
+- [ ] Création publique (après `COMMIT`), repli D5, routes publiques `guarantee-status` et `guarantee/retry`.
+- [ ] Webhooks (aiguillage avant le `switch` par défaut, recherche par PaymentIntent pour les charges).
+- [ ] Actions du personnel : prélever, lien, libérer, rembourser, annulation tardive.
+- [ ] `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`, sentinelle `RESERVATION`, `order_source`.
+- [ ] Z : requalification `RESERVATION`.
+- [ ] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export.
+- [ ] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
+- [ ] Gabarits e-mail : bloc politique dans la confirmation, `booking_guarantee_charged.html`, `booking_guarantee_payment_link.html` + tests de rendu.
+- [ ] Caisse, back-office, site.
+- [ ] Événements `guarantee_*`, source `backoffice`.
+- [ ] Tests §13.
+- [ ] `docs/decisions.md` : entrée datée ; `CLAUDE.md` si une variable ou une tâche est ajoutée.

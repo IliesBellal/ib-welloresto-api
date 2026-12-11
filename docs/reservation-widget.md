@@ -1,0 +1,331 @@
+# Widget de réservation pour le site du restaurant (lot F)
+
+| | |
+|---|---|
+| **Objet** | Un widget à coller sur le site du restaurant, qui fonctionne comme celui de Zenchef : bouton flottant, fenêtre de réservation, ouverture depuis n'importe quel bouton du site, affichage dans une page. Réglages dans le back-office, mesure d'audience dans la page Analyse, démonstration sur le site vitrine |
+| **Statut** | Plan final du 2026-12-11, prêt à coder. Décisions d'Ilies du 2026-12-11 (D17 de la vue d'ensemble, W1 à W8 ci-dessous) |
+| **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot F) |
+| **Dépôts touchés** | `luxury-table-booking` (site de réservation, `rsv.welloresto.fr` : script du widget et mode intégré), `ib-welloresto-api`, `wello-back-office`, `wello-resto-vitrine` |
+| **Prérequis** | Lot A (robustesse). Lot D pour l'étape « carte bancaire » dans le widget (§5). Tout part en production avec le reste du plan (D16) |
+
+---
+
+## 0. Comment lire cette fiche
+
+- Écrite pour être codée par une autre session. Chemins du 2026-12-11.
+- Référence fonctionnelle : le widget Zenchef, tel que le décrit son extension WordPress (sources en fin de fiche). On reproduit **les comportements**, avec **nos propres noms** (`data-wr-…`, `WelloResto.open()`), notre code et notre marque : rien n'est repris de Zenchef.
+- Le site de réservation est une application Vite + React (`luxury-table-booking`, routes `/restaurant/:slug`, `/restaurant/:slug/booking/:bookingNumber`, `/restaurant/:slug/attente/:token`), qui appelle `/rsv/{slug}/…` de l'API. Il est servi par `rsv.welloresto.fr` (production) et `rsv-staging.onrender.com` (staging), déjà autorisés par le CORS de l'API.
+
+---
+
+## 1. Décisions
+
+| # | Décision |
+|---|---|
+| W1 | **Comportements de Zenchef** : un script sur le site du restaurant affiche un **bouton flottant** qui ouvre une **fenêtre** contenant le parcours de réservation ; tout élément portant `data-wr-action="open"`, ou un lien `#wr-reservation`, l'ouvre aussi ; une API JavaScript `WelloResto.open()`, `.close()`, `.toggle()` ; un **mode « dans la page »** (formulaire affiché dans un emplacement du site) ; ouverture automatique après un délai ; position, couleur, texte du bouton, bouton masquable, langue. |
+| W2 | **Le parcours affiché est le site de réservation lui-même**, en mode intégré (`?embed=1`), dans une `iframe` servie par `rsv.welloresto.fr`. Un seul parcours à maintenir ; aucun appel à l'API depuis le site du restaurant, sauf la configuration et la mesure d'audience (§3.4). |
+| W3 | **Réglages dans le back-office**, Réservations › Widget, stockés chez nous : changer la couleur ou le texte ne demande pas de recoller le code. Page soignée « à la Stripe » : aperçu en direct, code à copier en un clic, instructions par plateforme. Les attributs du code collé l'emportent sur les réglages. |
+| W4 | **Langues** : français seul au lancement, mais **code prêt** pour en ajouter : tous les textes du site de réservation et du widget dans un catalogue par langue, dates et montants mis en forme selon la langue, attribut `data-lang`. Les e-mails et SMS ne changent pas dans ce lot. |
+| W5 | **Mesure d'audience dans la page Analyse du back-office** (nouvel onglet « Réservation »), anonyme comme celle de ScanNOrder et des bornes (`docs/mesure-audience.md`, D17 et D22) : ni cookie, ni identifiant persistant, ni traceur tiers, **rien d'écrit sur le site du restaurant**. |
+| W6 | **Démonstration sur le site vitrine** (page Réservation), branchée sur l'**établissement 2** en production. |
+| W7 | **Pas d'extension WordPress** : le code se colle tel quel (WordPress, Wix, Squarespace, Webflow, site sur mesure) ; la page du back-office explique comment, plateforme par plateforme. |
+| W8 | **La carte de l'empreinte se saisit dans la page** (Stripe Embedded Checkout, `ui_mode=embedded`) : la page de paiement hébergée par Stripe ne peut pas s'afficher dans une `iframe`. Même parcours sur le site de réservation et dans le widget ; remplace la redirection de la fiche D (§5). |
+
+Les réservations venues du widget ont `bookings.source = 'widget'` (colonne existante, `varchar(16)` ; le site de réservation écrit déjà `'web'`, le personnel `'staff'`).
+
+---
+
+## 2. Code à coller
+
+```html
+<script src="https://rsv.welloresto.fr/widget/v1.js" data-restaurant="le-bistrot" async></script>
+```
+
+C'est tout. Le bouton flottant apparaît, avec la couleur et le texte réglés dans le back-office.
+
+Attributs facultatifs (ils l'emportent sur les réglages du back-office) :
+
+| Attribut | Valeurs | Effet |
+|---|---|---|
+| `data-restaurant` | identifiant public (`slug`) | **Obligatoire.** L'établissement. |
+| `data-lang` | `fr` (seule langue au lancement) | Langue du bouton et du parcours. Langue inconnue → `fr`. |
+| `data-color` | `#RRGGBB` | Couleur du bouton et du parcours. |
+| `data-position` | `bottom-right`, `bottom-left` | Position du bouton flottant. |
+| `data-button-text` | texte, 40 caractères au plus | Texte du bouton. |
+| `data-hide-button` | `true` | Pas de bouton flottant : ouverture par les boutons du site seulement. |
+| `data-auto-open` | secondes (`0` = jamais) | Ouverture automatique après ce délai, une fois par onglet. |
+| `data-source` | texte court (`site`, `instagram`…) | Source enregistrée par la mesure d'audience (§7). |
+
+Ouvrir le widget depuis le site du restaurant :
+
+```html
+<button data-wr-action="open">Réserver une table</button>
+<a href="#wr-reservation">Réserver</a>
+<script>WelloResto.open();</script>
+```
+
+Afficher le parcours **dans la page** (sans fenêtre) :
+
+```html
+<div data-wr-booking-inline></div>
+<script src="https://rsv.welloresto.fr/widget/v1.js" data-restaurant="le-bistrot" async></script>
+```
+
+Le code est le même en staging avec `https://rsv-staging.onrender.com/widget/v1.js`.
+
+---
+
+## 3. Le script `widget/v1.js` (dépôt `luxury-table-booking`)
+
+### 3.1 Construction
+
+- Second point d'entrée Vite, en mode bibliothèque : `src/widget/loader.ts` → `dist/widget/v1.js` (format IIFE). **TypeScript sans React ni dépendance**, objectif moins de 15 Ko compressé.
+- Chemin versionné (`/widget/v1.js`) : un changement incompatible donnera `v2.js`, et `v1.js` restera servi.
+- L'origine du site de réservation et l'adresse de l'API sont lues **dans l'adresse du script lui-même** (`document.currentScript.src`) et dans les variables de construction : le même code marche en staging et en production.
+
+### 3.2 Comportement
+
+1. **Une seule instance par page** : un second script est ignoré (avertissement dans la console).
+2. Lecture des attributs, puis `GET {API}/rsv/{slug}/widget-config` (§6.2). Réponse `enabled: false`, établissement inconnu ou module Réservation inactif → **rien n'est affiché** (avertissement dans la console).
+3. Configuration illisible ou API injoignable → bouton affiché avec les valeurs par défaut : le site du restaurant propose toujours la réservation ; le parcours affichera sa propre erreur.
+4. **Bouton flottant** dans un *Shadow DOM* : les styles du site ne le cassent pas, et les nôtres ne touchent pas au site. Accessible : `<button>`, libellé, contraste suffisant (texte blanc ou noir selon la couleur), focus visible.
+5. **Ouverture** (bouton, `data-wr-action="open"`, lien `#wr-reservation`, `WelloResto.open()`, ouverture automatique) : voile + fenêtre centrée (plein écran sur mobile) contenant l'`iframe` `https://rsv.welloresto.fr/restaurant/{slug}?embed=1&lang=…&visit=…&src=…&host=…`. L'`iframe` n'est créée qu'à la **première ouverture** ; au survol du bouton, une connexion préalable (`preconnect`) accélère le chargement.
+6. **Fermeture** : bouton « Fermer » **dans la fenêtre du script** (il marche même si le parcours n'a pas chargé), touche Échap, clic sur le voile. `role="dialog"`, `aria-modal`, focus piégé dans la fenêtre puis rendu au bouton d'origine, défilement de la page bloqué pendant l'ouverture, animation coupée si `prefers-reduced-motion`.
+7. **Parcours qui ne charge pas** (bloqueur, politique de sécurité du site) : au bout de 8 s sans message `wr:ready`, la fenêtre propose « Ouvrir la réservation dans un nouvel onglet » (adresse de la page de réservation).
+8. **Mode dans la page** : si un élément `[data-wr-booking-inline]` existe, l'`iframe` y est placée directement (pas de bouton ni de fenêtre) ; sa hauteur suit le contenu (message `wr:resize`).
+9. **Ne jamais casser le site du restaurant** : tout le script dans un `try/catch`, chargement `async`, aucune variable globale autre que `window.WelloResto`, **aucun cookie ni stockage** écrit sur le site du restaurant.
+
+### 3.3 Messages entre le script et le parcours
+
+`postMessage`, origine **vérifiée des deux côtés** (`event.origin` = origine du site de réservation ; côté parcours, `event.source === window.parent`). Messages du parcours vers le script :
+
+| Message | Données | Effet |
+|---|---|---|
+| `wr:ready` | — | Parcours chargé (annule le délai de 8 s). |
+| `wr:resize` | `height` | Mode dans la page : hauteur de l'`iframe`. |
+| `wr:close` | — | Le parcours demande la fermeture (par exemple après « Terminer »). |
+| `wr:booking_confirmed` | `party_size`, `date` (jour), `status` | Réservation enregistrée. **Aucune donnée personnelle.** |
+
+Sur `wr:booking_confirmed`, le script émet sur la page du restaurant un événement `welloresto:booking-confirmed` (`CustomEvent`, mêmes données) et, si `window.dataLayer` existe, y pousse `{event: "welloresto_booking_confirmed", party_size}` : le restaurant qui a son propre Google Tag Manager peut compter ses réservations sans que nous chargions le moindre traceur.
+
+### 3.4 Appels à l'API depuis le site du restaurant
+
+Seuls deux appels partent du site du restaurant, sans cookie ni authentification : `GET /rsv/{slug}/widget-config` et `POST /rsv/events` (§7.2). Ces deux routes répondent `Access-Control-Allow-Origin: *` (sans `Allow-Credentials`) : à ajouter dans `internal/middleware/cors.go` **pour ces deux routes seulement**, la liste blanche du reste ne change pas. Tous les autres appels partent de l'`iframe`, donc de `rsv.welloresto.fr`, déjà autorisé.
+
+---
+
+## 4. Le site de réservation en mode intégré (`?embed=1`)
+
+Fichiers : `src/App.tsx`, `src/pages/Index.tsx`, `src/pages/Reservation.tsx`, `src/components/RestaurantHeader.tsx`, `src/lib/api.ts`, `src/lib/storage.ts`, nouveau `src/lib/embed.ts`.
+
+- `src/lib/embed.ts` lit une fois `embed`, `lang`, `visit`, `src`, `host` dans l'adresse et les garde pour la session de l'onglet (en mémoire, et dans l'adresse lors des navigations internes).
+- **Mise en page compacte** : en-tête réduit (nom du restaurant, sans grande image), marges réduites, pas de pied de page. La fermeture est assurée par le script (§3.2) ; à la fin du parcours, un bouton « Terminer » envoie `wr:close`.
+- **Liens qui sortent du parcours** (page de la réservation, conditions) : `target="_blank"`. L'écran de confirmation garde le récapitulatif dans le widget et propose « Voir ma réservation » dans un nouvel onglet.
+- **Création** : `createBooking` envoie `channel: "widget"` en mode intégré, `"web"` sinon, plus `visit_source` et `host` (§7.3). L'API écrit `bookings.source = 'widget'` pour `channel = "widget"`, `'web'` pour toute autre valeur.
+- **Stockage** : `src/lib/storage.ts` protège déjà `localStorage` par `try/catch` ; dans une `iframe` sur un autre site, le navigateur peut le cloisonner ou le refuser : le parcours doit fonctionner sans (vérifier chaque lecture).
+- **Couleur** : `data-color` (transmis par le script dans l'adresse) l'emporte sur `design.primary_color` de l'établissement (`src/lib/branding.ts`).
+- **Mise en cadre autorisée** : le site de réservation ne doit envoyer ni `X-Frame-Options` ni `frame-ancestors` restrictif (vérifier la configuration de l'hébergement Render). Toutes ses pages deviennent intégrables : l'annulation d'une réservation garde sa fenêtre de confirmation, ce qui suffit contre une page piège.
+
+---
+
+## 5. Carte de l'empreinte dans la page (W8, modifie la fiche D §5)
+
+- L'API crée la session Checkout avec **`ui_mode=embedded`** (`stripe.CheckoutSessionUIModeEmbedded`, stripe-go v84), `return_url` = `{site}/restaurant/{slug}/booking/{bookingNumber}?guarantee=return&session_id={CHECKOUT_SESSION_ID}` et `redirect_on_completion=if_required`, à la place de `success_url` / `cancel_url`. Tout le reste de la fiche D §5.2 est inchangé (`mode=setup`, compte connecté, métadonnées, texte de politique, `expires_at`).
+- Réponses : `client_secret` (et `stripe_account_id`) à la place de `checkout_url`, pour la création comme pour `guarantee/retry`.
+- Site : étape « Carte bancaire » dans le parcours ; `loadStripe(VITE_STRIPE_PUBLISHABLE_KEY, { stripeAccount })`, puis `stripe.initEmbeddedCheckout({ fetchClientSecret, onComplete })`, monté dans l'étape. `onComplete` → écran « Validation de votre carte… » et appel de `guarantee-status` (fiche D §5.3). Nouvelle variable de construction du site : **`VITE_STRIPE_PUBLISHABLE_KEY`**, clé publique de la plateforme (de test sur staging).
+- **À vérifier en tout premier, en mode test** : la version de l'API Stripe utilisée par stripe-go v84 accepte `mode=setup` avec `ui_mode=embedded` sur un compte connecté (3-D Secure compris). Si ce n'est pas le cas : s'arrêter et le signaler ; le repli est d'ouvrir la page Stripe hébergée dans un **nouvel onglet** (jamais dans le widget).
+- Le lien de paiement envoyé après un refus (fiche D §7.3) reste une page Stripe hébergée : il est ouvert depuis un e-mail ou un SMS, hors du widget.
+
+---
+
+## 6. Réglages (back-office)
+
+### 6.1 Données
+
+Migration `booking_widget_settings` (numéro : le suivant libre ; `merchant_id varchar(64)` comme partout) :
+
+```sql
+-- up
+CREATE TABLE IF NOT EXISTS booking_widget_settings (
+    merchant_id        varchar(64)  PRIMARY KEY,
+    enabled            boolean      NOT NULL DEFAULT true,
+    color              varchar(7)   NULL,      -- #RRGGBB ; NULL = design.primary_color de l'établissement
+    button_text        varchar(40)  NULL,      -- NULL = texte par défaut de la langue
+    position           varchar(12)  NOT NULL DEFAULT 'bottom-right',
+    show_button        boolean      NOT NULL DEFAULT true,
+    auto_open_seconds  integer      NOT NULL DEFAULT 0,
+    updated_at         timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT chk_bws_position CHECK (position IN ('bottom-right', 'bottom-left')),
+    CONSTRAINT chk_bws_color    CHECK (color IS NULL OR color ~ '^#[0-9A-Fa-f]{6}$'),
+    CONSTRAINT chk_bws_auto     CHECK (auto_open_seconds BETWEEN 0 AND 120)
+);
+COMMENT ON TABLE booking_widget_settings IS 'Réglages du widget de réservation à coller sur le site du restaurant (docs/reservation-widget.md). Absence de ligne = valeurs par défaut.';
+
+-- down
+DROP TABLE IF EXISTS booking_widget_settings;
+```
+
+Le widget est **actif par défaut** dès que le module Réservation l'est : coller le code suffit. Code tolérant à la table absente : valeurs par défaut.
+
+### 6.2 Routes
+
+| Méthode et chemin | Droits | Effet |
+|---|---|---|
+| `GET /bookings/widget` | `bookings.manage` | Réglages + `slug` + `script_url` + extraits de code prêts à copier |
+| `PUT /bookings/widget` | `bookings.manage` | Enregistre (`422` si une valeur est hors des limites ci-dessus) |
+| `GET /rsv/{slug}/widget-config` | public, `Access-Control-Allow-Origin: *`, même limite que `open-hours` | `{enabled, color, button_text, position, show_button, auto_open_seconds, languages: ["fr"]}` ; en-tête `Cache-Control: public, max-age=300` |
+
+### 6.3 Page Réservations › Widget (`wello-back-office`)
+
+Nouvelle page `src/pages/reservations/Widget.tsx`, route `/reservations/widget` (même garde que `/reservations/settings` : module `bookings`, droit `bookings.manage`), entrée de menu « Widget » sous Réservations.
+
+- **À gauche, les réglages** : activé, couleur (pastille + champ hexadécimal, « Couleur de l'établissement » par défaut), texte du bouton, position, bouton flottant affiché ou non, ouverture automatique (désactivée / après N secondes).
+- **À droite, l'aperçu en direct** : une fausse page de site dans une `iframe` (`https://rsv…/widget/preview.html?restaurant={slug}&color=…`) qui charge le **vrai** script avec les réglages en cours, avant même l'enregistrement.
+- **En dessous, le code** : bloc de code à police fixe, bouton « Copier » (retour « Copié »), onglets **HTML · WordPress · Wix · Squarespace · Webflow** avec trois étapes chacun (où coller le code), puis « Ouvrir le widget depuis vos boutons » (`data-wr-action`, lien `#wr-reservation`), « Afficher la réservation dans une page » (mode dans la page) et, replié, « Pour votre prestataire web » (adresses à autoriser si le site a une politique de sécurité : `script-src` et `frame-src` du site de réservation, `connect-src` de l'API).
+- Rendu soigné et sobre, sur le modèle des pages d'intégration de Stripe : beaucoup d'air, hiérarchie claire, aucun texte technique hors du bloc replié (règle « pas de texte technique dans l'interface »). Couleurs du design system du back-office, mode sombre compris.
+
+---
+
+## 7. Mesure d'audience (W5)
+
+### 7.1 Principes
+
+Mêmes règles que `docs/mesure-audience.md` : événements anonymes, ni IP, ni cookie, ni identifiant persistant ; conservation 25 mois (`CleanupOldAudienceEvents`). La « visite » est un identifiant tiré au hasard **en mémoire** par le script à chaque chargement de page (jamais stocké sur le site du restaurant), transmis au parcours dans l'adresse. Le site de réservation ouvert directement (hors widget) tire le sien par onglet, comme ScanNOrder (D20). `host` = **nom de domaine seul** de la page qui porte le widget (jamais le chemin ni les paramètres).
+
+### 7.2 Données et collecte
+
+Migration `rsv_audience` (numéro : le suivant libre) :
+
+```sql
+-- up
+CREATE TABLE IF NOT EXISTS rsv_events (
+    id           bigserial    PRIMARY KEY,
+    merchant_id  varchar(64)  NOT NULL,
+    event_type   varchar(32)  NOT NULL,
+    channel      varchar(10)  NOT NULL,   -- web | widget
+    visit_id     varchar(36)  NULL,
+    source       varchar(32)  NULL,
+    host         varchar(255) NULL,
+    detail       varchar(32)  NULL,       -- widget_open : button | link | auto | api | inline
+    created_at   timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT chk_rsv_events_channel CHECK (channel IN ('web', 'widget')),
+    CONSTRAINT chk_rsv_events_type CHECK (event_type IN (
+        'widget_load', 'widget_open', 'form_view', 'slots_view', 'slot_selected',
+        'details_view', 'guarantee_view'))
+);
+CREATE INDEX IF NOT EXISTS idx_rsv_events_merchant ON rsv_events (merchant_id, created_at);
+
+CREATE TABLE IF NOT EXISTS rsv_booking_attributions (
+    booking_id   integer      PRIMARY KEY,   -- bookings.booking_id
+    merchant_id  varchar(64)  NOT NULL,
+    channel      varchar(10)  NOT NULL,
+    source       varchar(32)  NULL,
+    host         varchar(255) NULL,
+    created_at   timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rsv_attr_merchant ON rsv_booking_attributions (merchant_id, created_at);
+
+-- down
+DROP TABLE IF EXISTS rsv_booking_attributions;
+DROP TABLE IF EXISTS rsv_events;
+```
+
+| Événement | Envoyé par | Quand |
+|---|---|---|
+| `widget_load` | script | Bouton affiché (une fois par chargement de page) |
+| `widget_open` | script | Ouverture, `detail` = déclencheur |
+| `form_view` | parcours | Étape 1 affichée (canal `web` ou `widget`) |
+| `slots_view` | parcours | Créneaux affichés |
+| `slot_selected` | parcours | Créneau choisi |
+| `details_view` | parcours | Formulaire des coordonnées affiché |
+| `guarantee_view` | parcours | Étape « carte bancaire » affichée (lot D) |
+
+- `POST /rsv/events` `{visit_id?, events: [{type, slug, channel, source?, host?, detail?}]}` : 25 événements au plus par lot, 120 lots par minute et par IP, `Access-Control-Allow-Origin: *`, réponse `204`. Établissement inconnu ou événement mal formé ignoré seul ; corps illisible → `400`. Envoi par lots et en tâche de fond côté client (`navigator.sendBeacon` en fin de page) : **un échec de la mesure n'a jamais d'effet sur la réservation**.
+- La **réservation** n'est pas un événement envoyé par le navigateur : `POST /rsv/{slug}/booking/create` accepte `channel`, `visit_source` et `host` et écrit `rsv_booking_attributions` dans la même transaction que la réservation (modèle `sno_order_attributions`, sans `visit_id`).
+- `CleanupOldAudienceEvents` purge aussi `rsv_events` et `rsv_booking_attributions` après 25 mois.
+
+### 7.3 Onglet « Réservation » de la page Analyse
+
+- `POST /analytics/bookings` `{date_from, date_to, merchant_ids?}`, mêmes droits et même périmètre que `POST /analytics/scannorder` → `{scope, audience_since, totals, funnel, channels, sources, hosts, statuses, daily, by_merchant}` :
+  - `totals` : réservations, couverts, taux d'absence (`no_show` ÷ réservations passées), annulations tardives, montant prélevé par les empreintes (lot D) ;
+  - `funnel` : `widget_load` → `widget_open` → `form_view` → `slot_selected` → `details_view` → `guarantee_view` → réservations, par canal ;
+  - `channels` : réservations et couverts par `bookings.source` (`widget`, `web`, `staff`, autres) ;
+  - `sources`, `hosts` : réservations par source et par site d'origine (attributions) ;
+  - `statuses` : répartition par statut ; `daily` ; `by_merchant`.
+- Back-office : `src/components/analytics/BookingAnalyticsTab.tsx`, onglet `reservation` ajouté à `TABS` de `src/pages/DashboardAnalysis.tsx`, même mise en page que les onglets ScanNOrder et Borne. Affiché si le module Réservation est actif. Avant `audience_since`, l'entonnoir affiche « mesure en place depuis le … ».
+- `docs/mesure-audience.md` : nouvelle section « Réservation » (décisions W5, événements, routes).
+
+### 7.4 Confidentialité
+
+- Politique de confidentialité du site vitrine (`wello-resto-vitrine`, `src/pages/confidentialite.astro`, §8) : ajouter la mesure du parcours de réservation et du widget (finalité, aucun cookie, aucun croisement, 25 mois).
+- Page Widget du back-office : une phrase simple, « Le widget ne dépose aucun cookie sur votre site », sans conseil juridique.
+
+---
+
+## 8. Langues (W4)
+
+- **Site de réservation** : nouveau dossier `src/i18n/` : `fr.ts` (tous les textes visibles, y compris messages d'erreur et libellés d'accessibilité), `index.ts` (`t(key, params)`, `useLocale()`, `SUPPORTED_LOCALES = ["fr"]`). Langue = `?lang=` (ou `data-lang` transmis par le script), sinon `fr` ; une langue non prise en charge retombe sur `fr`.
+- Remplacer les `toLocaleDateString("fr-FR", …)` et les montants formatés à la main par `Intl.DateTimeFormat` / `Intl.NumberFormat` avec la langue courante (`src/pages/Index.tsx`, `Reservation.tsx`, `Waitlist.tsx`, `src/lib/api.ts` `formatBookingDate`).
+- **Script du widget** : textes par défaut (bouton, « Fermer », « Ouvrir dans un nouvel onglet ») dans le même catalogue, importé au moment de la construction.
+- **API** : le parcours affiche des textes à partir des **codes** renvoyés par l'API (`data.status`), jamais des phrases de l'API, sauf `policy_text` (fiche D §4.1) : `bookingguarantee.PolicyText` prend une langue en paramètre (français seul pour l'instant).
+- Test : chaque clé de `fr.ts` existe dans tout autre catalogue ajouté plus tard (test de parité, vide tant qu'il n'y a qu'une langue) ; aucun texte français écrit en dur dans `src/pages` et `src/components` (test qui cherche les lettres accentuées hors de `src/i18n`).
+- Ajouter une langue = un fichier `xx.ts` + `SUPPORTED_LOCALES` ; les e-mails et SMS restent en français (hors de ce lot).
+
+---
+
+## 9. Démonstration sur le site vitrine (W6)
+
+- `wello-resto-vitrine`, `src/pages/fonctionnalites/reservation.astro` : nouvelle section « Essayez le widget », avec le **vrai** code en mode dans la page (`data-wr-booking-inline`) et un bouton qui ouvre la fenêtre (`data-wr-action="open"`), sur l'établissement **2** (`data-restaurant` = son `slug` en production ; `rsv-staging` et le `slug` de staging pendant la recette). Balise `<script is:inline>` (Astro ne doit pas la regrouper).
+- Mention sous la démonstration : « Démonstration : votre demande est envoyée à notre restaurant de test. »
+- **Les réservations faites depuis la démonstration sont de vraies réservations de l'établissement 2**, avec l'e-mail de confirmation au visiteur. Avant la mise en production, vérifier les réglages de l'établissement 2 : module Réservation actif, acceptation automatique, **SMS coupés** (facturés), empreinte coupée, demande d'avis Google coupée.
+- **Textes de la page à mettre à jour** : elle dit aujourd'hui qu'aucune empreinte bancaire n'existe. Avec ce plan : empreinte bancaire, widget, placement par table, statistiques. Suivre le processus du dépôt vitrine (`docs/copy/welloresto-copy-reservation.md`, `docs/decisions-log.md`), textes validés par Ilies.
+
+---
+
+## 10. Sans risque
+
+| Situation | Ce qui se passe |
+|---|---|
+| API injoignable au chargement | Bouton affiché avec les valeurs par défaut ; le parcours affiche son erreur à l'ouverture |
+| Widget désactivé, établissement inconnu, module coupé | Rien n'est affiché (avertissement dans la console) |
+| `iframe` bloquée (bloqueur, politique de sécurité du site) | Après 8 s, lien « Ouvrir dans un nouvel onglet » |
+| Erreur dans le script | Rattrapée : le site du restaurant n'est jamais touché |
+| Message d'une autre origine | Ignoré (origine vérifiée des deux côtés) |
+| Mesure d'audience en échec | Ignorée ; jamais d'effet sur la réservation |
+| Stockage refusé dans l'`iframe` | Parcours complet sans stockage |
+| Embedded Checkout refusé par Stripe pour `mode=setup` | Arrêt et signalement au début du lot ; repli : page Stripe dans un nouvel onglet (§5) |
+
+---
+
+## 11. Tests et critères d'acceptation
+
+- **Script** (Vitest + jsdom, `src/widget/*.test.ts`) : lecture des attributs, une seule instance, ouverture et fermeture par chaque déclencheur, API `open` / `close` / `toggle`, focus piégé puis rendu, messages d'une autre origine ignorés, configuration illisible → valeurs par défaut, aucune exception vers la page, aucune écriture de cookie ni de stockage.
+- **Parcours de bout en bout** (Playwright, `playwright-fixture.ts`) : une page de test servie sur **une autre origine** charge le script ; réservation complète en fenêtre, en mode dans la page (hauteur suivie) et sur mobile ; étape carte avec les cartes de test Stripe (`4242…`, `4000 0027 6000 3184` avec 3-D Secure) ; fermeture au milieu puis réouverture.
+- **API** (intégration Postgres) : `widget-config` (valeurs par défaut sans ligne, `enabled = false`, en-têtes CORS `*` sur ces deux routes et **pas** sur les autres), `POST /rsv/events` (limites, types invalides ignorés), `bookings.source = 'widget'` et attribution écrite avec la réservation, `POST /analytics/bookings` (entonnoir, canaux, taux d'absence), purge à 25 mois.
+- **Back-office** : page Widget (enregistrement, aperçu qui suit les réglages, copie), onglet Réservation.
+- **Vitrine** : construction sans erreur ; démonstration fonctionnelle contre staging pendant la recette.
+- **Critère** : sur un site de test externe, coller le code d'une ligne, réserver avec empreinte, retrouver la réservation (`source = widget`) en caisse et au back-office, et la voir dans l'onglet Réservation de la page Analyse, avec son site d'origine.
+
+---
+
+## 12. Liste de contrôle
+
+- [ ] Vérification Stripe : `mode=setup` + `ui_mode=embedded` sur compte connecté, en mode test (§5).
+- [ ] Site de réservation : catalogue de langues et `Intl` (§8).
+- [ ] Site de réservation : mode intégré `?embed=1`, messages `wr:*`, `channel` / `visit_source` / `host` à la création, mise en cadre autorisée.
+- [ ] Script `widget/v1.js` (bouton, fenêtre, mode dans la page, API JS, déclencheurs, repli 8 s) + page `widget/preview.html`.
+- [ ] Étape carte en Embedded Checkout (site et widget) ; `VITE_STRIPE_PUBLISHABLE_KEY` ; fiche D alignée.
+- [ ] API : migration `booking_widget_settings`, routes `/bookings/widget` et `/rsv/{slug}/widget-config`, CORS `*` sur deux routes.
+- [ ] API : migration `rsv_audience`, `POST /rsv/events`, attributions, `bookings.source = 'widget'`, purge, `POST /analytics/bookings`.
+- [ ] Back-office : page Réservations › Widget, onglet Réservation de la page Analyse.
+- [ ] Vitrine : démonstration (établissement 2), textes de la page Réservation, politique de confidentialité.
+- [ ] Établissement 2 en production : réglages vérifiés (§9).
+- [ ] Tests §11.
+- [ ] `docs/mesure-audience.md`, `docs/decisions.md` (entrée datée), `CLAUDE.md` si une variable ou une tâche est ajoutée.
+
+---
+
+## Sources
+
+- Comportements du widget Zenchef : [extension WordPress « Zenchef widget integration »](https://wordpress.org/plugins/zenchef-widget-integration/), [README](https://cdn.jsdelivr.net/wp/zenchef-widget-integration/trunk/README.txt) (bouton flottant, fenêtre en `iframe`, `data-zc-action="open"`, `ZcWidget.open()`, mode dans la page, ouverture automatique, couleur, position, langue).
+- Stripe : `ui_mode` `embedded` présent dans stripe-go v84 (`CheckoutSessionUIModeEmbedded`, `RedirectOnCompletion`) ; Checkout intégré à vérifier en mode `setup` au début du lot (§5).
