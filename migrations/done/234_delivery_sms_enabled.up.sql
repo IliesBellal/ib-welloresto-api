@@ -4,8 +4,8 @@
 --   delivery_sms_enabled  faux par défaut (chaque SMS est facturé) : le SMS
 --   s'arrête partout, chaque établissement l'active s'il le veut.
 --
--- sms_enabled reste l'interrupteur général (fidélité, relances d'ardoise) :
--- le SMS de livraison demande les deux.
+-- sms_enabled reste l'interrupteur des autres SMS (fidélité, relances
+-- d'ardoise) : il ne bloque pas le SMS de livraison.
 --
 -- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code lit la colonne).
 -- Rejouable.

@@ -1,0 +1,13 @@
+-- Rappels de relevé des températures sur la caisse : préférence propre à
+-- chaque utilisateur (un livreur peut couper un rappel qui ne le concerne pas,
+-- le responsable le garde).
+--
+--   haccp_temp_reminders  vrai par défaut : tout le monde reçoit le rappel,
+--   chacun le coupe depuis les réglages de la caisse.
+--
+-- Lue et modifiée par GET/PUT /haccp/temperature-reminders
+-- (internal/modules/haccp/temperature_reminders.go).
+--
+-- ORDRE DE DÉPLOIEMENT : migration AVANT le code (le code lit la colonne).
+-- Rejouable.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS haccp_temp_reminders boolean NOT NULL DEFAULT true;
