@@ -127,6 +127,14 @@ func (r *CustomersRepository) UpdateOrCreateCustomer(ctx context.Context, c *mod
 			// Création sans information de consentement : non contactable.
 			v = false
 		}
+		// Une autre valeur absente n'est pas envoyée : la valeur par défaut de
+		// la base s'applique. Envoyer NULL explicitement contournait le
+		// DEFAULT 'WELLO_RESTO' de customer_brand (NOT NULL) et faisait
+		// échouer toute réservation en ligne d'un client inconnu de
+		// l'établissement.
+		if v == nil {
+			continue
+		}
 		cols = append(cols, col)
 		placeholders = append(placeholders, "?")
 		values = append(values, v)

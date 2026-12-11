@@ -127,16 +127,29 @@ func ResolveDurationMinutes(partySize int, settings BookingSettings, rules []Dur
 	return settings.DefaultBookingDuration
 }
 
+// parseIntervalTime lit une date de réservation scannée en texte et la ramène
+// en UTC (les clés d'occupation sont des heures UTC). database/sql la formate
+// en RFC 3339 dans le fuseau du serveur : « …Z » sur Render, « …+01:00 » sur
+// un poste en heure de Paris. L'ancien format figé « …Z » ignorait alors
+// toutes les réservations existantes, donc la capacité.
+func parseIntervalTime(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
 func BuildOccupationByInterval(bookings []IntervalBooking, interval int, settings BookingSettings, rules []DurationRule) map[string]int {
 	settings = NormalizeBookingSettings(settings)
 	occ := make(map[string]int)
 
 	for _, b := range bookings {
-		start, _ := time.Parse("2006-01-02T15:04:05Z", b.StartDate)
+		start, _ := parseIntervalTime(b.StartDate)
 		end := start
 
 		if b.EndDate != nil {
-			end, _ = time.Parse("2006-01-02T15:04:05Z", *b.EndDate)
+			end, _ = parseIntervalTime(*b.EndDate)
 		} else if b.DurationMinutes != nil && *b.DurationMinutes > 0 {
 			end = start.Add(time.Duration(*b.DurationMinutes) * time.Minute)
 		} else {

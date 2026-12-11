@@ -2,6 +2,8 @@ package bookings
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"welloresto-api/internal/helpers"
@@ -61,8 +63,16 @@ func (h *BookingsHandler) SeatWaitlistEntry(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Corps facultatif : {"location_id": "12"}, la table où le client est
+	// installé. Sans corps, comportement inchangé.
+	var req SeatWaitlistRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		models.SendJSON(w, http.StatusBadRequest, "bookings", "waitlist_seat", map[string]string{"error": "invalid_body"})
+		return
+	}
+
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
-	entry, err := h.svc.SeatWaitlistEntry(r.Context(), token, id)
+	entry, err := h.svc.SeatWaitlistEntry(r.Context(), token, id, req.LocationID)
 	if err != nil {
 		models.SendErrorJSON(w, "bookings", "waitlist_seat", err)
 		return

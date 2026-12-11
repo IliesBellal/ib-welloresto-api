@@ -89,7 +89,14 @@ func templateFixtures() map[string]interface{} {
 			EmailBaseData: base, Establishment: "Le Comptoir", DateLabel: "lundi 28 septembre 2026", TimeLabel: "9h00",
 			Phone: "06 00 00 00 00", GoogleCalendarLink: "https://calendar.google.com/calendar/render?action=TEMPLATE",
 		},
-		"demo_request.html":   demoRequestFixture("depliant · print · dpl_sno_brn_2610"),
+		"demo_request.html": demoRequestFixture("depliant · print · dpl_sno_brn_2610"),
+		"ops_alert.html": OpsAlertData{Env: "prod", Groups: []OpsAlertGroup{
+			{Kind: "stripe_async_failed", MerchantID: "212", MerchantName: est.Name, Occurrences: 3,
+				FirstAt: "11/12/2026 19:02", LastAt: "11/12/2026 19:14", SubjectType: "payment_intent", SubjectID: "pi_3Q",
+				Sample: `{"operation":"refund","error":"stripe: timeout"}`},
+			{Kind: "panic_recovered", Occurrences: 1, FirstAt: "11/12/2026 19:05", LastAt: "11/12/2026 19:05",
+				SubjectType: "goroutine", SubjectID: "orders.platform_ready"},
+		}},
 		"otp.html":            MFAMailData{EmailBaseData: base, MFACode: "482913", ExpiresIn: 10},
 		"password_reset.html": PasswordResetMailData{EmailBaseData: base, FirstName: "Sarah", ResetURL: "https://backoffice.welloresto.fr/reset-password?token=abc", ExpiresIn: 30},
 		"merchant_user_linked.html": map[string]interface{}{
@@ -334,5 +341,24 @@ func TestReviewRequestTemplate(t *testing.T) {
 	}
 	if !strings.Contains(html, ">Merci pour votre commande<") {
 		t.Error("variante sans prénom incorrecte")
+	}
+}
+
+func TestOpsAlertSubject(t *testing.T) {
+	data := OpsAlertData{Env: "prod", Groups: []OpsAlertGroup{
+		{Kind: "email_send_failed", Occurrences: 1},
+		{Kind: "stripe_async_failed", Occurrences: 4},
+		{Kind: "panic_recovered", Occurrences: 2},
+		{Kind: "email_send_failed", MerchantID: "12", Occurrences: 2},
+		{Kind: "sms_send_failed", Occurrences: 1},
+	}}
+	want := "[WelloResto · prod] 10 alertes — stripe_async_failed, email_send_failed, panic_recovered…"
+	if got := data.Subject(); got != want {
+		t.Fatalf("Subject() = %q\nattendu    %q", got, want)
+	}
+
+	one := OpsAlertData{Groups: []OpsAlertGroup{{Kind: "panic_recovered", Occurrences: 1}}}
+	if got, want := one.Subject(), "[WelloResto · local] 1 alerte — panic_recovered"; got != want {
+		t.Fatalf("Subject() = %q, attendu %q", got, want)
 	}
 }

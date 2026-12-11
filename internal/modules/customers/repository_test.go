@@ -103,6 +103,39 @@ func TestUpdateOrCreateCustomer_PartialUpdate_IncludesProvidedFields(t *testing.
 	}
 }
 
+// Un client créé sans marque (réservation en ligne) ne doit pas envoyer
+// customer_brand = NULL : la colonne est NOT NULL avec DEFAULT 'WELLO_RESTO'.
+func TestUpdateOrCreateCustomer_InsertOmitsMissingValues(t *testing.T) {
+	t.Setenv("DB_DIALECT", "postgres")
+	db, mock, capture := newCapturingMockDB(t)
+	defer db.Close()
+
+	repo := NewCustomerRepository(db)
+	customer := &models.Customer{
+		MerchantID:  "merchant_1",
+		CustomerTel: strPtr("+33600000000"),
+	}
+
+	mock.ExpectQuery("anything").WillReturnRows(sqlmock.NewRows([]string{"customer_id"}).AddRow(7))
+
+	id, err := repo.UpdateOrCreateCustomer(context.Background(), customer)
+	if err != nil {
+		t.Fatalf("UpdateOrCreateCustomer() error = %v", err)
+	}
+	if id == nil || *id != "7" {
+		t.Fatalf("id = %v, want 7", id)
+	}
+	if strings.Contains(capture.lastSQL, "customer_brand") {
+		t.Fatalf("INSERT must not send customer_brand when absent, got SQL: %s", capture.lastSQL)
+	}
+	if !strings.Contains(capture.lastSQL, "customer_tel") || !strings.Contains(capture.lastSQL, "merchant_id") {
+		t.Fatalf("INSERT must send provided values, got SQL: %s", capture.lastSQL)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
 func TestGetCustomerByID_NotFound(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

@@ -300,6 +300,8 @@ RBAC — décision documentée dans le fichier (`docs/audit-import-produits.md �
 | PUT | `/haccp/settings` | authMiddleware | `haccp.manage` |
 | PUT | `/haccp/components/{id}/conservation` | authMiddleware | `haccp.manage` |
 | GET | `/haccp/hub` | authMiddleware | aucun |
+| GET | `/haccp/temperature-reminders` | authMiddleware | aucun |
+| PUT | `/haccp/temperature-reminders` | authMiddleware | aucun |
 | GET | `/haccp/activities` | authMiddleware | aucun |
 | GET | `/haccp/temperature-zones` | authMiddleware | aucun |
 | GET | `/haccp/corrective-actions` | authMiddleware | aucun |
@@ -571,7 +573,7 @@ client appelant encore en `GET` doit migrer vers `POST` (voir
 | PATCH | `/bookings/{booking_id}/no-show` | authMiddleware | aucun |
 | PATCH | `/bookings/{booking_id}/locations` | authMiddleware | aucun |
 | GET, POST | `/bookings/waitlist` | authMiddleware | aucun |
-| PATCH | `/bookings/waitlist/{id}/seat` | authMiddleware | aucun |
+| PATCH | `/bookings/waitlist/{id}/seat` | authMiddleware | aucun (corps facultatif `{"location_id"}` depuis le lot B réservation) |
 | PATCH | `/bookings/waitlist/{id}/cancel` | authMiddleware | aucun |
 | DELETE | `/bookings/waitlist/{id}` | authMiddleware | aucun |
 
@@ -603,6 +605,8 @@ client appelant encore en `GET` doit migrer vers `POST` (voir
 | GET | `/integrations/uber-eats` | authMiddleware | aucun |
 | GET | `/integrations/deliveroo` | authMiddleware | aucun |
 | GET | `/integrations/scannorder` | authMiddleware | aucun |
+| PATCH | `/integrations/scannorder/seo/review-request` | authMiddleware | `platforms.manage` **ou** `bookings.manage` (`RequireAnyPermission`, demande d'avis seule — docs/reservation-client-commande.md §5.2) |
+| POST | `/integrations/scannorder/seo/review-request/test` | authMiddleware | `platforms.manage` **ou** `bookings.manage` (avant : `platforms.manage`) |
 | PUT | `/integrations/scannorder/logo` | authMiddleware | `platforms.manage` (RBAC lot 10) |
 | PUT | `/integrations/scannorder/banner` | authMiddleware | `platforms.manage` (RBAC lot 10) |
 | PATCH | `/integrations/uber-eats` | authMiddleware | `platforms.manage` (RBAC lot 10) |

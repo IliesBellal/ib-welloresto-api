@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"strings"
 
 	"welloresto-api/internal/ai"
 	"welloresto-api/internal/database/dbx"
@@ -55,6 +56,23 @@ type App struct {
 	// destinataire vide enverrait silencieusement les demandes de démo dans
 	// le vide.
 	DemoRequestNotificationEmail string
+	// OpsAlertEmail reçoit l'alerte e-mail de l'équipe WelloResto (une adresse,
+	// ou plusieurs séparées par des virgules) quand une erreur est enregistrée
+	// dans diagnostic_events (docs/robustesse-alertes.md, A3). Facultative :
+	// vide, la tâche RunOpsAlerts ne fait rien (avertissement au démarrage).
+	OpsAlertEmail string
+}
+
+// OpsAlertRecipients renvoie les adresses de OPS_ALERT_EMAIL, sans espaces ni
+// entrées vides.
+func (a App) OpsAlertRecipients() []string {
+	var out []string
+	for _, addr := range strings.Split(a.OpsAlertEmail, ",") {
+		if addr = strings.TrimSpace(addr); addr != "" {
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 func Load() *AppConfig {
@@ -65,6 +83,7 @@ func Load() *AppConfig {
 			FiscalSigningKey:             os.Getenv("FISCAL_SIGNING_KEY"),
 			SignupContextSigningKey:      os.Getenv("SIGNUP_CONTEXT_SIGNING_KEY"),
 			DemoRequestNotificationEmail: os.Getenv("DEMO_REQUEST_NOTIFICATION_EMAIL"),
+			OpsAlertEmail:                os.Getenv("OPS_ALERT_EMAIL"),
 		},
 		Database:    loadDatabase(),
 		Google:      loadGoogle(),

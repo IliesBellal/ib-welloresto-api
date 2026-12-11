@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/rand"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/modules/marketplacecatalog"
+	"welloresto-api/internal/safego"
 )
 
 // Réveils par compte (docs/deliveroo-menu-sync.md, « Réveils »).
@@ -82,18 +82,13 @@ func (s *DeliverooService) RunWakeups(ctx context.Context) {
 	for _, st := range due {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(st SyncState) {
+		safego.Go("deliveroo.wakeup", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			wctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 			defer cancel()
-			defer func() {
-				if r := recover(); r != nil {
-					log.Error(fmt.Sprintf("[DELIVEROO] panic réveil %s/%s: %v", st.MerchantID, st.LocationID, r))
-				}
-			}()
 			s.processWakeup(wctx, st)
-		}(st)
+		})
 	}
 	wg.Wait()
 }

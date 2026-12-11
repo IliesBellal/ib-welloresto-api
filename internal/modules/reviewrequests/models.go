@@ -57,9 +57,11 @@ var (
 	ErrMissingRecipient = errors.New("missing_user_email")
 )
 
-// candidate : commande close à solliciter.
+// candidate : commande close, ou réservation servie sans commande liée, à
+// solliciter (un seul des deux identifiants est renseigné).
 type candidate struct {
 	OrderID      string
+	BookingID    string
 	MerchantID   string
 	MerchantName string
 	Timezone     string
@@ -72,6 +74,7 @@ type candidate struct {
 type requestRow struct {
 	MerchantID string
 	OrderID    string
+	BookingID  string
 	EmailHash  string
 	Token      string
 	Status     string

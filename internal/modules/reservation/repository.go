@@ -32,6 +32,9 @@ type ReservationRepository interface {
 	CancelBookingPublic(ctx context.Context, merchantID, bookingNumber string) error
 	CreateBookingTransaction(ctx context.Context, req *BookingRequest) (string, error)
 	GetBookingCustomerContact(ctx context.Context, bookingNumber, merchantID string) (name, email, phone string, err error)
+	// WithCapacityLock : bookingcore.WithCapacityLock sur la base du
+	// repository (docs/robustesse-alertes.md, A4).
+	WithCapacityLock(ctx context.Context, merchantID string, fn func(txCtx context.Context) error) error
 }
 
 type reservationRepository struct {
@@ -449,7 +452,12 @@ func (r *reservationRepository) CreateBookingTransaction(ctx context.Context, re
 		return "", err
 	}
 
-	comment := stringPtr(*req.Booking.Comment)
+	// comment est facultatif (omitempty) : le déréférencer sans contrôle
+	// faisait paniquer une réservation envoyée sans commentaire.
+	var comment *string
+	if req.Booking.Comment != nil {
+		comment = stringPtr(*req.Booking.Comment)
+	}
 
 	bookingID, bookingNumber, err := bookingcore.CreateBooking(ctx, r.database, r.customerUpdater, bookingcore.CreateBookingParams{
 		MerchantID: req.MerchantID,
@@ -476,6 +484,10 @@ func (r *reservationRepository) CreateBookingTransaction(ctx context.Context, re
 	return bookingID, nil
 }
 
+func (r *reservationRepository) WithCapacityLock(ctx context.Context, merchantID string, fn func(txCtx context.Context) error) error {
+	return bookingcore.WithCapacityLock(ctx, r.database, merchantID, fn)
+}
+
 func (r *reservationRepository) CancelBookingPublic(ctx context.Context, merchantID, bookingNumber string) error {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -494,4 +506,3 @@ func stringPtr(v string) *string {
 	}
 	return &v
 }
-

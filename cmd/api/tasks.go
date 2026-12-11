@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	"welloresto-api/internal/safego"
 	"welloresto-api/internal/tasks"
 
 	"github.com/robfig/cron/v3"
@@ -185,33 +186,34 @@ func SetupTasks(
 	// activés (docs/fidelite-parcours-et-cadeaux.md §11).
 	add("@every 15m", taskManager.RunLoyaltyMessages)
 
+	// ── Alerte à l'équipe ────────────────────────────────────────────────────
+	// Erreurs de diagnostic_events (panique rattrapée, envoi échoué, Stripe…)
+	// envoyées par e-mail à OPS_ALERT_EMAIL, regroupées, sans re-signaler un
+	// même groupe pendant 6 h (docs/robustesse-alertes.md). Sans la variable,
+	// ne fait rien.
+	add("@every 15m", taskManager.RunOpsAlerts)
+
 	// Démarrage du Cron en arrière-plan
 	c.Start()
 	log.Info("✅ Système CRON démarré (toutes tâches actives, protégées par SkipIfStillRunning + Recover)")
 
-	startOrderCoursesLoop(log, taskManager)
+	startOrderCoursesLoop(taskManager)
 }
 
 // startOrderCoursesLoop envoie les suites programmées toutes les 5 s (délai
 // après la suite précédente, ou fin des 5 s d'annulation de « Réclamer »).
 // Boucle dédiée plutôt qu'une entrée cron : le logger cron verbeux écrirait
 // deux lignes toutes les 5 s. Les passages sont séquentiels (jamais deux en
-// parallèle) et un panic est récupéré sans arrêter la boucle.
-func startOrderCoursesLoop(log *zap.Logger, taskManager *tasks.TasksManager) {
+// parallèle) ; une panique est rattrapée et signalée, puis la boucle repart.
+func startOrderCoursesLoop(taskManager *tasks.TasksManager) {
 	const interval = 5 * time.Second
-	run := func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				log.Error("FireDueOrderCourses panic", zap.Any("panic", rec))
-			}
-		}()
-		taskManager.FireDueOrderCourses()
-	}
-	go func() {
+	// Une panique est rattrapée et signalée par safego.Loop, qui relance la
+	// boucle (attente 1 s, 2 s, 4 s…, 30 s au plus).
+	safego.Loop("tasks.order_courses", func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for range ticker.C {
-			run()
+			taskManager.FireDueOrderCourses()
 		}
-	}()
+	})
 }

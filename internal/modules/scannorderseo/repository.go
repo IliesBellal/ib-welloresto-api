@@ -109,6 +109,16 @@ func (r *Repository) UpdateSettings(ctx context.Context, merchantID string, u up
 	return nil
 }
 
+// EnsureSettingsRow crée la ligne scannorder_settings de l'établissement si
+// elle manque (mêmes valeurs que pos.InitMerchantSatellites). Idempotent.
+func (r *Repository) EnsureSettingsRow(ctx context.Context, merchantID string) error {
+	_, err := dbx.GetDB(ctx, r.database).ExecContext(ctx, `
+		INSERT INTO scannorder_settings (merchant_id, seo_title, seo_description, seo_keywords, seo_cuisine_type)
+		VALUES (?, '', '', '', '')
+		ON CONFLICT (merchant_id) DO NOTHING`, merchantID)
+	return err
+}
+
 // GetMerchantIdentity lit le nom et la ville de l'établissement, donnés à
 // l'IA avec la carte.
 func (r *Repository) GetMerchantIdentity(ctx context.Context, merchantID string) (name, city string, err error) {

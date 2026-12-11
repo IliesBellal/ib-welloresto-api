@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 
 	"welloresto-api/internal/infrastructure/mailer"
@@ -15,6 +16,8 @@ import (
 
 type fakeStore struct {
 	candidates []candidate
+	bookings   []candidate
+	bookingErr error
 	listFrom   time.Time
 	listTo     time.Time
 	optedOut   map[string]bool // merchant|hash
@@ -36,6 +39,18 @@ func (f *fakeStore) ListCandidates(_ context.Context, from, to time.Time, _ int)
 	f.listFrom, f.listTo = from, to
 	return f.candidates, nil
 }
+func (f *fakeStore) ListBookingCandidates(context.Context, time.Time, time.Time, int) ([]candidate, error) {
+	return f.bookings, f.bookingErr
+}
+
+// rowKey : commande, ou « b: » + réservation.
+func rowKey(row requestRow) string {
+	if row.BookingID != "" {
+		return "b:" + row.BookingID
+	}
+	return row.OrderID
+}
+
 func (f *fakeStore) IsOptedOut(_ context.Context, m, h string) (bool, error) {
 	return f.optedOut[m+"|"+h], nil
 }
@@ -43,15 +58,15 @@ func (f *fakeStore) RequestedSince(_ context.Context, m, h string, _ time.Time) 
 	return f.recent[m+"|"+h], nil
 }
 func (f *fakeStore) Insert(_ context.Context, row requestRow, _ time.Time) (bool, error) {
-	if _, ok := f.rows[row.OrderID]; ok {
+	if _, ok := f.rows[rowKey(row)]; ok {
 		return false, nil
 	}
-	f.rows[row.OrderID] = row
+	f.rows[rowKey(row)] = row
 	f.tokens[row.Token] = tokenInfo{MerchantID: row.MerchantID, MerchantName: "Da Mario", EmailHash: row.EmailHash}
 	return true, nil
 }
-func (f *fakeStore) Finish(_ context.Context, orderID, status, _ string, _ *time.Time) error {
-	f.finished[orderID] = status
+func (f *fakeStore) Finish(_ context.Context, row requestRow, status, _ string, _ *time.Time) error {
+	f.finished[rowKey(row)] = status
 	return nil
 }
 func (f *fakeStore) GetByToken(_ context.Context, token string) (*tokenInfo, error) {
@@ -240,6 +255,36 @@ func TestNormalizeEmail(t *testing.T) {
 	for _, in := range []string{"", "x", "a@b", "Camille <a@b.fr>", "a b@c.fr", "a@b.fr\nbcc:x@y.fr"} {
 		if got := normalizeEmail(in); got != "" {
 			t.Errorf("normalizeEmail(%q) = %q, want vide", in, got)
+		}
+	}
+}
+
+// Réservation servie sans commande liée : même envoi qu'une commande.
+func TestRun_BookingCandidate(t *testing.T) {
+	store := newFakeStore(cand("1", "a@example.fr"))
+	booking := cand("", "b@example.fr")
+	booking.BookingID = "77"
+	store.bookings = []candidate{booking}
+	m := &fakeMailer{}
+	res, err := newTestService(store, m, afternoon).Run(context.Background())
+	if err != nil || res.Sent != 2 {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	row, ok := store.rows["b:77"]
+	if !ok || row.BookingID != "77" || row.OrderID != "" || store.finished["b:77"] != StatusSent {
+		t.Fatalf("ligne réservation = %+v (%v), statut %q", row, ok, store.finished["b:77"])
+	}
+}
+
+// Une erreur sur les réservations (migration 237 absente comprise) ne bloque
+// pas les commandes.
+func TestRun_BookingErrorKeepsOrders(t *testing.T) {
+	for _, bookingErr := range []error{errors.New("db"), &pgconn.PgError{Code: "42703"}} {
+		store := newFakeStore(cand("1", "a@example.fr"))
+		store.bookingErr = bookingErr
+		res, err := newTestService(store, &fakeMailer{}, afternoon).Run(context.Background())
+		if err != nil || res.Sent != 1 {
+			t.Fatalf("%v : Run = %+v, %v", bookingErr, res, err)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/marketplacecatalog"
+	"welloresto-api/internal/safego"
 )
 
 // Publication du menu WelloResto vers Deliveroo (docs/deliveroo-menu-sync.md).
@@ -367,20 +368,15 @@ func (s *DeliverooService) CompleteMenuUpload(ctx context.Context, res MenuUploa
 // applyAvailabilityAsync aligne en tâche de fond les disponibilités du menu
 // publié (le webhook doit répondre vite).
 func (s *DeliverooService) applyAvailabilityAsync(rec SyncRecord) {
-	go func() {
+	safego.Go("deliveroo.apply_availability", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), availabilityTimeout)
 		defer cancel()
 		log := logger.FromContext(ctx)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error(fmt.Sprintf("[DELIVEROO] panic alignement disponibilités: %v", r))
-			}
-		}()
 		if err := s.ApplyPublishedAvailability(ctx, rec); err != nil {
 			log.Error("[DELIVEROO] alignement des disponibilités échoué",
 				zap.Int64("sync_id", rec.ID), zap.String("site_id", rec.LocationID), zap.Error(err))
 		}
-	}()
+	})
 }
 
 // ApplyPublishedAvailability envoie l'état de TOUS les articles produits

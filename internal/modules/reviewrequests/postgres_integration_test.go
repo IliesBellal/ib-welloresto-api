@@ -12,6 +12,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/database/dbx/pgtest"
 	"welloresto-api/internal/models"
 )
@@ -144,7 +145,7 @@ func TestReviewRequests_Postgres(t *testing.T) {
 		t.Fatalf("RequestedSince = %v, %v", recent, err)
 	}
 	sentAt := now
-	if err := repo.Finish(ctx, due, StatusSent, "msg-1", &sentAt); err != nil {
+	if err := repo.Finish(ctx, row, StatusSent, "msg-1", &sentAt); err != nil {
 		t.Fatal(err)
 	}
 	var status, msg string
@@ -186,6 +187,29 @@ func TestReviewRequests_Postgres(t *testing.T) {
 		t.Fatalf("GetReviewSettings = %q %q %v", name, url, err)
 	}
 
+	// Abonné à la seule réservation : sollicité ; ni ScanNOrder ni réservation :
+	// plus aucun candidat (docs/reservation-client-commande.md §5.1).
+	exec("subscription", `INSERT INTO subscriptions (stripe_subscription_id, merchant_id, package_id, status, scannorder_enabled, bookings_enabled)
+		VALUES ('sub_itest_reviews', $1, 1, 'active', false, true)`, mid)
+	if got := list(); len(got) != 2 {
+		t.Fatalf("abonné à la réservation seule : %v, want %v", got, rest)
+	}
+	exec("subscription", `UPDATE subscriptions SET bookings_enabled = false WHERE merchant_id = $1`, mid)
+	if got := list(); len(got) != 0 {
+		t.Fatalf("ni ScanNOrder ni réservation : %v", got)
+	}
+	exec("subscription", `DELETE FROM subscriptions WHERE merchant_id = $1`, mid)
+
+	// Commande de non-présentation (lot D) : jamais sollicitée. La contrainte
+	// chk_orders_order_source ne connaît pas encore cette valeur : contrôle
+	// seulement si elle l'accepte.
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET order_source = 'RESERVATION' WHERE order_id = $1`, pos); err == nil {
+		if got := list(); len(got) != 1 || got[0] != legacy {
+			t.Fatalf("commande de non-présentation : %v, want [%s]", got, legacy)
+		}
+		exec("order_source", `UPDATE orders SET order_source = 'WELLO_RESTO_POS' WHERE order_id = $1`, pos)
+	}
+
 	// Abonnement suspendu, puis demande désactivée : plus aucun candidat.
 	exec("subscription", `INSERT INTO subscriptions (stripe_subscription_id, merchant_id, package_id, status) VALUES ('sub_itest_reviews', $1, 1, 'suspended')`, mid)
 	if got := list(); len(got) != 0 {
@@ -200,7 +224,10 @@ func TestReviewRequests_Postgres(t *testing.T) {
 	// Passage complet du service, avec un faux mailer.
 	exec("enable", `UPDATE scannorder_settings SET review_request_enabled = true WHERE merchant_id = $1`, mid)
 	m := &fakeMailer{}
-	svc := &Service{repo: repo, mail: m, baseURL: "https://sno.example", log: zap.NewNop(), now: func() time.Time { return now }}
+	// Le service ne voit que l'établissement du test : sur une base partagée
+	// (staging), il prendrait sinon les commandes réelles d'autres
+	// établissements dans la même fenêtre.
+	svc := &Service{repo: merchantOnly{repo, mid}, mail: m, baseURL: "https://sno.example", log: zap.NewNop(), now: func() time.Time { return now }}
 	// Les commandes restantes (ancien marqueur ScanNOrder, caisse) ne sont pas
 	// envoyées : Camille a déjà reçu une demande (plafond de 90 jours). Elles
 	// sont enregistrées comme ignorées et ne reviennent plus.
@@ -214,5 +241,139 @@ func TestReviewRequests_Postgres(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `SELECT status FROM review_requests WHERE order_id = $1`, id).Scan(&status); err != nil || status != StatusSkippedRecent {
 			t.Fatalf("commande restante %s : %q, %v", id, status, err)
 		}
+	}
+}
+
+// merchantOnly limite les candidats à un établissement.
+type merchantOnly struct {
+	*Repository
+	merchantID string
+}
+
+func (m merchantOnly) filter(cands []candidate, err error) ([]candidate, error) {
+	var out []candidate
+	for _, c := range cands {
+		if c.MerchantID == m.merchantID {
+			out = append(out, c)
+		}
+	}
+	return out, err
+}
+
+func (m merchantOnly) ListCandidates(ctx context.Context, from, to time.Time, limit int) ([]candidate, error) {
+	return m.filter(m.Repository.ListCandidates(ctx, from, to, limit))
+}
+
+func (m merchantOnly) ListBookingCandidates(ctx context.Context, from, to time.Time, limit int) ([]candidate, error) {
+	return m.filter(m.Repository.ListBookingCandidates(ctx, from, to, limit))
+}
+
+// Réservation servie sans commande liée (migration 237 requise, sinon le test
+// est sauté) : candidate une fois ; jamais no_show ; écartée si sa commande a
+// un client avec e-mail.
+func TestReviewRequestsBookings_Postgres(t *testing.T) {
+	db := pgtest.Open(t)
+	ctx := context.Background()
+
+	var migrated bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'review_requests' AND column_name = 'booking_id')`).Scan(&migrated); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	repo := NewRepository(db)
+	now := time.Now().UTC()
+	from, to := now.Add(-ReviewWindow), now.Add(-ReviewDelay)
+	if !migrated {
+		if _, err := repo.ListBookingCandidates(ctx, from, to, 10); !dbx.IsMissingSchema(err) {
+			t.Fatalf("sans migration 237 : %v, attendu une erreur de schéma", err)
+		}
+		t.Skip("migration 237_booking_customer_on_order non jouée")
+	}
+
+	cleanup := func(mid string) {
+		_, _ = db.ExecContext(ctx, `DELETE FROM review_requests WHERE merchant_id = $1`, mid)
+		_, _ = db.ExecContext(ctx, `DELETE FROM bookings WHERE merchant_id = $1`, mid)
+		_, _ = db.ExecContext(ctx, `DELETE FROM orders WHERE merchant_id = $1`, mid)
+		_, _ = db.ExecContext(ctx, `DELETE FROM customer WHERE merchant_id = $1`, mid)
+		_, _ = db.ExecContext(ctx, `DELETE FROM scannorder_settings WHERE merchant_id = $1`, mid)
+		_, _ = db.ExecContext(ctx, `DELETE FROM merchant WHERE id = CAST($1 AS integer)`, mid)
+	}
+	var oldID int64
+	if err := db.QueryRowContext(ctx, `SELECT id FROM merchant WHERE siret = 'siret-reviews-bkg' LIMIT 1`).Scan(&oldID); err == nil {
+		cleanup(strconv.FormatInt(oldID, 10))
+	}
+	var intID int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO merchant (fullname, address, street_number, street, zip_code, city, siret, web_site, merchanttel, token, timezone)
+		VALUES ('Da Mario', '3 rue Serpenoise', '3', 'rue Serpenoise', '57000', 'Metz', 'siret-reviews-bkg', '', '06', 'mtok-reviews-bkg', 'Europe/Paris')
+		RETURNING id`).Scan(&intID); err != nil {
+		t.Fatalf("seed merchant: %v", err)
+	}
+	mid := strconv.FormatInt(intID, 10)
+	t.Cleanup(func() { cleanup(mid) })
+
+	mustID := func(desc, q string, args ...interface{}) string {
+		t.Helper()
+		var id int64
+		if err := db.QueryRowContext(ctx, q, args...).Scan(&id); err != nil {
+			t.Fatalf("seed %s: %v", desc, err)
+		}
+		return strconv.FormatInt(id, 10)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO scannorder_settings (merchant_id, seo_title, seo_description, seo_keywords, seo_cuisine_type, google_review_url, review_request_enabled)
+		VALUES ($1, '', '', '', '', 'https://g.page/r/Cabc/review', true)`, mid); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+	customer := func(name, email string) string {
+		return mustID("customer", `INSERT INTO customer (merchant_id, customer_name, customer_first_name, customer_email, customer_brand)
+			VALUES ($1, $2, $2, NULLIF($3, ''), 'WELLO_RESTO') RETURNING customer_id`, mid, name, email)
+	}
+	booking := func(number, customerID, status string, endedAgo time.Duration, orderID interface{}) string {
+		end := now.Add(-endedAgo)
+		return mustID("booking", `
+			INSERT INTO bookings (booking_number, merchant_id, party_size, customer_id, booking_date_from, booking_date_to, booking_duration, created_by, status, order_id)
+			VALUES ($1, $2, 2, $3, $4, $5, 90, 'itest', $6, $7) RETURNING booking_id`,
+			number, mid, customerID, end.Add(-90*time.Minute), end, status, orderID)
+	}
+	alice := customer("Alice", "alice@example.fr")
+	noEmail := customer("Sans", "")
+	served := booking("ITRB01", alice, "completed", 3*time.Hour, nil)
+	_ = booking("ITRB02", alice, "no_show", 3*time.Hour, nil)
+	_ = booking("ITRB03", alice, "completed", 30*time.Minute, nil)
+	_ = booking("ITRB04", noEmail, "completed", 3*time.Hour, nil)
+	orderWithEmail := mustID("order", `INSERT INTO orders (merchant_id, customer_id, order_num, brand_status, tva, ht, price, created_by)
+		VALUES ($1, $2, 1, 'CLOSED', 0, 0, 0, 'itest') RETURNING order_id`, mid, alice)
+	_ = booking("ITRB05", alice, "completed", 3*time.Hour, orderWithEmail)
+
+	list := func() []string {
+		t.Helper()
+		cands, err := repo.ListBookingCandidates(ctx, from, to, 100)
+		if err != nil {
+			t.Fatalf("ListBookingCandidates: %v", err)
+		}
+		var ids []string
+		for _, c := range cands {
+			if c.MerchantID == mid {
+				ids = append(ids, c.BookingID)
+			}
+		}
+		return ids
+	}
+	if got := list(); len(got) != 1 || got[0] != served {
+		t.Fatalf("candidats = %v, want [%s]", got, served)
+	}
+	row := requestRow{MerchantID: mid, BookingID: served, EmailHash: emailHash("alice@example.fr"), Token: "tok-itest-reviews-bkg-00000001", Status: StatusPending}
+	if ok, err := repo.Insert(ctx, row, now); err != nil || !ok {
+		t.Fatalf("Insert = %v, %v", ok, err)
+	}
+	if ok, err := repo.Insert(ctx, row, now); err != nil || ok {
+		t.Fatalf("second Insert = %v, %v", ok, err)
+	}
+	if err := repo.Finish(ctx, row, StatusSent, "msg-b", &now); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 0 {
+		t.Fatalf("après traitement : %v", got)
 	}
 }

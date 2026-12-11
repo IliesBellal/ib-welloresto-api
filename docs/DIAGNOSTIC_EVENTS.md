@@ -183,3 +183,44 @@ FROM diagnostic_events
 WHERE kind = 'payment_cancel_skipped'
 ORDER BY created_at DESC LIMIT 50;
 ```
+
+## Alerte à l'équipe : `severity = 'error'` = e-mail (2026-12-11)
+
+Depuis le lot A du plan réservation ([robustesse-alertes.md](robustesse-alertes.md)),
+**tout événement de sévérité `error` part par e-mail à l'équipe** (`OPS_ALERT_EMAIL`),
+via la tâche `RunOpsAlerts` (toutes les 15 minutes,
+[ops_alerts.go](../internal/tasks/ops_alerts.go)) : un seul e-mail par passage,
+regroupé par (type, établissement), un même groupe pas re-signalé pendant 6 h,
+arriéré de plus de 24 h marqué sans envoi. Migration `236_ops_alerts`
+(`diagnostic_events.alerted_at`, table `ops_alerts_sent`).
+
+**Règle pour un nouveau type** : `error` seulement si quelqu'un doit agir (argent en
+jeu, client non prévenu, code cassé). Ce qui doit seulement être consigné s'écrit
+en `warn`. Jamais de donnée personnelle de client final dans `data` : pour un
+message d'erreur venu d'un service externe, passer par `diagnostics.SafeError(err)`
+(masque e-mails et numéros, 300 caractères au plus).
+
+| Type | Sévérité | Écrit par |
+|---|---|---|
+| `panic_recovered` | error | `internal/safego` : panique rattrapée dans une goroutine (`subject_id` = nom du site, ex. `orders.platform_ready` ; `data` : message et pile tronquée à 8 Ko) |
+| `email_send_failed` | error, **warn si Brevo répond 400** (adresse invalide saisie par le client) | `brevo_mailer` : envoi asynchrone échoué (`subject_id` = gabarit, `data` : étape `render`/`send`, statut HTTP, erreur masquée) |
+| `sms_send_failed` | error, **warn si 400** (numéro invalide) | `brevo_sms` et `merchantsms` (envoi asynchrone ; `merchant_id` quand il est connu) |
+| `stripe_async_failed` | error | `infrastructure/stripe` : capture, annulation ou remboursement lancé en arrière-plan échoué (`subject_id` = PaymentIntent ou charge, `data.operation`) |
+| `order_fees_table_missing` | error | lot C (à venir) |
+| `booking_hook_failed` | error | `order_life_cycle` : la commande est enregistrée mais son lien avec la réservation de sa table (et le client de celle-ci) n'a pas pu être posé, panique comprise (`subject_id` = commande, `data.stage` = `create`/`update`, erreur masquée) |
+| `guarantee_*` | error | lot D (à venir) |
+| `booking_table_engine_failed`, `table_combinations_failed` | error | lot E (à venir) |
+
+Les types existants (`order_price_mismatch`, `order_overpaid`,
+`marketplace_import_degraded`, `payment_cancel_skipped`) restent en `warn` : ils ne
+déclenchent pas d'alerte.
+
+```sql
+-- Erreurs pas encore traitées par l'alerte
+SELECT created_at, kind, merchant_id, subject_type, subject_id, data
+FROM diagnostic_events WHERE severity = 'error' AND alerted_at IS NULL ORDER BY created_at;
+
+-- Ce qui a été envoyé à l'équipe
+SELECT sent_at, kind, merchant_id, occurrences, first_at, last_at
+FROM ops_alerts_sent ORDER BY sent_at DESC LIMIT 50;
+```

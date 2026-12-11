@@ -3,6 +3,7 @@ package bookings
 import (
 	"context"
 	"strings"
+	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/middleware"
 	"welloresto-api/internal/models"
@@ -94,12 +95,38 @@ func (s *BookingsService) CreateWaitlistManual(ctx context.Context, token string
 	return s.createWaitlistEntry(ctx, user.MerchantID, req)
 }
 
-func (s *BookingsService) SeatWaitlistEntry(ctx context.Context, token, id string) (*WaitlistEntry, error) {
+// SeatWaitlistEntry installe le client ; locationID (facultatif) est la table
+// choisie par la caisse, qui permet de donner ce client à la commande ouverte
+// ensuite sur cette table (docs/reservation-client-commande.md §4.4).
+func (s *BookingsService) SeatWaitlistEntry(ctx context.Context, token, id string, locationID *string) (*WaitlistEntry, error) {
 	user, err := middleware.UserFromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.transitionWaitlist(ctx, user.MerchantID, id, bookingcore.WaitlistSeated)
+	if locationID != nil {
+		v := strings.TrimSpace(*locationID)
+		switch {
+		case v == "":
+			locationID = nil
+		case !isDigits(v):
+			return nil, models.ErrInvalidInput
+		default:
+			locationID = &v
+		}
+	}
+	return s.transitionWaitlist(ctx, user.MerchantID, id, bookingcore.WaitlistSeated, locationID)
+}
+
+func isDigits(v string) bool {
+	if v == "" || len(v) > 10 {
+		return false
+	}
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *BookingsService) CancelWaitlistEntry(ctx context.Context, token, id string) (*WaitlistEntry, error) {
@@ -107,7 +134,7 @@ func (s *BookingsService) CancelWaitlistEntry(ctx context.Context, token, id str
 	if err != nil {
 		return nil, err
 	}
-	return s.transitionWaitlist(ctx, user.MerchantID, id, bookingcore.WaitlistCancelled)
+	return s.transitionWaitlist(ctx, user.MerchantID, id, bookingcore.WaitlistCancelled, nil)
 }
 
 func (s *BookingsService) DeleteWaitlistEntry(ctx context.Context, token, id string) error {
@@ -120,7 +147,7 @@ func (s *BookingsService) DeleteWaitlistEntry(ctx context.Context, token, id str
 
 // transitionWaitlist n'autorise seat/cancel que depuis un état actif
 // (waiting|notified) puis renvoie l'entrée à jour.
-func (s *BookingsService) transitionWaitlist(ctx context.Context, merchantID, id, target string) (*WaitlistEntry, error) {
+func (s *BookingsService) transitionWaitlist(ctx context.Context, merchantID, id, target string, locationID *string) (*WaitlistEntry, error) {
 	entry, err := s.repo.GetWaitlistEntry(ctx, merchantID, id)
 	if err != nil {
 		return nil, err
@@ -128,10 +155,24 @@ func (s *BookingsService) transitionWaitlist(ctx context.Context, merchantID, id
 	if entry.Status != bookingcore.WaitlistWaiting && entry.Status != bookingcore.WaitlistNotified {
 		return nil, models.ErrInvalidInput
 	}
-	if err := s.repo.SetWaitlistStatus(ctx, merchantID, id, target); err != nil {
+	if err := s.setWaitlistStatus(ctx, merchantID, id, target, locationID); err != nil {
 		return nil, err
 	}
 	return s.repo.GetWaitlistEntry(ctx, merchantID, id)
+}
+
+// setWaitlistStatus retient l'heure et la table d'installation (migration
+// 237) ; sans la migration, l'installation se fait comme avant.
+func (s *BookingsService) setWaitlistStatus(ctx context.Context, merchantID, id, target string, locationID *string) error {
+	if target != bookingcore.WaitlistSeated {
+		return s.repo.SetWaitlistStatus(ctx, merchantID, id, target)
+	}
+	err := s.repo.SeatWaitlistEntryAt(ctx, merchantID, id, locationID)
+	if dbx.IsMissingSchema(err) {
+		warnMigration237(ctx)
+		return s.repo.SetWaitlistStatus(ctx, merchantID, id, target)
+	}
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -157,5 +198,5 @@ func (s *BookingsService) GetWaitlistEntryPublic(ctx context.Context, merchantID
 
 // CancelWaitlistEntryPublic permet au client de se désinscrire via son token.
 func (s *BookingsService) CancelWaitlistEntryPublic(ctx context.Context, merchantID, token string) (*WaitlistEntry, error) {
-	return s.transitionWaitlist(ctx, merchantID, token, bookingcore.WaitlistCancelled)
+	return s.transitionWaitlist(ctx, merchantID, token, bookingcore.WaitlistCancelled, nil)
 }

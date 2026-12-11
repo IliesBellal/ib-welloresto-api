@@ -165,3 +165,27 @@ func TestRequirePermission_NoUser_Returns401(t *testing.T) {
 		t.Fatalf("expected 401 with no authenticated user, got %d (body=%s)", rr.Code, rr.Body.String())
 	}
 }
+
+func TestRequireAnyPermission(t *testing.T) {
+	r := chi.NewRouter()
+	r.With(RequireAnyPermission(permission.PlatformsManage, permission.BookingsManage)).
+		Patch("/pos/status", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	roleID := "role-1"
+	for name, c := range map[string]struct {
+		perms []string
+		want  int
+	}{
+		"aucun droit":       {nil, http.StatusForbidden},
+		"plateformes seul":  {[]string{string(permission.PlatformsManage)}, http.StatusOK},
+		"réservations seul": {[]string{string(permission.BookingsManage)}, http.StatusOK},
+	} {
+		user := &auth.UserLoginRow{UserID: "u-1", MerchantID: "m-1", RoleID: &roleID, Permissions: c.perms}
+		if rr := doPatch(r, user); rr.Code != c.want {
+			t.Errorf("%s : %d, want %d", name, rr.Code, c.want)
+		}
+	}
+	if rr := doPatch(r, nil); rr.Code != http.StatusUnauthorized {
+		t.Errorf("sans utilisateur : %d, want 401", rr.Code)
+	}
+}

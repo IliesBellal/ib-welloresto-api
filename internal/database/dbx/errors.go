@@ -34,3 +34,11 @@ func IsForeignKeyViolation(err error) bool {
 	}
 	return false
 }
+
+// IsMissingSchema détecte une table ou une colonne absente (Postgres 42P01 /
+// 42703) : migration pas encore jouée. Le code qui dépend d'une migration
+// récente s'en sert pour sauter la fonctionnalité au lieu d'échouer.
+func IsMissingSchema(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703")
+}

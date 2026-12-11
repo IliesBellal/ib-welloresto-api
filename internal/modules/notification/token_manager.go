@@ -35,7 +35,9 @@ type GoogleFCMTokenManager struct {
 func NewGoogleFCMTokenManager(serviceAccountPath string) *GoogleFCMTokenManager {
 	return &GoogleFCMTokenManager{
 		ServiceAccountPath: serviceAccountPath,
-		HTTP:               &http.Client{Transport: requestlogger.Transport(nil)},
+		// Délai maximum : le jeton est demandé pendant SendNotificationAsync,
+		// souvent appelée dans une requête de caisse (docs/robustesse-alertes.md, A2).
+		HTTP: &http.Client{Timeout: 10 * time.Second, Transport: requestlogger.Transport(nil)},
 	}
 }
 

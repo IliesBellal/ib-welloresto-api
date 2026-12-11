@@ -15,7 +15,7 @@ Même esprit que `database.WarnUnrecordedMigrations`, qui avertit déjà au dém
 
 ## Ce qui est signalé
 
-**Variables absentes ou vides** : Redis, clé de chiffrement du PIN des bornes, Brevo, Stripe, Uber Eats, Deliveroo, R2 (hors bucket privé, déjà fatal), URLs publiques (Scan&Order, réinitialisation de mot de passe, planning). La liste complète, avec l'impact de chacune, est dans `optionalEnv`.
+**Variables absentes ou vides** : Redis, clé de chiffrement du PIN des bornes, Brevo, Stripe, Uber Eats, Deliveroo, R2 (hors bucket privé, déjà fatal), URLs publiques (Scan&Order, réinitialisation de mot de passe, planning), destinataires de l'alerte équipe (`OPS_ALERT_EMAIL`, depuis le 2026-12-11 — [robustesse-alertes.md](robustesse-alertes.md)). La liste complète, avec l'impact de chacune, est dans `optionalEnv`.
 
 **Cas particuliers :**
 - **`DB_DIALECT` ≠ `postgres`** : l'API retombe sur MySQL, qui n'est plus en service nulle part.

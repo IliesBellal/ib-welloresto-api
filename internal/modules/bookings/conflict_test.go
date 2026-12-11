@@ -263,6 +263,8 @@ func TestCreateBooking_TableConflict_RollsBackWith409Sentinel(t *testing.T) {
 	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
 
 	mock.ExpectBegin()
+	// Verrou de capacité de l'établissement (docs/robustesse-alertes.md, A4).
+	mock.ExpectExec("pg_advisory_xact_lock").WithArgs("booking-capacity:m_1").WillReturnResult(sqlmock.NewResult(0, 0))
 	// Fuseau du marchand : le créneau reçu (heure murale) est converti en
 	// UTC avant la détection de conflits.
 	mock.ExpectQuery("SELECT timezone").

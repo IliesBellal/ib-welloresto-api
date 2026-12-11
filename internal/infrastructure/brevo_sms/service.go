@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	requestlogger "welloresto-api/internal/middleware/request_logger"
+	"welloresto-api/internal/safego"
 
 	"welloresto-api/internal/infrastructure/sms"
 )
@@ -32,8 +34,9 @@ type sendSMSResponse struct {
 // NewBrevoSMS creates a new instance of the BrevoSMS service
 func NewBrevoSMS(cfg Config) sms.Service {
 	return &BrevoSMS{
-		apiKey:     cfg.APIKey,
-		httpClient: &http.Client{Transport: requestlogger.Transport(nil)},
+		apiKey: cfg.APIKey,
+		// Délai maximum (docs/robustesse-alertes.md, A2).
+		httpClient: &http.Client{Timeout: 10 * time.Second, Transport: requestlogger.Transport(nil)},
 	}
 }
 
@@ -41,30 +44,32 @@ func NewBrevoSMS(cfg Config) sms.Service {
 // senderID is the identifier of the sender (e.g., "WelloResto", merchant name, etc.)
 // phoneNumber should be in international format (e.g., "+33612345678")
 func (b *BrevoSMS) SendSMSAsync(senderID, phoneNumber, message string) {
-	go func() {
+	safego.Go("brevo_sms.send", func() {
 		_, err := b.sendSMSViaBrevo(senderID, phoneNumber, message)
 		if err != nil {
 			log.Printf("ERROR sending SMS via Brevo to %s: %v", phoneNumber, err)
+			asyncSendFailed(err)
 		} else {
 			log.Printf("SMS sent successfully via Brevo to %s (sender: %s)", phoneNumber, senderID)
 		}
-	}()
+	})
 }
 
 // SendSMSAsyncWithMessageID sends an SMS asynchronously and returns the Brevo
 // messageId through the callback when available.
 func (b *BrevoSMS) SendSMSAsyncWithMessageID(senderID, phoneNumber, message string, onSent func(messageID string)) {
-	go func() {
+	safego.Go("brevo_sms.send_with_message_id", func() {
 		messageID, err := b.sendSMSViaBrevo(senderID, phoneNumber, message)
 		if err != nil {
 			log.Printf("ERROR sending SMS via Brevo to %s: %v", phoneNumber, err)
+			asyncSendFailed(err)
 			return
 		}
 		if onSent != nil {
 			onSent(messageID)
 		}
 		log.Printf("SMS sent successfully via Brevo to %s (sender: %s)", phoneNumber, senderID)
-	}()
+	})
 }
 
 // SendSMS sends an SMS synchronously and returns the Brevo messageId, so the
@@ -96,7 +101,7 @@ func (b *BrevoSMS) TriggerTestSMS(writer http.ResponseWriter, request *http.Requ
 func (b *BrevoSMS) sendSMSViaBrevo(senderID, phoneNumber, message string) (string, error) {
 	messageID, err := b.postSMS(senderID, phoneNumber, message)
 	if err == nil {
-		go b.sendCopy(senderID, phoneNumber, message)
+		safego.Go("brevo_sms.send_copy", func() { b.sendCopy(senderID, phoneNumber, message) })
 	}
 	return messageID, err
 }
@@ -137,7 +142,7 @@ func (b *BrevoSMS) postSMS(senderID, phoneNumber, message string) (string, error
 
 	// Check response status
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("brevo SMS API error (status %d): %s", resp.StatusCode, string(respBody))
+		return "", &apiError{status: resp.StatusCode, body: string(respBody)}
 	}
 
 	var parsed sendSMSResponse

@@ -222,6 +222,10 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 		}
 	}
 
+	// Réservation qui occupe chaque table maintenant (client posé par la
+	// caisse à l'ouverture d'une commande). Lecture tolérante.
+	r.loadCurrentBookings(ctx, merchantID, locMap)
+
 	// FINAL MERGE : Injecter les bookings dans les locations
 	for _, loc := range locMap {
 		loc.Booking = nextActiveBooking(loc.Bookings)

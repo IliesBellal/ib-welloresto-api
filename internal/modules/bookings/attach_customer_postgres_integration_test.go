@@ -50,7 +50,7 @@ func TestAttachBookingCustomerToOrder_Postgres(t *testing.T) {
 
 	repo := NewBookingsRepository(db, zap.NewNop())
 	for _, o := range []string{withoutCustomer, withCustomer} {
-		if err := repo.AttachBookingCustomerToOrder(ctx, merchantID, booking, o); err != nil {
+		if _, err := repo.AttachBookingCustomerToOrder(ctx, merchantID, booking, o); err != nil {
 			t.Fatalf("AttachBookingCustomerToOrder(%s): %v", o, err)
 		}
 	}

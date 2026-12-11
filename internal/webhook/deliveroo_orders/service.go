@@ -16,6 +16,7 @@ import (
 	"welloresto-api/internal/models"                   // Assurez-vous que le chemin est correct
 	"welloresto-api/internal/modules/order_life_cycle" // Chemin vers OrderLifeCycle
 	"welloresto-api/internal/modules/orders"           // Chemin vers votre OrdersService
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -425,15 +426,16 @@ func (s *DeliverooService) ProcessStatusUpdate(ctx context.Context, payload Deli
 
 				// SOLUTION RAPIDE (Pour valider le test Deliveroo)
 				// On lance une goroutine qui va attendre le délai prévu (ex: 2 mins)
-				go func(orderID string, d time.Duration) {
-					if d > 0 {
-						time.Sleep(d)
+				orderID := ord.ID
+				safego.Go("deliveroo_webhook.confirm_scheduled", func() {
+					if delay > 0 {
+						time.Sleep(delay)
 					}
 					// Nouveau contexte car le ctx du webhook aura expiré
 					bgCtx := context.Background()
 					s.ConfirmOrder(bgCtx, orderID)
 					log.Info("Commande planifiée confirmée !", zap.String("order_id", orderID))
-				}(ord.ID, delay)
+				})
 
 				/* SOLUTION PROD-READY (Idéale) :
 				   Comme on l'a vu pour Stripe, un time.Sleep en mémoire vive est risqué en production
@@ -446,7 +448,7 @@ func (s *DeliverooService) ProcessStatusUpdate(ctx context.Context, payload Deli
 		}
 
 		// Envoi succès à Deliveroo en asynchrone
-		go s.setSyncStatus(context.Background(), ord.ID, "succeeded", "")
+		s.setSyncStatusAsync(ord.ID, "succeeded", "")
 		return nil
 
 	case "confirmed":
@@ -456,14 +458,14 @@ func (s *DeliverooService) ProcessStatusUpdate(ctx context.Context, payload Deli
 		}
 
 		// Envoi succès à Deliveroo en asynchrone
-		go s.setSyncStatus(ctx, ord.ID, "succeeded", "")
+		s.setSyncStatusAsync(ord.ID, "succeeded", "")
 
 		return nil
 
 	default:
 
 		// Envoi succès à Deliveroo en asynchrone
-		go s.setSyncStatus(context.Background(), ord.ID, "succeeded", "")
+		s.setSyncStatusAsync(ord.ID, "succeeded", "")
 		// Do nothing
 		return nil
 	}
@@ -479,6 +481,15 @@ func (s *DeliverooService) ConfirmOrder(ctx context.Context, brandOrderID string
 
 func (s *DeliverooService) setSyncStatus(ctx context.Context, brandOrderID, status, reason string) {
 	s.httpClient.SetSyncStatus(ctx, brandOrderID, status, reason)
+}
+
+// setSyncStatusAsync envoie le statut de synchronisation sans bloquer la
+// réponse au webhook, sur un contexte propre : celui du webhook est annulé dès
+// la réponse.
+func (s *DeliverooService) setSyncStatusAsync(brandOrderID, status, reason string) {
+	safego.Go("deliveroo_webhook.sync_status", func() {
+		s.setSyncStatus(context.Background(), brandOrderID, status, reason)
+	})
 }
 
 // ValidateOrderItems vérifie que tous les items de la commande existent et sont mappés correctement
@@ -547,7 +558,7 @@ func (s *DeliverooService) dispatchEvent(ctx context.Context, payload DeliverooW
 			// webhook_failed n'est pas un statut final : Deliveroo prévient aussitôt
 			// l'équipe sur sa tablette de vérifier le système en caisse, et la
 			// nouvelle tentative du webhook pourra encore réussir.
-			go s.setSyncStatus(context.Background(), payload.Body.Order.ID, "failed", "webhook_failed")
+			s.setSyncStatusAsync(payload.Body.Order.ID, "failed", "webhook_failed")
 		}
 		return err
 

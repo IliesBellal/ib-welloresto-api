@@ -28,6 +28,7 @@ import (
 	receiptUtils "welloresto-api/internal/utils/receipt"
 
 	"welloresto-api/internal/infrastructure/mailer"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -45,10 +46,11 @@ type merchantHeaderProvider interface {
 }
 
 // bookingAutoTransitioner est le sous-ensemble de bookings.BookingsService utilisé par les hooks
-// automatiques confirmed->seated (CreateOrder) et seated->completed (DeliverOrder). Permet de
-// substituer un fake dans les tests sans dépendre des dépendances lourdes de BookingsService.
+// automatiques commande -> réservation (CreateOrder, UpdateOrder) et seated->completed
+// (DeliverOrder). Permet de substituer un fake dans les tests sans dépendre des dépendances
+// lourdes de BookingsService.
 type bookingAutoTransitioner interface {
-	AutoSeatForOrder(ctx context.Context, merchantID, orderID string, locationIDs []string) error
+	AttachOrderToBooking(ctx context.Context, merchantID, orderID string, locationIDs []string) error
 	AutoCompleteForOrder(ctx context.Context, merchantID, orderID string) error
 }
 
@@ -230,10 +232,13 @@ func (s *OrdersLifeCycleService) DeleteOrder(ctx context.Context, in models.Deny
 
 	switch brand {
 	case models.BrandUberEats:
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		go s.uberSvc.CancelOrder(ctxTimeout, in.MerchantID, in.OrderID, in.DeletionReasonID, in.DeletionReasonType, in.DeletionComment)
+		// Le délai naît dans la goroutine : créé ici, il était annulé dès le
+		// retour de la fonction, avant l'appel à Uber.
+		safego.Go("orders.uber_cancel", func() {
+			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = s.uberSvc.CancelOrder(ctxTimeout, in.MerchantID, in.OrderID, in.DeletionReasonID, in.DeletionReasonType, in.DeletionComment)
+		})
 
 	case models.BrandDeliveroo:
 		// Eviter de rappeler l'api quand c'est une suppression par webhook
@@ -243,9 +248,13 @@ func (s *OrdersLifeCycleService) DeleteOrder(ctx context.Context, in models.Deny
 				DeletionReasonType: in.DeletionReasonType,
 				DeletionReasonID:   in.DeletionReasonID,
 			}
-			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			go s.deliverooSvc.CancelOrder(ctxTimeout, in.UserID, in.OrderID, in_changed)
+			safego.Go("orders.deliveroo_cancel", func() {
+				ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := s.deliverooSvc.CancelOrder(ctxTimeout, in.UserID, in.OrderID, in_changed); err != nil {
+					s.log.Error("deliveroo cancel failed", zap.String("order_id", in.OrderID), zap.Error(err))
+				}
+			})
 		}
 	}
 
@@ -350,18 +359,20 @@ func (s *OrdersLifeCycleService) DeliverOrder(ctx context.Context, UserID, Merch
 	// 5) Handle integration (Deliveroo, UberEats, etc.)
 	switch orderMeta.Brand {
 	case models.BrandUberEats:
-		go func(mID, oID string) {
+		mID, oID := MerchantID, orderID
+		safego.Go("orders.uber_byoc_delivered", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := s.uberSvc.UberEatsBYOCStatusUpdate(ctxTimeout, mID, oID, ubereats.StatusBYOCDelivered); err != nil {
 				s.log.Error("uber BYOC delivered status update failed", zap.String("order_id", oID), zap.Error(err))
 			}
-		}(MerchantID, orderID)
+		})
 		return nil
 
 	case models.BrandDeliveroo:
 		if orderMeta.BrandOrderID != nil {
-			go s.deliverooSvc.SetCollected(*orderMeta.BrandOrderID)
+			brandOrderID := *orderMeta.BrandOrderID
+			safego.Go("orders.deliveroo_collected", func() { _ = s.deliverooSvc.SetCollected(brandOrderID) })
 		}
 		return nil
 
@@ -610,10 +621,8 @@ func (s *OrdersLifeCycleService) DisablePayment(ctx context.Context, orderID, pa
 	// 4) Paiement Stripe effectivement annulé : remboursement ou annulation
 	// côté Stripe, après le commit (un refus ne déclenche plus rien).
 	if cancelled && payment.MOP == models.PaymentStripe && payment.IntentID != nil && payment.AccountID != nil {
-		go s.stripeManager.RefundOrCancelAsync(stripeclient.RefundRequest{
-			IntentID:  *payment.IntentID,
-			AccountID: *payment.AccountID,
-		})
+		refund := stripeclient.RefundRequest{IntentID: *payment.IntentID, AccountID: *payment.AccountID}
+		safego.Go("orders.stripe_refund_or_cancel", func() { s.stripeManager.RefundOrCancelAsync(refund) })
 	}
 
 	if s.redis != nil {
@@ -667,17 +676,8 @@ func (s *OrdersLifeCycleService) SetDistributedProducts(ctx context.Context, req
 	}
 
 	switch brand {
-	case models.BrandUberEats:
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		go s.uberSvc.SetOrderReady(ctxTimeout, user.UserID, user.MerchantID, req.OrderID, false)
-
-	case models.BrandDeliveroo:
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		go s.deliverooSvc.ReadyForCollection(ctxTimeout, req.OrderID)
+	case models.BrandUberEats, models.BrandDeliveroo:
+		s.platformReadyAsync(brand, user.UserID, user.MerchantID, req.OrderID)
 	}
 
 	return map[string]interface{}{"status": "1"}, nil
@@ -775,7 +775,8 @@ func (s *OrdersLifeCycleService) SetOrderAccepted(ctx context.Context, UserID, M
 	case models.BrandUberEats:
 		// call Uber Eats integration async
 		log.Info("Async Call Uber Eats")
-		go func(mID, oID string) {
+		mID, oID := MerchantID, orderID
+		safego.Go("orders.uber_accept", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			acceptErr := s.uberSvc.AcceptOrder(ctxTimeout, mID, oID)
@@ -783,18 +784,19 @@ func (s *OrdersLifeCycleService) SetOrderAccepted(ctx context.Context, UserID, M
 				s.log.Error("uber accept failed", zap.String("order_id", oID), zap.Error(acceptErr))
 			}
 			s.finishPlatformAcceptance(mID, oID, acceptErr)
-		}(MerchantID, orderID)
+		})
 	case models.BrandDeliveroo:
 		if UserID != models.DeliverooWebhookUserID {
-			go func(mID, oID string) {
+			mID, oID := MerchantID, orderID
+			safego.Go("orders.deliveroo_accept", func() {
 				ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				if err := s.deliverooSvc.AcceptOrder(ctxTimeout, MerchantID, orderID); err != nil {
+				if err := s.deliverooSvc.AcceptOrder(ctxTimeout, mID, oID); err != nil {
 					s.log.Error("deliveroo accept failed", zap.String("order_id", oID), zap.Error(err))
 				}
 
-				s.notificationsService.SendNotificationAsync(MerchantID, orderID, notification.NotificationTypeOrderUpdate)
-			}(MerchantID, orderID)
+				s.notificationsService.SendNotificationAsync(mID, oID, notification.NotificationTypeOrderUpdate)
+			})
 
 		} else {
 			s.notificationsService.SendNotificationAsync(MerchantID, orderID, notification.NotificationTypeOrderUpdate)
@@ -893,25 +895,26 @@ func (s *OrdersLifeCycleService) StartDelivery(ctx context.Context, orderID stri
 	// 3) Branch Uber Eats / Deliveroo asynchronously
 	switch integrationInfo.Brand {
 	case models.BrandUberEats:
-		go func(mID, oID string) {
+		mID, oID := integrationInfo.MerchantID, orderID
+		safego.Go("orders.uber_byoc_started", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := s.uberSvc.UberEatsBYOCStatusUpdate(ctxTimeout, mID, oID, ubereats.StatusBYOCStarted); err != nil {
 				s.log.Error("uber BYOC started status update failed", zap.String("order_id", oID), zap.Error(err))
 			}
-		}(integrationInfo.MerchantID, orderID)
+		})
 
 	case models.BrandDeliveroo:
-		go func() {
+		// Une seule goroutine : l'ancienne goroutine imbriquée recevait un délai
+		// déjà annulé par la goroutine qui la lançait.
+		brandOrderID := integrationInfo.BrandOrderID
+		safego.Go("orders.deliveroo_start_delivery", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			go func() {
-				err := s.deliverooSvc.StartDeliverooDelivery(ctxTimeout, integrationInfo.BrandOrderID)
-				if err != nil {
-					//log.Println("Deliveroo StartDelivery error:", err)
-				}
-			}()
-		}()
+			if err := s.deliverooSvc.StartDeliverooDelivery(ctxTimeout, brandOrderID); err != nil {
+				s.log.Error("deliveroo start delivery failed", zap.String("order_id", orderID), zap.Error(err))
+			}
+		})
 	}
 
 	return map[string]interface{}{"status": "1"}, nil
@@ -965,25 +968,27 @@ func (s *OrdersLifeCycleService) SetOrderDenied(ctx context.Context, OrderID str
 	switch brand {
 	case models.BrandUberEats:
 		// call Uber Eats integration async
-		go func(mID, oID string) {
+		mID, oID := merchantID, OrderID
+		safego.Go("orders.uber_deny", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := s.uberSvc.DenyOrder(ctxTimeout, mID, oID, in.DeletionReasonID, in.DeletionReasonType, in.DeletionComment); err != nil {
 				s.log.Error("uber deny failed", zap.String("order_id", oID), zap.Error(err))
 			}
 
-			s.notificationsService.SendNotificationAsync(in.MerchantID, OrderID, notification.NotificationTypeOrderUpdate)
-		}(merchantID, OrderID)
+			s.notificationsService.SendNotificationAsync(in.MerchantID, oID, notification.NotificationTypeOrderUpdate)
+		})
 	case models.BrandDeliveroo:
-		go func(mID, oID string) {
+		oID := OrderID
+		safego.Go("orders.deliveroo_deny", func() {
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := s.deliverooSvc.DenyOrder(ctxTimeout, oID, in); err != nil {
 				s.log.Error("deliveroo deny failed", zap.String("order_id", oID), zap.Error(err))
 			}
 
-			s.notificationsService.SendNotificationAsync(in.MerchantID, OrderID, notification.NotificationTypeOrderUpdate)
-		}(merchantID, OrderID)
+			s.notificationsService.SendNotificationAsync(in.MerchantID, oID, notification.NotificationTypeOrderUpdate)
+		})
 	default:
 		// Internal order — nothing else to do
 		s.notificationsService.SendNotificationAsync(in.MerchantID, OrderID, notification.NotificationTypeOrderUpdate)
@@ -1052,20 +1057,31 @@ func (s *OrdersLifeCycleService) SetReadyForDistribution(ctx context.Context, in
 	}
 
 	switch brand {
-	case models.BrandUberEats:
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		go s.uberSvc.SetOrderReady(ctxTimeout, in.UserID, in.MerchantID, in.OrderID, false)
-
-	case models.BrandDeliveroo:
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		go s.deliverooSvc.ReadyForCollection(ctxTimeout, in.OrderID)
+	case models.BrandUberEats, models.BrandDeliveroo:
+		s.platformReadyAsync(brand, in.UserID, in.MerchantID, in.OrderID)
 	}
 
 	return nil
+}
+
+// platformReadyAsync signale à Uber Eats ou Deliveroo que la commande est
+// prête, sans bloquer la réponse. Le délai naît dans la goroutine : créé par
+// l'appelant, il était annulé dès son retour, avant l'appel à la plateforme.
+func (s *OrdersLifeCycleService) platformReadyAsync(brand, userID, merchantID, orderID string) {
+	safego.Go("orders.platform_ready", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var err error
+		switch brand {
+		case models.BrandUberEats:
+			err = s.uberSvc.SetOrderReady(ctx, userID, merchantID, orderID, false)
+		case models.BrandDeliveroo:
+			err = s.deliverooSvc.ReadyForCollection(ctx, orderID)
+		}
+		if err != nil {
+			s.log.Error("platform ready failed", zap.String("brand", brand), zap.String("order_id", orderID), zap.Error(err))
+		}
+	})
 }
 
 func (s *OrdersLifeCycleService) UpdateProductionStatus(ctx context.Context, req *UpdateProductionStatusRequest) error {
@@ -1204,20 +1220,9 @@ func (s *OrdersLifeCycleService) createOrder(ctx context.Context, req *models.Re
 		}
 		s.checkOrderConsistency(ctx, req.MerchantID, createdBy, result.OrderID, consistencyStageCreate)
 
-		// Pont automatique confirmed -> seated : fire-and-forget, ne doit jamais
-		// affecter le flux de création de commande (cf. bookingAutoTransitioner).
-		if s.bookingsSvc != nil && len(req.Order.Locations) > 0 {
-			locationIDs := make([]string, 0, len(req.Order.Locations))
-			for _, loc := range req.Order.Locations {
-				locationIDs = append(locationIDs, loc.LocationID)
-			}
-			if hookErr := s.bookingsSvc.AutoSeatForOrder(ctx, req.MerchantID, result.OrderID, locationIDs); hookErr != nil {
-				log.Error("booking auto-seat hook failed",
-					zap.String("order_id", result.OrderID),
-					zap.Error(hookErr),
-				)
-			}
-		}
+		// Réservation de la table : la commande lui est liée et reçoit son
+		// client. Ne doit jamais affecter la création de la commande.
+		s.attachOrderToBooking(ctx, bookingHookStageCreate, req.MerchantID, result.OrderID, orderRequestLocationIDs(req.Order.Locations))
 
 		// Tracking is fire-and-forget and must never affect CreateOrder response flow.
 		if s.upsellTracker != nil && req.UpsellSuggestionID != nil && *req.UpsellSuggestionID != "" {
@@ -1331,6 +1336,7 @@ func (s *OrdersLifeCycleService) UpdateOrder(ctx context.Context, req *models.Re
 	}
 
 	req.MerchantID = user.MerchantID
+	var oldLocationIDs []string
 
 	// Tout ce qui est dans ce bloc est transactionnel !
 	err = dbutils.RunInTx(ctx, s.db, func(txCtx context.Context) error {
@@ -1338,6 +1344,7 @@ func (s *OrdersLifeCycleService) UpdateOrder(ctx context.Context, req *models.Re
 		// 1. Récupérer l'état AVANT (utilise txCtx pour rester dans la transaction)
 		oldOrders, _ := s.ordersService.ComputeGetOrder(txCtx, user.MerchantID, *req.Order.OrderID)
 		oldOrder := oldOrders.Orders[0] // on suppose qu'il y a toujours une commande, à adapter si besoin
+		oldLocationIDs = orderLocationIDs(oldOrder.Location)
 		if err != nil {
 			return err
 		}
@@ -1388,6 +1395,12 @@ func (s *OrdersLifeCycleService) UpdateOrder(ctx context.Context, req *models.Re
 	// 5. Actions asynchrones / hors base de données (se font UNIQUEMENT si le commit a réussi)
 	s.notificationsService.SendNotificationAsync(req.MerchantID, *req.Order.OrderID, notification.NotificationTypeOrderUpdate)
 	s.checkOrderConsistency(ctx, req.MerchantID, user.UserID, *req.Order.OrderID, consistencyStageUpdate)
+
+	// Commande déplacée sur d'autres tables : la réservation de la nouvelle
+	// table la reçoit (si la commande n'en a pas déjà une).
+	if newLocationIDs := orderRequestLocationIDs(req.Order.Locations); !sameIDSet(oldLocationIDs, newLocationIDs) {
+		s.attachOrderToBooking(ctx, bookingHookStageUpdate, req.MerchantID, *req.Order.OrderID, newLocationIDs)
+	}
 
 	return nil
 }

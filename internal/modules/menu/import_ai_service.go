@@ -17,6 +17,7 @@ import (
 	"welloresto-api/internal/ai"
 	"welloresto-api/internal/middleware"
 	"welloresto-api/internal/modules/menu/importer"
+	"welloresto-api/internal/safego"
 )
 
 var (
@@ -260,7 +261,9 @@ func (s *AIImportService) RetryDraft(ctx context.Context, id string) (*AIDraftRe
 // launch lit les photos du brouillon (déjà réclamé) en arrière-plan.
 func (s *AIImportService) launch(draft *AIDraft, byPhoto map[int][]byte) {
 	s.running.Add(1)
-	go func() {
+	// La récupération locale clôt le brouillon en échec ; safego la double pour
+	// le cas où finish paniquerait à son tour.
+	safego.Go("menu.import_photo_read", func() {
 		defer s.running.Done()
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -270,7 +273,7 @@ func (s *AIImportService) launch(draft *AIDraft, byPhoto map[int][]byte) {
 			}
 		}()
 		s.read(draft, byPhoto)
-	}()
+	})
 }
 
 // Wait attend la fin des lectures lancées (tests).
@@ -300,7 +303,7 @@ func (s *AIImportService) read(draft *AIDraft, byPhoto map[int][]byte) {
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int) {
+		safego.Go("menu.import_photo_page", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 
@@ -326,7 +329,7 @@ func (s *AIImportService) read(draft *AIDraft, byPhoto map[int][]byte) {
 				s.log.Error("import photo : enregistrement de la progression", zap.String("draft_id", draft.ID), zap.Error(err))
 			}
 			mu.Unlock()
-		}(i)
+		})
 	}
 	wg.Wait()
 
@@ -647,7 +650,7 @@ func (s *AIImportService) response(ctx context.Context, draft *AIDraft, preview 
 // purger. Inactif tant que la tâche menu_ocr est fermée (la table peut ne pas
 // encore exister).
 func (s *AIImportService) StartMaintenance(ctx context.Context) {
-	go func() {
+	safego.Loop("menu.import_photo_maintenance", func() {
 		ticker := time.NewTicker(aiMaintenanceEvery)
 		defer ticker.Stop()
 		for {
@@ -658,7 +661,7 @@ func (s *AIImportService) StartMaintenance(ctx context.Context) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 // Maintain exécute un passage de nettoyage.

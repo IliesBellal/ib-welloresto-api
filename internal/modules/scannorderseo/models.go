@@ -87,6 +87,13 @@ type UpdateRequest struct {
 	ReviewRequestEnabled *bool   `json:"review_request_enabled"`
 }
 
+// ReviewRequestUpdate : corps de PATCH /integrations/scannorder/seo/review-request,
+// limité à la demande d'avis (droit Plateformes ou Réservations).
+type ReviewRequestUpdate struct {
+	GoogleReviewURL      *string `json:"google_review_url"`
+	ReviewRequestEnabled *bool   `json:"review_request_enabled"`
+}
+
 // Suggestion : proposition de l'IA, jamais enregistrée par l'API — le
 // restaurateur la relit, la modifie et l'enregistre par PATCH.
 type Suggestion struct {

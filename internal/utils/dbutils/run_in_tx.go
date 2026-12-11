@@ -17,6 +17,17 @@ func RunInTx(ctx context.Context, db *sql.DB, fn func(txCtx context.Context) err
 		return err
 	}
 
+	// Une panique dans fn ne doit pas laisser la transaction ouverte : sans
+	// contexte annulable (tâches planifiées), la connexion resterait prise
+	// indéfiniment et le pool (15 connexions) s'épuiserait. La panique continue
+	// ensuite son chemin (recover du middleware, de cron ou de safego).
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+	}()
+
 	// On crée un nouveau contexte contenant la transaction
 	txCtx := InjectTx(ctx, tx)
 

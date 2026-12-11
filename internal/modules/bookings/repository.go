@@ -986,11 +986,6 @@ func (r *BookingsRepository) FindConflictingBookings(ctx context.Context, mercha
 	return conflicts, rows.Err()
 }
 
-// FindConfirmedBookingForAutoSeat cherche la resa confirmed la plus proche de
-// maintenant parmi celles dont une table attribuee figure dans locationIDs,
-// avec une tolerance de 30 min de part et d'autre de sa fenetre
-// [booking_date_from, booking_date_to] (arrivee en avance/en retard). "" est
-// retourne (sans erreur) si aucune resa ne correspond.
 // bkgAbsSecondsFromNow : écart absolu en secondes entre une colonne timestamp
 // et maintenant (TIMESTAMPDIFF est MySQL-only).
 func bkgAbsSecondsFromNow(col string) string {
@@ -998,47 +993,6 @@ func bkgAbsSecondsFromNow(col string) string {
 		return "ABS(EXTRACT(EPOCH FROM (now() - " + col + ")))"
 	}
 	return "ABS(TIMESTAMPDIFF(SECOND, " + col + ", UTC_TIMESTAMP()))"
-}
-
-func (r *BookingsRepository) FindConfirmedBookingForAutoSeat(ctx context.Context, merchantID string, locationIDs []string) (string, error) {
-	if len(locationIDs) == 0 {
-		return "", nil
-	}
-
-	db := dbx.GetDB(ctx, r.database)
-
-	placeholders := make([]string, len(locationIDs))
-	args := make([]interface{}, 0, len(locationIDs)+1)
-	for i, id := range locationIDs {
-		placeholders[i] = "?"
-		args = append(args, id)
-	}
-	args = append(args, merchantID)
-
-	query := fmt.Sprintf(`
-        SELECT b.booking_id
-        FROM bookings b
-        INNER JOIN booked_location bl ON bl.booking_id = b.booking_id
-        WHERE bl.location_id IN (%s)
-          AND b.merchant_id = ?
-          AND b.status = 'confirmed'
-          AND b.booking_date_from - INTERVAL '30' MINUTE <= ` + dbx.UTCNow() + `
-          AND ` + bkgEndOfBooking("b") + ` + INTERVAL '30' MINUTE >= ` + dbx.UTCNow() + `
-        GROUP BY b.booking_id, b.booking_date_from
-        ORDER BY ` + bkgAbsSecondsFromNow("b.booking_date_from") + ` ASC
-        LIMIT 1
-    `, strings.Join(placeholders, ","))
-
-	var bookingID string
-	err := db.QueryRowContext(ctx, query, args...).Scan(&bookingID)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-
-	return bookingID, nil
 }
 
 // SetBookingSeatedWithOrder transitionne une resa vers seated et pose le lien
@@ -1062,15 +1016,20 @@ func (r *BookingsRepository) SetBookingSeatedWithOrder(ctx context.Context, merc
 // (docs/fidelite-parcours-et-cadeaux.md, C3) : sa fidelite progresse et ses
 // recompenses pourront s'appliquer a la modification. Une commande qui a deja
 // un client n'est jamais modifiee.
-func (r *BookingsRepository) AttachBookingCustomerToOrder(ctx context.Context, merchantID, bookingID, orderID string) error {
-	_, err := dbx.GetDB(ctx, r.database).ExecContext(ctx, `
+// Renvoie vrai si le client a été posé.
+func (r *BookingsRepository) AttachBookingCustomerToOrder(ctx context.Context, merchantID, bookingID, orderID string) (bool, error) {
+	res, err := dbx.GetDB(ctx, r.database).ExecContext(ctx, `
         UPDATE orders o
         SET customer_id = b.customer_id
         FROM bookings b
         WHERE o.order_id = ? AND o.merchant_id = ? AND o.customer_id IS NULL
           AND b.booking_id = ? AND b.merchant_id = o.merchant_id AND b.customer_id IS NOT NULL
     `, orderID, merchantID, bookingID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // FindSeatedBookingByOrderID retrouve la resa seated liee a une commande

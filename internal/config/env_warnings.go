@@ -47,6 +47,7 @@ var optionalEnv = []EnvWarning{
 	{"SCANNORDER_BASE_URL", "liens et QR codes Scan&Order incorrects"},
 	{"PASSWORD_RESET_BASE_URL", "liens de réinitialisation de mot de passe incorrects"},
 	{"PUBLIC_PLANNING_BASE_URL", "liens publics du planning incorrects"},
+	{"OPS_ALERT_EMAIL", "aucune alerte e-mail à l'équipe quand une erreur est enregistrée dans diagnostic_events (panique, échec d'envoi, Stripe…)"},
 }
 
 // EnvWarnings calcule les avertissements de démarrage. Fonction pure (hors

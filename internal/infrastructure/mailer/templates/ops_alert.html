@@ -1,0 +1,22 @@
+{{/* Alerte interne à l'équipe WelloResto (OPS_ALERT_EMAIL) : erreurs
+enregistrées dans diagnostic_events depuis le dernier passage, regroupées par
+type et établissement (docs/robustesse-alertes.md, A3). Jamais envoyée à un
+restaurateur ni à un client. */}}
+{{ template "doc_start" (dict "Title" .Subject "Pre" (printf "%d erreur(s) à examiner · %s" .Total .Env)) }}
+{{ template "head_wello" }}
+{{ template "hero" (dict "Tone" "danger" "Pill" (printf "Alerte · %s" .Env) "Title" "Erreurs à examiner" "Sub" (printf "%d événement(s), %d groupe(s)" .Total (len .Groups))) }}
+{{ range .Groups }}
+{{ template "facts_start" }}
+    {{ template "fact" (dict "K" "Type" "V" .Kind "First" true) }}
+    {{ template "fact" (dict "K" "Établissement" "V" .Merchant) }}
+    {{ template "fact" (dict "K" "Occurrences" "V" .Occurrences) }}
+    {{ template "fact" (dict "K" "Première" "V" .FirstAt) }}
+    {{ template "fact" (dict "K" "Dernière" "V" .LastAt) }}
+    {{ if .SubjectID }}{{ template "fact" (dict "K" "Exemple" "V" (printf "%s %s" .SubjectType .SubjectID)) }}{{ end }}
+{{ template "facts_end" }}
+{{ if .Sample }}<p style="margin:-12px 0 24px; font-family:Menlo, Consolas, monospace; font-size:12px; line-height:18px; color:#3b4b72; word-break:break-all;">{{ .Sample }}</p>{{ end }}
+{{ end }}
+{{ if .HiddenGroups }}{{ template "p_open" }}Et {{ .HiddenGroups }} autre(s) groupe(s), {{ .HiddenEvents }} événement(s) : voir diagnostic_events.{{ template "p_close" }}{{ end }}
+{{ template "small_open" }}Heures de Paris. Un même groupe n'est pas re-signalé pendant 6 h.{{ template "p_close" }}
+{{ template "foot_secure" "Journal complet : table diagnostic_events. Notification interne." }}
+{{ template "doc_end" }}

@@ -15,6 +15,7 @@ import (
 
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/infrastructure/sms"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -78,16 +79,17 @@ func (s *Service) SendAsync(ctx context.Context, merchantID, senderID, phoneNumb
 	// La requête d'origine peut être terminée avant la fin de l'envoi : le
 	// comptage ne doit pas hériter de son annulation.
 	ctx = context.WithoutCancel(ctx)
-	go func() {
+	safego.GoCtx(ctx, "merchantsms.send", func() {
 		messageID, err := s.Send(ctx, merchantID, senderID, phoneNumber, message)
 		if err != nil {
 			s.log.Warn("merchantsms: SMS not sent", zap.String("merchant_id", merchantID), zap.Error(err))
+			sms.RecordSendFailure(ctx, merchantID, err)
 			return
 		}
 		if onSent != nil {
 			onSent(messageID)
 		}
-	}()
+	})
 }
 
 // SendOrderConfirmationSMS envoie, sans bloquer, la confirmation de commande

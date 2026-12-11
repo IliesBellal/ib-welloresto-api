@@ -13,6 +13,7 @@ import (
 	"welloresto-api/internal/modules/merchantsms"
 	"welloresto-api/internal/modules/notification"
 	"welloresto-api/internal/modules/ubereats"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -89,7 +90,8 @@ func (s *DeliverySessionsService) invalidateOrderCache(ctx context.Context, merc
 // for BYOC (self-delivery) orders. Fire-and-forget: an Uber API failure never
 // blocks or fails the stop transition already committed locally, only logged.
 func (s *DeliverySessionsService) notifyUberBYOCStatus(merchantID, orderID, status string) {
-	go func(mID, oID, st string) {
+	mID, oID, st := merchantID, orderID, status
+	safego.Go("delivery_sessions.uber_byoc_status", func() {
 		brand, _, err := s.deliverySessionsRepo.GetOrderBrandAndBrandOrderID(context.Background(), oID)
 		if err != nil {
 			s.log.Error("delivery_sessions: failed to resolve order brand for BYOC status update", zap.String("order_id", oID), zap.Error(err))
@@ -104,7 +106,7 @@ func (s *DeliverySessionsService) notifyUberBYOCStatus(merchantID, orderID, stat
 		if err := s.uberSvc.UberEatsBYOCStatusUpdate(ctxTimeout, mID, oID, st); err != nil {
 			s.log.Error("uber BYOC status update failed", zap.String("order_id", oID), zap.String("status", st), zap.Error(err))
 		}
-	}(merchantID, orderID, status)
+	})
 }
 
 // sendDeliveryTrackingSMS notifies, by SMS, the customer of each order in the session that
@@ -118,7 +120,7 @@ func (s *DeliverySessionsService) sendDeliveryTrackingSMS(merchantID string, ord
 		return
 	}
 
-	go func() {
+	safego.Go("delivery_sessions.tracking_sms", func() {
 		ctx := context.Background()
 		log := logger.FromContext(ctx)
 
@@ -140,7 +142,7 @@ func (s *DeliverySessionsService) sendDeliveryTrackingSMS(merchantID string, ord
 				log.Error("sendDeliveryTrackingSMS: failed to send tracking SMS for order " + orderID + ": " + err.Error())
 			}
 		}
-	}()
+	})
 }
 
 // /delivery_sessions/pending

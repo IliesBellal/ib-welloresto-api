@@ -12,6 +12,7 @@ import (
 
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/modules/marketplacecatalog"
+	"welloresto-api/internal/safego"
 )
 
 // Alignement des disponibilités : WelloResto fait foi.
@@ -144,15 +145,10 @@ func (s *DeliverooService) OnMenuChanged(merchantID string) {
 	if merchantID == "" || s.menuLoader == nil {
 		return
 	}
-	go func() {
+	safego.Go("deliveroo.on_menu_changed", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		log := logger.FromContext(ctx)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error(fmt.Sprintf("[DELIVEROO] panic OnMenuChanged: %v", r))
-			}
-		}()
 
 		accounts, err := s.repo.GetPublishedAccounts(ctx, merchantID)
 		if err != nil {
@@ -171,7 +167,7 @@ func (s *DeliverooService) OnMenuChanged(merchantID string) {
 			}
 			s.scheduleAvailability(acc)
 		}
-	}()
+	})
 }
 
 // scheduleAvailability programme un alignement dans availabilityDebounce, sauf

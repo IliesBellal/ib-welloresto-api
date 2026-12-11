@@ -11,6 +11,7 @@ import (
 
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/middleware"
+	"welloresto-api/internal/safego"
 )
 
 // upgrader configure le upgrade WebSocket avec CheckOrigin permissif pour l'instant
@@ -149,7 +150,7 @@ func serveWS(hub *Hub, w http.ResponseWriter, r *http.Request, merchantID, devic
 	clientLog.Info("🔗 websocket connected")
 
 	// Lancer les goroutines pour la gestion de la connexion
-	go client.writePump(hub)
+	safego.Go("websocket.write_pump", func() { client.writePump(hub) })
 	client.readPump(hub)
 }
 

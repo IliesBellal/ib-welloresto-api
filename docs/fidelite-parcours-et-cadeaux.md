@@ -335,6 +335,8 @@ Exemple « merci, la prochaine fois entrée offerte, puis dessert, puis −10 % 
 
 Quand une commande est créée en caisse sur la table d'une réservation en cours (crochet d'installation automatique), le client de la réservation y est rattaché si elle n'en a pas (`bookings.AttachBookingCustomerToOrder`) : la commande compte pour sa fidélité et ses récompenses s'appliquent.
 
+Élargi par le lot B réservation (2026-12-11, `docs/reservation-client-commande.md`) : le crochet (`AttachOrderToBooking`) prend aussi une réservation déjà installée à la main (`seated` sans commande), joue quand la commande change de table, et donne à défaut le client d'une entrée de liste d'attente installée sur la table. `GET /locations` renvoie `current_booking` (avec le client) : la caisse pose ce client dès l'ouverture de la commande, ses récompenses sont donc calculées dès le premier article.
+
 ### 10.7 Ce que voient les équipes et les clients
 
 **Créer un cycle** : back-office, **Clients › Fidélité** (`/customers/loyalty-programs`), « Nouveau programme », type **Parcours de récompenses**, onglet **Étapes**. L'onglet Promotions de « Promotions et disponibilités » ne gère que les promotions : il affiche un encart qui renvoie vers la fidélité.

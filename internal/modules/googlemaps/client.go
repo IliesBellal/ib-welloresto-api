@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"welloresto-api/internal/config"
+	"time"
 )
 
 type GoogleMapsClient interface {
@@ -22,7 +23,9 @@ type googleMapsClient struct {
 func NewGoogleMapsClient(cfg config.GoogleConfig) GoogleMapsClient {
 	return &googleMapsClient{
 		apiKey: cfg.APIKey,
-		client: &http.Client{Transport: requestlogger.Transport(nil)},
+		// Délai maximum : le calcul d'itinéraire est appelé pendant une requête
+		// (docs/robustesse-alertes.md, A2).
+		client: &http.Client{Timeout: 5 * time.Second, Transport: requestlogger.Transport(nil)},
 	}
 }
 

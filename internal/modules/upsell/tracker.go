@@ -3,10 +3,10 @@ package upsell
 import (
 	"context"
 	"errors"
-	"runtime/debug"
 	"time"
 
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -55,19 +55,10 @@ func (t *Tracker) TrackAsync(
 	capturedRepo := t.repo
 	capturedLogger := t.logger
 
-	go func() {
+	safego.Go("upsell.track", func() {
 		// Isolated context — independent from the HTTP request lifetime.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-
-		defer func() {
-			if r := recover(); r != nil {
-				capturedLogger.Error("upsell: panic recovered in TrackAsync",
-					zap.String("suggestion_id", capturedSuggestionID),
-					zap.String("stack", string(debug.Stack())),
-				)
-			}
-		}()
 
 		// 1. Load the suggestion to verify ownership and retrieve the suggested set.
 		suggestion, err := capturedRepo.GetSuggestion(ctx, capturedSuggestionID)
@@ -166,5 +157,5 @@ func (t *Tracker) TrackAsync(
 			zap.Int("accepted_count", len(acceptedItems)),
 			zap.Float64("revenue_impact", revenueImpact),
 		)
-	}()
+	})
 }

@@ -5,12 +5,14 @@ package notification
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
 	"time"
 	"welloresto-api/internal/infrastructure/websocket"
 	"welloresto-api/internal/logger"
+	"welloresto-api/internal/safego"
 
 	"golang.org/x/sync/singleflight"
 )
@@ -70,7 +72,11 @@ func (s *NotificationService) SendNotificationAsync(merchantID, orderID, nType s
 
 	// 👉 RÉCUPÉRATION DU TOKEN ICI (Une seule fois pour toute la volée)
 	accessToken, err := s.getFCMToken(ctx)
-	if err != nil || accessToken == "" {
+	if err == nil && accessToken == "" {
+		// err.Error() sur une erreur nil paniquait ici.
+		err = errors.New("empty FCM access token")
+	}
+	if err != nil {
 		log.Error("Impossible de récupérer le token FCM access: " + err.Error())
 		return err // On arrête tout si on ne peut pas s'authentifier
 	}
@@ -78,7 +84,9 @@ func (s *NotificationService) SendNotificationAsync(merchantID, orderID, nType s
 	for _, t := range tokens {
 		token := t
 		// 👉 ON PASSE L'ACCESS TOKEN EN PARAMÈTRE
-		go s.sendWithoutPayload(ctx, merchantID, orderID, token, nType, accessToken, true)
+		safego.Go("notification.push", func() {
+			s.sendWithoutPayload(ctx, merchantID, orderID, token, nType, accessToken, true)
+		})
 	}
 
 	return nil
@@ -157,7 +165,9 @@ func (s *NotificationService) SendNotificationAsyncWithPayload(
 
 	for _, t := range tokens {
 		token := t
-		go s.sendWithPayload(ctx, merchantID, token, nType, entityID, payload)
+		safego.Go("notification.push_with_payload", func() {
+			s.sendWithPayload(ctx, merchantID, token, nType, entityID, payload)
+		})
 	}
 
 	return nil

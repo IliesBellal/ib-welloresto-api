@@ -81,8 +81,10 @@ func (s *BookingsService) CreateBooking(ctx context.Context, req *BookingObjectR
 	// Variable pour stocker le résultat final hors de la closure
 	var result *Booking
 
-	// 2️⃣ Lancement de la transaction
-	err = dbutils.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+	// 2️⃣ Lancement de la transaction, sous le verrou de capacité de
+	// l'établissement : une réservation en ligne simultanée relit les places
+	// après celle-ci (docs/robustesse-alertes.md, A4).
+	err = bookingcore.WithCapacityLock(ctx, s.db, req.MerchantID, func(txCtx context.Context) error {
 
 		// Contrôle de conflit table × créneau : les affectations en collision
 		// sont verrouillées (FOR UPDATE) jusqu'au commit/rollback.
@@ -372,7 +374,10 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 	}
 
 	var result *Booking
-	err = dbutils.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+	// Verrou de capacité : le contrôle de places (CheckCapacityForWindow) et
+	// le déplacement ne se croisent plus avec une autre réservation
+	// (docs/robustesse-alertes.md, A4).
+	err = bookingcore.WithCapacityLock(ctx, s.db, user.MerchantID, func(txCtx context.Context) error {
 		booking, err := s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
 		if err != nil {
 			return err

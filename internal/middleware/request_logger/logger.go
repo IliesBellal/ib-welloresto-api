@@ -7,6 +7,7 @@ import (
 	"time"
 	"welloresto-api/internal/database/dbx"
 	appLogger "welloresto-api/internal/logger"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -36,7 +37,7 @@ func NewLogger(db *sql.DB, log *zap.Logger, bufferSize int) *Logger {
 		slowFlush:     2 * time.Second,
 	}
 
-	go l.worker()
+	safego.Loop("request_logger.worker", l.worker)
 
 	return l
 }

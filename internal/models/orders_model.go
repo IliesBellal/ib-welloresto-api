@@ -197,6 +197,10 @@ type Location struct {
 	Available     bool             `json:"available,omitempty"`
 	Bookings      []Booking        `json:"bookings"`
 	Booking       *LocationBooking `json:"booking,omitempty"`
+	// CurrentBooking : réservation qui occupe la table maintenant (confirmed,
+	// ou seated sans commande ; de 30 min avant son début à 30 min après sa
+	// fin prévue). Booking, lui, reste la prochaine réservation du plan.
+	CurrentBooking *LocationBooking `json:"current_booking,omitempty"`
 	// BookingConflict n'est renseigné que si booking_date_from/booking_date_to
 	// sont passés à GET /locations : réservation active (PENDING_APPROVAL,
 	// ACCEPTED ou ORDER_OPEN) chevauchant ce créneau sur cette table, calculée
@@ -244,6 +248,15 @@ type LocationBooking struct {
 	StartsAt      string `json:"starts_at"` // ISO 8601 UTC
 	EndsAt        string `json:"ends_at"`   // ISO 8601 UTC
 	CustomerName  string `json:"customer_name"`
+
+	// Renseignés seulement pour Location.CurrentBooking : la caisse pose ce
+	// client sur la commande qu'elle ouvre sur la table.
+	Status            string  `json:"status,omitempty"`
+	CustomerID        *string `json:"customer_id,omitempty"`
+	CustomerFirstName string  `json:"customer_first_name,omitempty"`
+	CustomerLastName  string  `json:"customer_last_name,omitempty"`
+	CustomerPhone     string  `json:"customer_phone,omitempty"`
+	CustomerEmail     string  `json:"customer_email,omitempty"`
 }
 
 type LocationResponse struct {

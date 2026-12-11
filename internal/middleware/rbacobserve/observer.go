@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"welloresto-api/internal/database/dbx"
+	"welloresto-api/internal/safego"
 
 	"go.uber.org/zap"
 )
@@ -60,7 +61,7 @@ func NewObserver(db *dbx.DB, log *zap.Logger, bufferSize int) *Observer {
 		slowFlush:     2 * time.Second,
 	}
 
-	go o.worker()
+	safego.Loop("rbacobserve.worker", o.worker)
 
 	return o
 }

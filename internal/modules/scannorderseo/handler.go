@@ -71,6 +71,34 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// UpdateReviewRequest handles PATCH /integrations/scannorder/seo/review-request :
+// lien d'avis Google et activation de la demande d'avis, rien d'autre (tout
+// autre champ est refusé).
+func (h *Handler) UpdateReviewRequest(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUser(r)
+
+	var req ReviewRequestUpdate
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		models.SendJSON(w, http.StatusBadRequest, module, "update_review_request", map[string]string{"error": "invalid_body"})
+		return
+	}
+
+	settings, err := h.svc.UpdateReviewRequest(r.Context(), user.MerchantID, &req)
+	var fieldErr *FieldError
+	switch {
+	case errors.As(err, &fieldErr):
+		models.SendJSON(w, http.StatusBadRequest, module, "update_review_request", map[string]any{
+			"error": "invalid_field", "field": fieldErr.Field, "reason": fieldErr.Reason, "value": fieldErr.Value,
+		})
+	case err != nil:
+		models.SendErrorJSON(w, module, "update_review_request", err)
+	default:
+		models.SendJSON(w, http.StatusOK, module, "update_review_request", settings)
+	}
+}
+
 // Suggest handles POST /integrations/scannorder/seo/suggest
 func (h *Handler) Suggest(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUser(r)

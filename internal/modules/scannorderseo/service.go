@@ -32,6 +32,7 @@ type MenuReader interface {
 type store interface {
 	GetSettings(ctx context.Context, merchantID string) (*settingsRow, error)
 	UpdateSettings(ctx context.Context, merchantID string, u update, now time.Time) error
+	EnsureSettingsRow(ctx context.Context, merchantID string) error
 	GetMerchantIdentity(ctx context.Context, merchantID string) (name, city string, err error)
 	GetPlaceQuery(ctx context.Context, merchantID string) (*placeQuery, error)
 }
@@ -105,6 +106,21 @@ func (s *Service) UpdateSettings(ctx context.Context, merchantID string, req *Up
 		return nil, err
 	}
 	return s.GetSettings(ctx, merchantID)
+}
+
+// UpdateReviewRequest écrit seulement le lien d'avis Google et l'activation
+// de la demande d'avis : c'est ce que la page Réservations du back-office
+// peut modifier (docs/reservation-client-commande.md §5.2). Un établissement
+// sans ligne scannorder_settings (abonné à la seule réservation, créé avant
+// leur généralisation) en reçoit une.
+func (s *Service) UpdateReviewRequest(ctx context.Context, merchantID string, req *ReviewRequestUpdate) (*Settings, error) {
+	if err := s.repo.EnsureSettingsRow(ctx, merchantID); err != nil {
+		return nil, err
+	}
+	return s.UpdateSettings(ctx, merchantID, &UpdateRequest{
+		GoogleReviewURL:      req.GoogleReviewURL,
+		ReviewRequestEnabled: req.ReviewRequestEnabled,
+	})
 }
 
 // checkReviewRequest : la demande d'avis par e-mail suppose un lien d'avis.

@@ -325,9 +325,9 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBooking(2): %v", err)
 	}
-	autoSeat, err := repo.FindConfirmedBookingForAutoSeat(ctx, merchantID, []string{t1Str})
-	if err != nil || autoSeat != booking2 {
-		t.Fatalf("FindConfirmedBookingForAutoSeat = (%q, %v), want %q", autoSeat, err, booking2)
+	autoSeat, autoStatus, err := repo.FindBookingForOrderTables(ctx, merchantID, []string{t1Str})
+	if err != nil || autoSeat != booking2 || autoStatus != bookingcore.StatusConfirmed {
+		t.Fatalf("FindBookingForOrderTables = (%q, %q, %v), want %q confirmed", autoSeat, autoStatus, err, booking2)
 	}
 
 	// --- deny / cancel / raison de suppression ---

@@ -23,3 +23,8 @@ type CreateWaitlistRequest struct {
 	CustomerPhone string  `json:"customer_phone"`
 	Notes         *string `json:"notes"`
 }
+
+// SeatWaitlistRequest : corps facultatif de PATCH /bookings/waitlist/{id}/seat.
+type SeatWaitlistRequest struct {
+	LocationID *string `json:"location_id"`
+}

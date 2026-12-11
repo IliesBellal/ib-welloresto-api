@@ -17,6 +17,7 @@ import (
 	"welloresto-api/internal/modules/onboarding"
 	planningemployees "welloresto-api/internal/modules/planning/employees"
 	"welloresto-api/internal/modules/ubereats"
+	"welloresto-api/internal/safego"
 )
 
 // GeofenceRadiusMeters is the maximum distance from the delivery address at which
@@ -184,13 +185,14 @@ func (s *UsersService) shareDriverLocationWithUber(merchantID, brandOrderID stri
 		_ = s.redis.Set(context.Background(), throttleKey, "1", byocLocationShareThrottle)
 	}
 
-	go func(mID, oID string, lt, lg float64) {
+	mID, oID, lt, lg := merchantID, brandOrderID, lat, lng
+	safego.Go("users.uber_byoc_location", func() {
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := s.uberSvc.ShareDriverLocation(ctxTimeout, mID, oID, lt, lg); err != nil {
 			logger.FromContext(ctxTimeout).Error("uber BYOC location share failed for order " + oID + ": " + err.Error())
 		}
-	}(merchantID, brandOrderID, lat, lng)
+	})
 }
 
 // notifyUberBYOCArriving relays the geofence-triggered automatic arrival to Uber Eats.
@@ -201,13 +203,14 @@ func (s *UsersService) notifyUberBYOCArriving(merchantID, orderID string) {
 		return
 	}
 
-	go func(mID, oID string) {
+	mID, oID := merchantID, orderID
+	safego.Go("users.uber_byoc_arriving", func() {
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := s.uberSvc.UberEatsBYOCStatusUpdate(ctxTimeout, mID, oID, ubereats.StatusBYOCArriving); err != nil {
 			logger.FromContext(ctxTimeout).Error("uber BYOC arriving status update failed for order " + oID + ": " + err.Error())
 		}
-	}(merchantID, orderID)
+	})
 }
 
 // haversineMeters returns the great-circle distance between two lat/lng points, in meters.

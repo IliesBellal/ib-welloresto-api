@@ -2,6 +2,7 @@ package reservation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -197,15 +198,6 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 	}
 	requestedDateStr := bookingcore.NormalizeRequestedDate(startTime)
 
-	computed, err := s.buildComputedAvailability(ctx, merchant, requestedDateStr, req.Booking.PartySize, "")
-	if err != nil {
-		return PublicBookingResponse{Status: "-2", Error: err.Error()}
-	}
-	available, durationMinutes := s.findMatchingSlot(computed, startTime)
-	if !available {
-		return PublicBookingResponse{Status: "slot_unavailable", Error: "Slot unavailable"}
-	}
-
 	req.MerchantID = merchant.MerchantID
 	req.Booking.MerchantID = merchant.MerchantID
 	req.Booking.Status = bookingcore.StatusPending
@@ -214,25 +206,57 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 	}
 	req.CreatedBy = "WR_ONLINE_BOOKING"
 
-	req.Booking.DurationMinutes = durationMinutes
-	req.Booking.EndDate = startTime.Add(time.Duration(durationMinutes) * time.Minute).UTC().Format("2006-01-02 15:04:05")
-	req.Booking.StartDate = startTime.UTC().Format("2006-01-02 15:04:05")
-
 	// 3. Nettoyage des données
 	req.Customer.MerchantID = merchant.MerchantID
 	req.Customer.CustomerID = "" // ignore toute valeur fournie par le client public
 	req.Customer.CustomerTel = s.normalizePhone(req.Customer.CustomerTel)
-	warning, err := s.repo.FindExistingActiveBookingWarning(ctx, merchant.MerchantID, req.Customer.CustomerTel, req.Booking.StartDate)
-	if err != nil {
-		return PublicBookingResponse{Status: "-2", Error: err.Error()}
-	}
 
-	// 4. Délégation de la persistance transactionnelle au Repository
-	// La transaction sera gérée de A à Z par cette méthode.
-	bookingID, err := s.repo.CreateBookingTransaction(ctx, &req)
+	// 4. Places restantes puis création, sous le verrou de capacité de
+	// l'établissement : deux demandes simultanées ne peuvent plus prendre la
+	// même dernière place (docs/robustesse-alertes.md, A4). Rien d'externe
+	// dans la transaction ; e-mail, SMS et notifications partent après.
+	var (
+		durationMinutes int
+		warning         bool
+		bookingID       string
+		failure         *PublicBookingResponse // refus métier, réponse inchangée
+	)
+	err = s.repo.WithCapacityLock(ctx, merchant.MerchantID, func(txCtx context.Context) error {
+		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, "")
+		if err != nil {
+			failure = &PublicBookingResponse{Status: "-2", Error: err.Error()}
+			return err
+		}
+		available, duration := s.findMatchingSlot(computed, startTime)
+		if !available {
+			failure = &PublicBookingResponse{Status: "slot_unavailable", Error: "Slot unavailable"}
+			return errSlotUnavailable
+		}
+		durationMinutes = duration
+		req.Booking.DurationMinutes = duration
+		req.Booking.EndDate = startTime.Add(time.Duration(duration) * time.Minute).UTC().Format("2006-01-02 15:04:05")
+		req.Booking.StartDate = startTime.UTC().Format("2006-01-02 15:04:05")
+
+		if warning, err = s.repo.FindExistingActiveBookingWarning(txCtx, merchant.MerchantID, req.Customer.CustomerTel, req.Booking.StartDate); err != nil {
+			failure = &PublicBookingResponse{Status: "-2", Error: err.Error()}
+			return err
+		}
+
+		// La transaction de CreateBookingTransaction (bookingcore) rejoint
+		// celle du verrou.
+		if bookingID, err = s.repo.CreateBookingTransaction(txCtx, &req); err != nil {
+			return fmt.Errorf("Insert failed: %w", err)
+		}
+		return nil
+	})
+	if failure != nil {
+		return *failure
+	}
 	if err != nil {
+		// Création ou validation de la transaction échouée : la clé
+		// d'idempotence est libérée pour permettre une nouvelle tentative.
 		s.clearPendingIdempotency(ctx, qr, idempotencyKey)
-		return PublicBookingResponse{Status: "-2", Error: "Insert failed: " + err.Error()}
+		return PublicBookingResponse{Status: "-2", Error: err.Error()}
 	}
 	req.Booking.BookingID = bookingID
 	stored, err := s.repo.GetBookingByNumber(ctx, req.Booking.BookingNumber, merchant.MerchantID)
@@ -278,6 +302,10 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 
 // merchantAddress met l'adresse de l'établissement sur une ligne (lieu du
 // fichier d'agenda d'une réservation).
+// errSlotUnavailable annule la transaction du verrou de capacité quand le
+// créneau n'a plus de place (réponse slot_unavailable).
+var errSlotUnavailable = errors.New("slot unavailable")
+
 func merchantAddress(m *Merchant) string {
 	street := strings.TrimSpace(strings.TrimSpace(m.Address.StreetNumber) + " " + strings.TrimSpace(m.Address.Street))
 	city := strings.TrimSpace(strings.TrimSpace(m.Address.ZipCode) + " " + strings.TrimSpace(m.Address.City))
@@ -356,28 +384,39 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 		return PublicBookingResponse{Status: "-4", Error: "Invalid start date format"}
 	}
 	requestedDateStr := bookingcore.NormalizeRequestedDate(startTime)
-	computed, err := s.buildComputedAvailability(ctx, merchant, requestedDateStr, req.Booking.PartySize, req.Booking.BookingNumber)
-	if err != nil {
-		return PublicBookingResponse{Status: "-2", Error: err.Error()}
-	}
-	available, durationMinutes := s.findMatchingSlot(computed, startTime)
-	if !available {
-		return PublicBookingResponse{Status: "slot_unavailable", Error: "Slot unavailable"}
-	}
 
 	req.Booking.BookingID = stored.BookingID
-	req.Booking.DurationMinutes = durationMinutes
-	req.Booking.StartDate = startTime.UTC().Format("2006-01-02 15:04:05")
-	req.Booking.EndDate = startTime.Add(time.Duration(durationMinutes) * time.Minute).UTC().Format("2006-01-02 15:04:05")
 	req.Booking.Status = bookingcore.StatusPending
-
 	// 4. Auto-acceptation si activée
 	if merchant.AutoAcceptReserveBookings {
 		req.Booking.Status = bookingcore.StatusConfirmed
 	}
 
-	// 5. Exécution de la mise à jour via le Repository
-	err = s.repo.UpdateBooking(ctx, req.Booking)
+	// 5. Places restantes puis mise à jour, sous le verrou de capacité de
+	// l'établissement (docs/robustesse-alertes.md, A4).
+	var (
+		durationMinutes int
+		failure         *PublicBookingResponse
+	)
+	err = s.repo.WithCapacityLock(ctx, merchant.MerchantID, func(txCtx context.Context) error {
+		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, req.Booking.BookingNumber)
+		if err != nil {
+			return err
+		}
+		available, duration := s.findMatchingSlot(computed, startTime)
+		if !available {
+			failure = &PublicBookingResponse{Status: "slot_unavailable", Error: "Slot unavailable"}
+			return errSlotUnavailable
+		}
+		durationMinutes = duration
+		req.Booking.DurationMinutes = duration
+		req.Booking.StartDate = startTime.UTC().Format("2006-01-02 15:04:05")
+		req.Booking.EndDate = startTime.Add(time.Duration(duration) * time.Minute).UTC().Format("2006-01-02 15:04:05")
+		return s.repo.UpdateBooking(txCtx, req.Booking)
+	})
+	if failure != nil {
+		return *failure
+	}
 	if err != nil {
 		return PublicBookingResponse{Status: "-2", Error: err.Error()}
 	}
@@ -464,18 +503,18 @@ func (s *reservationService) CancelReservation(ctx context.Context, qr string, b
 				EndAt:           endAt,
 				MerchantAddress: merchantAddress(merchant),
 				Confirmed:       bookingcore.NormalizeLegacyStatus(current.Booking.Status) == bookingcore.StatusConfirmed,
-				MerchantID:    merchant.MerchantID,
-				BookingID:     stored.BookingID,
-				MerchantSlug:  qr,
-				MerchantName:  merchant.BusinessName,
-				CustomerName:  name,
-				CustomerEmail: email,
-				CustomerPhone: phone,
-				BookingNumber: bookingNumber,
-				DateLabel:     dateLabel,
-				TimeLabel:     timeLabel,
-				PartySize:     current.Booking.PartySize,
-				SMSEnabled:    merchant.SMSEnabled,
+				MerchantID:      merchant.MerchantID,
+				BookingID:       stored.BookingID,
+				MerchantSlug:    qr,
+				MerchantName:    merchant.BusinessName,
+				CustomerName:    name,
+				CustomerEmail:   email,
+				CustomerPhone:   phone,
+				BookingNumber:   bookingNumber,
+				DateLabel:       dateLabel,
+				TimeLabel:       timeLabel,
+				PartySize:       current.Booking.PartySize,
+				SMSEnabled:      merchant.SMSEnabled,
 			})
 		}
 	}

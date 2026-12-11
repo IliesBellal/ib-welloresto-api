@@ -15,6 +15,7 @@ import (
 	"welloresto-api/internal/middleware"
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/menu/importer"
+	"welloresto-api/internal/safego"
 )
 
 // Composition d'un produit existant à partir de sa description
@@ -279,7 +280,7 @@ func (s *CompositionAIService) read(ctx context.Context, provider ai.LLMProvider
 		batch := inputs[start:min(start+compositionBatchSize, len(inputs))]
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(batch []compositionAIInput) {
+		safego.Go("menu.composition_batch", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			result, err := s.readBatch(ctx, provider, cfg, batch)
@@ -293,7 +294,7 @@ func (s *CompositionAIService) read(ctx context.Context, provider ai.LLMProvider
 			for ref, ings := range result {
 				out[ref] = ings
 			}
-		}(batch)
+		})
 	}
 	wg.Wait()
 

@@ -69,6 +69,8 @@ func Init(db *sql.DB, log *zap.Logger) {
 	current = r
 	mu.Unlock()
 	if db != nil {
+		// Seule goroutine du code lancée hors de safego (qui dépend de ce
+		// paquet) : chaque écriture est protégée par writeSafely.
 		go r.run()
 	}
 }
@@ -111,8 +113,20 @@ func Record(ctx context.Context, e Event) {
 
 func (r *recorder) run() {
 	for e := range r.queue {
-		r.write(e)
+		r.writeSafely(e)
 	}
+}
+
+// writeSafely écrit un événement sans jamais laisser une panique arrêter
+// l'API ni la boucle d'écriture. Une panique ici n'est que journalisée : la
+// signaler par Record bouclerait sur elle-même.
+func (r *recorder) writeSafely(e row) {
+	defer func() {
+		if p := recover(); p != nil {
+			r.log.Error("diagnostic_event write panic recovered", zap.String("kind", e.Kind), zap.Any("panic", p))
+		}
+	}()
+	r.write(e)
 }
 
 func (r *recorder) write(e row) {

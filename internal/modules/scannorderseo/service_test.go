@@ -158,11 +158,16 @@ func TestSeoProfileSchema(t *testing.T) {
 type fakeStore struct {
 	row     settingsRow
 	updated *update
+	ensured bool
 }
 
 func (f *fakeStore) GetSettings(context.Context, string) (*settingsRow, error) { return &f.row, nil }
 func (f *fakeStore) UpdateSettings(_ context.Context, _ string, u update, _ time.Time) error {
 	f.updated = &u
+	return nil
+}
+func (f *fakeStore) EnsureSettingsRow(context.Context, string) error {
+	f.ensured = true
 	return nil
 }
 func (f *fakeStore) GetMerchantIdentity(context.Context, string) (string, string, error) {
@@ -406,5 +411,27 @@ func TestPlacesClient(t *testing.T) {
 	}
 	if NewPlacesClient(" ") != nil {
 		t.Fatal("sans clé : client attendu nil")
+	}
+}
+
+// La page Réservations n'écrit que la demande d'avis, en créant la ligne au
+// besoin.
+func TestUpdateReviewRequest_OnlyReviewFields(t *testing.T) {
+	store := &fakeStore{}
+	svc := &Service{repo: store, now: time.Now}
+	url := "https://g.page/r/Cabc/review"
+	on := true
+	if _, err := svc.UpdateReviewRequest(context.Background(), "42", &ReviewRequestUpdate{GoogleReviewURL: &url, ReviewRequestEnabled: &on}); err != nil {
+		t.Fatalf("UpdateReviewRequest() error = %v", err)
+	}
+	if !store.ensured || store.updated == nil {
+		t.Fatalf("ligne créée = %v, mise à jour = %v", store.ensured, store.updated)
+	}
+	u := store.updated
+	if u.GoogleReviewURL == nil || *u.GoogleReviewURL != url || u.ReviewRequestEnabled == nil || !*u.ReviewRequestEnabled {
+		t.Fatalf("champs de la demande d'avis = %+v", u)
+	}
+	if u.Title != nil || u.Description != nil || u.Cuisines != nil || u.Links != nil || u.GooglePlaceID != nil || u.GoogleMapsURL != nil {
+		t.Fatalf("autres réglages modifiés : %+v", u)
 	}
 }

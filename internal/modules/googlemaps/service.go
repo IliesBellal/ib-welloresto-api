@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"welloresto-api/internal/logger"
+	"welloresto-api/internal/safego"
 )
 
 type RouteService interface {
@@ -43,12 +44,12 @@ func (s *routeService) GetAndLogRoute(ctx context.Context, userID, merchantID, o
 }
 
 func (s *routeService) recordCallAsync(merchantID string) {
-	go func() {
+	safego.Go("googlemaps.record_call", func() {
 		ctx := context.Background()
 		log := logger.FromContext(ctx)
 
 		if err := s.repo.RecordGoogleMapsCall(ctx, merchantID, 1); err != nil {
 			log.Error("GetAndLogRoute: failed to record google maps call: " + err.Error())
 		}
-	}()
+	})
 }

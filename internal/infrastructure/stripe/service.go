@@ -3,22 +3,34 @@ package stripeclient
 import (
 	"context"
 	"fmt"
-	"runtime/debug"
+
+	"welloresto-api/internal/diagnostics"
 	"welloresto-api/internal/logger"
+	"welloresto-api/internal/safego"
 
 	"github.com/stripe/stripe-go/v84"
 )
 
+// KindStripeAsyncFailed : une opération Stripe lancée en arrière-plan
+// (capture, annulation, remboursement) a échoué. Sévérité error : l'argent du
+// client ou de l'établissement est en jeu (docs/robustesse-alertes.md).
+const KindStripeAsyncFailed = "stripe_async_failed"
+
+func recordAsyncFailure(operation, intentID string, err error) {
+	diagnostics.Record(context.Background(), diagnostics.Event{
+		Kind:        KindStripeAsyncFailed,
+		Severity:    diagnostics.SeverityError,
+		SubjectType: "payment_intent",
+		SubjectID:   intentID,
+		Data:        map[string]any{"operation": operation, "error": diagnostics.SafeError(err)},
+	})
+}
+
 // CaptureExistingPaymentAsync : Reproduit la fonction PHP capturePayment
 // Elle capture une autorisation existante sur un compte connecté.
 func (s *StripeManager) CaptureExistingPaymentAsync(req PaymentRequest) {
-	go func() {
+	safego.Go("stripe.capture", func() {
 		log := logger.FromContext(context.Background())
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("CRITICAL: Panic recovered in Stripe Capture " + string(debug.Stack()))
-			}
-		}()
 
 		if req.IntentID == "" || req.AccountID == "" {
 			log.Error("Missing IntentID or AccountID for capture")
@@ -36,6 +48,7 @@ func (s *StripeManager) CaptureExistingPaymentAsync(req PaymentRequest) {
 		pi, err := s.client.PaymentIntents.Capture(req.IntentID, params)
 		if err != nil {
 			log.Error("Stripe Capture Failed : intent_id - " + req.IntentID + " error " + err.Error())
+			recordAsyncFailure("capture", req.IntentID, err)
 			return
 		}
 
@@ -45,19 +58,14 @@ func (s *StripeManager) CaptureExistingPaymentAsync(req PaymentRequest) {
 		} else {
 			log.Warn("Stripe Payment captured but status is " + string(pi.Status) + " : intent_id " + pi.ID)
 		}
-	}()
+	})
 }
 
 // RefundOrCancelAsync : Reproduit la logique intelligente de ton PHP refundPayment et cancelPayment.
 // Elle vérifie le statut : si non capturé -> Cancel, si capturé -> Refund.
 func (s *StripeManager) RefundOrCancelAsync(req RefundRequest) {
-	go func() {
+	safego.Go("stripe.refund_or_cancel", func() {
 		log := logger.FromContext(context.Background())
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("CRITICAL: Panic recovered in Stripe RefundOrCancel")
-			}
-		}()
 
 		if req.IntentID == "" || req.AccountID == "" {
 			log.Error("Missing IntentID or AccountID for refund/cancel")
@@ -72,6 +80,7 @@ func (s *StripeManager) RefundOrCancelAsync(req RefundRequest) {
 		pi, err := s.client.PaymentIntents.Get(req.IntentID, getParams)
 		if err != nil {
 			log.Error("Stripe Retrieve Failed : intent_id " + req.IntentID + " error " + err.Error())
+			recordAsyncFailure("refund_or_cancel_retrieve", req.IntentID, err)
 			return
 		}
 
@@ -86,6 +95,7 @@ func (s *StripeManager) RefundOrCancelAsync(req RefundRequest) {
 			_, err := s.client.PaymentIntents.Cancel(req.IntentID, cancelParams)
 			if err != nil {
 				log.Error("Stripe Cancel Failed : intent_id " + req.IntentID + " error " + err.Error())
+				recordAsyncFailure("cancel", req.IntentID, err)
 				return
 			}
 			log.Info("PaymentIntent cancelled successfully: " + req.IntentID)
@@ -105,26 +115,21 @@ func (s *StripeManager) RefundOrCancelAsync(req RefundRequest) {
 			refund, err := s.client.Refunds.New(refundParams)
 			if err != nil {
 				log.Error("Stripe Refund Failed : charge_id " + pi.LatestCharge.ID + " error " + err.Error())
+				recordAsyncFailure("refund", req.IntentID, err)
 				return
 			}
 			log.Info("Refund processed successfully : refund_id " + refund.ID)
 		} else {
 			log.Error("Cannot refund: No charge found on PaymentIntent " + req.IntentID)
 		}
-	}()
+	})
 }
 
 // ProcessPaymentAsync gère un paiement sans bloquer le thread principal.
 func (s *StripeManager) ProcessPaymentAsync(req PaymentRequest) {
-	// 1. Lancement de la Goroutine (Asynchrone)
-	go func() {
+	// 1. Lancement de la Goroutine (Asynchrone, protégée contre les panics)
+	safego.Go("stripe.process_payment", func() {
 		log := logger.FromContext(context.Background())
-		// 2. Protection contre les Panics (Crashs)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("CRITICAL: Panic recovered in Stripe ProcessPayment " + string(debug.Stack()))
-			}
-		}()
 
 		// 3. Validation des champs obligatoires
 		if err := s.validatePaymentRequest(req); err != nil {
@@ -157,19 +162,13 @@ func (s *StripeManager) ProcessPaymentAsync(req PaymentRequest) {
 
 		log.Info("Stripe PaymentIntent created successfully : order_id" + req.OrderID + " . payment_intent_id " + pi.ID)
 
-	}() // Fin de la goroutine
+	}) // Fin de la goroutine
 }
 
 // RefundAsync gère le remboursement de manière asynchrone.
 func (s *StripeManager) RefundAsync(req RefundRequest) {
-	go func() {
+	safego.Go("stripe.refund", func() {
 		log := logger.FromContext(context.Background())
-
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("CRITICAL: Panic recovered in Stripe Refund error")
-			}
-		}()
 
 		if req.ChargeID == "" || req.Amount <= 0 {
 			log.Error("Invalid refund request parameters charge_id: " + req.ChargeID)
@@ -184,11 +183,12 @@ func (s *StripeManager) RefundAsync(req RefundRequest) {
 		refund, err := s.client.Refunds.New(params)
 		if err != nil {
 			log.Error("Stripe Refund Failed charge_id: " + req.ChargeID + " error " + err.Error())
+			recordAsyncFailure("refund", req.ChargeID, err)
 			return
 		}
 
 		log.Info("Refund processed : refund_id " + refund.ID)
-	}()
+	})
 }
 
 // validatePaymentRequest est une méthode privée pour valider les données

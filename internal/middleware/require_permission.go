@@ -102,6 +102,40 @@ func RequirePermission(key permission.Key) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireAnyPermission laisse passer un user qui détient au moins l'un des
+// droits. Pour une route partagée par deux pages du back-office (ex. : la
+// demande d'avis Google, réglable depuis ScanNOrder et depuis Réservations).
+// L'observation RBAC (si active) enregistre le premier droit accordé, sinon le
+// premier demandé.
+func RequireAnyPermission(keys ...permission.Key) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodOptions {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			user := GetUser(r)
+			if user == nil {
+				renderError(w, r, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+
+			for _, key := range keys {
+				if user.Has(key) {
+					observeDecision(r, user, key, true)
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			if len(keys) > 0 {
+				observeDecision(r, user, keys[0], false)
+			}
+			renderError(w, r, "access_denied", http.StatusForbidden)
+		})
+	}
+}
+
 // Petit helper interne pour rester sec (DRY)
 func renderError(w http.ResponseWriter, r *http.Request, code string, status int) {
 	SetCORSHeaders(w, r)

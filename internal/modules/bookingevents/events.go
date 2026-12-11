@@ -29,6 +29,9 @@ const (
 	TypeBookingSeated     = "booking_seated"
 	TypeBookingCompleted  = "booking_completed"
 	TypeBookingReminder   = "booking_reminder_sent"
+	// TypeOrderCustomerKept : la commande ouverte sur la table de la
+	// réservation avait déjà un autre client, qui a été gardé.
+	TypeOrderCustomerKept = "order_customer_kept"
 )
 
 // Sources d'un événement.

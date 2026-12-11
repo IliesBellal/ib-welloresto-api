@@ -922,6 +922,13 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	taskManager.UberEatsService = uberService
 	taskManager.ReviewRequests = reviewRequestsService
 	taskManager.LoyaltyMessages = loyaltyMessagesService
+	// Alerte e-mail à l'équipe (docs/robustesse-alertes.md, A3).
+	taskManager.OpsAlerts = tasksPkg.OpsAlertsConfig{Recipients: cfg.App.OpsAlertRecipients(), Env: os.Getenv("ENV")}
+	if sender, ok := mailService.(tasksPkg.OpsAlertSender); ok {
+		taskManager.OpsAlerts.Sender = sender
+	} else {
+		log.Warn("alerte équipe désactivée : le mailer ne sait pas envoyer d'alerte synchrone")
+	}
 	// IndexNow (docs/scannorder-seo.md) : actif seulement avec INDEXNOW_KEY et
 	// SCANNORDER_BASE_URL en https.
 	var indexNowClient *indexnow.Client
@@ -2424,6 +2431,16 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Get("/deliveroo/syncs", deliverooHandler.ListMenuSyncs)
 			r.Get("/scannorder", integrationsHandler.GetScanNOrder)
 			r.Get("/scannorder/seo", scannSEOH.GetSettings)
+			// Demande d'avis Google : réglable depuis ScanNOrder (platforms.manage)
+			// et depuis Réservations (bookings.manage), ce seul réglage-là
+			// (docs/reservation-client-commande.md §5.2).
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RequireAnyPermission(permission.PlatformsManage, permission.BookingsManage))
+				r.Patch("/scannorder/seo/review-request", scannSEOH.UpdateReviewRequest)
+				// E-mail de test de la demande d'avis, à l'utilisateur connecté.
+				r.With(httprate.LimitBy(5, time.Hour, scannorderSEOModule.MerchantRateKey)).
+					Post("/scannorder/seo/review-request/test", reviewRequestsH.SendTest)
+			})
 			r.Get("/stripe/status", integrationsHandler.GetStripeStatus)
 			r.Get("/stripe/bank-accounts", integrationsHandler.GetStripeBankAccounts)
 			// RBAC lot 8 : solde Stripe — donnée financière, reports.financial.read.
@@ -2458,9 +2475,6 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 				// Recherche de la fiche Google (API Places, payante) : 20 par heure.
 				r.With(httprate.LimitBy(20, time.Hour, scannorderSEOModule.MerchantRateKey)).
 					Post("/scannorder/seo/google-search", scannSEOH.SearchGoogle)
-				// E-mail de test de la demande d'avis, à l'utilisateur connecté.
-				r.With(httprate.LimitBy(5, time.Hour, scannorderSEOModule.MerchantRateKey)).
-					Post("/scannorder/seo/review-request/test", reviewRequestsH.SendTest)
 				r.Post("/scannorder/onboarding", integrationsHandler.CreateScanNOrderOnboarding)
 				r.Patch("/global/close-temporary", integrationsHandler.CloseTemporaryGlobal)
 				r.Patch("/global/wait-time", integrationsHandler.SetWaitTimeGlobal)

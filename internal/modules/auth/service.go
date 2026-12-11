@@ -17,6 +17,7 @@ import (
 	"welloresto-api/internal/infrastructure/sms"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/safego"
 	"welloresto-api/internal/utils/security"
 
 	"golang.org/x/sync/singleflight"
@@ -813,7 +814,8 @@ func (s *AuthService) SendMFACode(ctx context.Context, user *UserLoginRow, fallb
 		}
 		// TODO: Remplacer par l'appel à ton module SMS réel
 		log.Info("Envoi du code par SMS au " + user.Tel)
-		go s.sms.SendOTP(user.Tel, otp)
+		tel := user.Tel
+		safego.Go("auth.send_otp_sms", func() { s.sms.SendOTP(tel, otp) })
 	} else {
 		if user.Email == "" {
 			return errors.New("aucune adresse email associée à ce compte")
@@ -825,7 +827,7 @@ func (s *AuthService) SendMFACode(ctx context.Context, user *UserLoginRow, fallb
 			OTP:       otp,
 			UserEmail: user.Email,
 		}
-		go s.email.SendOTP(data)
+		safego.Go("auth.send_otp_email", func() { s.email.SendOTP(data) })
 	}
 
 	s.repo.MarkAsOTPSent(ctx, user.UserID)

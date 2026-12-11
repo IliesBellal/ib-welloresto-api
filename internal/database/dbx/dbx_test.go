@@ -93,3 +93,14 @@ func TestIsDuplicateEntry(t *testing.T) {
 		t.Fatal("generic error must not be detected")
 	}
 }
+
+func TestIsMissingSchema(t *testing.T) {
+	for code, want := range map[string]bool{"42P01": true, "42703": true, "23505": false} {
+		if got := IsMissingSchema(&pgconn.PgError{Code: code}); got != want {
+			t.Errorf("IsMissingSchema(%s) = %v, want %v", code, got, want)
+		}
+	}
+	if IsMissingSchema(nil) {
+		t.Error("IsMissingSchema(nil) = true")
+	}
+}

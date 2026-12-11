@@ -4,6 +4,7 @@ package notification
 
 import (
 	requestlogger "welloresto-api/internal/middleware/request_logger"
+	"time"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,7 +17,8 @@ type FCMClient struct {
 
 func NewFCMClient() *FCMClient {
 	return &FCMClient{
-		HTTP: &http.Client{Transport: requestlogger.Transport(nil)},
+		// Délai maximum (docs/robustesse-alertes.md, A2).
+		HTTP: &http.Client{Timeout: 10 * time.Second, Transport: requestlogger.Transport(nil)},
 	}
 }
 

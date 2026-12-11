@@ -339,3 +339,15 @@ func TestAvailabilityUTCInternal_SydneyEveningHours(t *testing.T) {
 		t.Fatalf("expected first slot at 18:00 local, got %s", localSlots[0].DateFrom)
 	}
 }
+
+// Une réservation lue avec un décalage (serveur hors UTC) doit occuper les
+// mêmes créneaux UTC qu'une réservation lue en « …Z ».
+func TestBuildOccupationByInterval_AcceptsAnyOffset(t *testing.T) {
+	settings := BookingSettings{DefaultBookingDuration: 60, SlotIntervalMinutes: 30}
+	for _, start := range []string{"2026-12-14T11:00:00Z", "2026-12-14T12:00:00+01:00", "2026-12-14T12:00:00.5+01:00"} {
+		occ := BuildOccupationByInterval([]IntervalBooking{{PartySize: 2, StartDate: start}}, 30, settings, nil)
+		if occ["11:00:00"] != 2 || occ["11:30:00"] != 2 || occ["12:00:00"] != 0 {
+			t.Errorf("%s: occupation = %v, want 2 couverts à 11:00 et 11:30 UTC", start, occ)
+		}
+	}
+}

@@ -17,9 +17,11 @@ import (
 	"go.uber.org/zap"
 )
 
-// collectedHTTPClient remplace http.DefaultClient (sans délai d'expiration, comme
-// lui) pour que l'appel soit journalisé dans api_request_logs.
-var collectedHTTPClient = &http.Client{Transport: requestlogger.Transport(nil)}
+// collectedHTTPClient remplace http.DefaultClient pour que l'appel soit
+// journalisé dans api_request_logs. La requête est construite sans contexte :
+// le délai du client est sa seule limite (30 s, comme DeliverooClient —
+// docs/robustesse-alertes.md, A2).
+var collectedHTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: requestlogger.Transport(nil)}
 
 type DeliverooService struct {
 	repo   *DeliverooRepository

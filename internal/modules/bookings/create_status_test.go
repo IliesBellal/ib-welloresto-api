@@ -61,6 +61,8 @@ func runStaffCreateBooking(t *testing.T, requestStatus, wantInsertedStatus strin
 	}
 
 	mock.ExpectBegin()
+	// Verrou de capacité de l'établissement (docs/robustesse-alertes.md, A4).
+	mock.ExpectExec("pg_advisory_xact_lock").WithArgs("booking-capacity:m_1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT timezone").
 		WillReturnRows(sqlmock.NewRows([]string{"timezone"}).AddRow("UTC"))
 	mock.ExpectQuery("SELECT customer_id").

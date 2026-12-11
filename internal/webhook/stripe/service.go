@@ -25,6 +25,7 @@ import (
 	"welloresto-api/internal/modules/order_life_cycle"
 	"welloresto-api/internal/modules/payouts"
 	"welloresto-api/internal/modules/subscriptioninvoices"
+	"welloresto-api/internal/safego"
 	"welloresto-api/internal/utils/dbutils"
 
 	"github.com/stripe/stripe-go/v78"
@@ -96,6 +97,14 @@ type brandResolver interface {
 
 // SetBrandResolver branche la lecture de l'identité (logo, couleur) des
 // établissements pour leurs mails clients (merchantbrand.Repository).
+// notifyOrderUpdateAsync prévient les caisses (WebSocket + push) sans bloquer
+// la réponse à Stripe.
+func (s *StripeWebhookService) notifyOrderUpdateAsync(merchantID, orderID string) {
+	safego.Go("stripe_webhook.notify_order_update", func() {
+		_ = s.notification.SendNotificationAsync(merchantID, orderID, notification.NotificationTypeOrderUpdate)
+	})
+}
+
 func (s *StripeWebhookService) SetBrandResolver(brands brandResolver) {
 	s.brands = brands
 }
@@ -431,16 +440,18 @@ func (s *StripeWebhookService) HandleCheckoutSessionCompleted(ctx context.Contex
 	}
 
 	if isAppQRCode {
-		go s.notification.SendNotificationAsync(merchantID, orderID, notification.NotificationTypeOrderUpdate)
+		s.notifyOrderUpdateAsync(merchantID, orderID)
 		return nil
 	}
 
-	go s.notification.SendNotificationAsync(merchantID, orderID, notification.NotificationTypeOrderUpdate)
+	s.notifyOrderUpdateAsync(merchantID, orderID)
 
 	s.attachPaymentEmailToCustomer(ctx, &session, orderID, merchantID)
 
 	if shouldAutoAccept {
-		go s.orderlifecycle.SetOrderAccepted(context.Background(), "SYSTEM", merchantID, orderID)
+		safego.Go("stripe_webhook.auto_accept", func() {
+			_, _ = s.orderlifecycle.SetOrderAccepted(context.Background(), "SYSTEM", merchantID, orderID)
+		})
 	}
 
 	// Récupération des infos pour notifications
@@ -470,7 +481,10 @@ func (s *StripeWebhookService) HandleCheckoutSessionCompleted(ctx context.Contex
 				TrackingURL:  trackingURL,
 				SupportEmail: "contact@welloresto.fr",
 			}
-			go s.email.SendOrderConfirmationToCustomer(session.CustomerDetails.Email, emailPayload)
+			customerEmail := session.CustomerDetails.Email
+			safego.Go("stripe_webhook.order_confirmation_email", func() {
+				s.email.SendOrderConfirmationToCustomer(customerEmail, emailPayload)
+			})
 
 			if session.CustomerDetails != nil && session.CustomerDetails.Phone != "" {
 				// Numéro de retrait affiché au client, jamais l'id interne.
@@ -487,7 +501,10 @@ func (s *StripeWebhookService) HandleCheckoutSessionCompleted(ctx context.Contex
 				if s.merchantSMS != nil {
 					s.merchantSMS.SendOrderConfirmationSMS(ctx, merchantID, session.CustomerDetails.Phone, smsData)
 				} else {
-					go s.smsService.SendOrderConfirmationSMS("WelloResto", session.CustomerDetails.Phone, smsData)
+					customerPhone := session.CustomerDetails.Phone
+					safego.Go("stripe_webhook.order_confirmation_sms", func() {
+						s.smsService.SendOrderConfirmationSMS("WelloResto", customerPhone, smsData)
+					})
 				}
 			}
 		}
@@ -713,7 +730,7 @@ func (s *StripeWebhookService) HandlePaymentIntentFailed(ctx context.Context, da
 		logger.FromContext(ctx).Warn("[stripe terminal] UpdatePaymentIntentStatus(FAILED) failed for pi=" + pi.ID + ": " + err.Error())
 	}
 
-	go s.notification.SendNotificationAsync(merchantID, orderID, notification.NotificationTypeOrderUpdate)
+	s.notifyOrderUpdateAsync(merchantID, orderID)
 	s.pushTerminalPaymentUpdateRecomputed(ctx, pi.ID)
 	return nil
 }
@@ -883,7 +900,7 @@ func (s *StripeWebhookService) confirmTerminalPayment(ctx context.Context, pi *s
 		s.recordTerminalPayment(ctx, orderID, merchantID, pi)
 
 		if confirmed {
-			go s.notification.SendNotificationAsync(merchantID, orderID, notification.NotificationTypeOrderUpdate)
+			s.notifyOrderUpdateAsync(merchantID, orderID)
 		}
 
 		// Push server-driven (docs/TERMINAL_SERVER_DRIVEN_CONTRACT.md) — après le
@@ -1166,7 +1183,8 @@ func (s *StripeWebhookService) HandleRefund(ctx context.Context, data json.RawMe
 		RefundReason:  "Remboursement",
 		SupportEmail:  "contact@welloresto.fr",
 	}
-	go s.email.SendRefundNotification(refundedCharge.BillingDetails.Email, refundData)
+	refundEmail := refundedCharge.BillingDetails.Email
+	safego.Go("stripe_webhook.refund_email", func() { s.email.SendRefundNotification(refundEmail, refundData) })
 	return nil
 }
 
@@ -1276,7 +1294,10 @@ func (s *StripeWebhookService) HandlePayoutPaid(ctx context.Context, data json.R
 		MerchantLogo:  "http://storage.welloresto.fr/img/defaults/wr_logo_invoice.png",
 	}
 
-	go s.email.SendPayoutPaidNotification(merchant.Email, merchant.BusinessName, emailData)
+	merchantEmail, merchantName := merchant.Email, merchant.BusinessName
+	safego.Go("stripe_webhook.payout_email", func() {
+		s.email.SendPayoutPaidNotification(merchantEmail, merchantName, emailData)
+	})
 
 	return nil
 }

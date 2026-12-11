@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
+	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/infrastructure/mailer"
 	"welloresto-api/internal/models"
 )
@@ -32,10 +34,11 @@ type BrandResolver interface {
 
 type store interface {
 	ListCandidates(ctx context.Context, from, to time.Time, limit int) ([]candidate, error)
+	ListBookingCandidates(ctx context.Context, from, to time.Time, limit int) ([]candidate, error)
 	IsOptedOut(ctx context.Context, merchantID, emailHash string) (bool, error)
 	RequestedSince(ctx context.Context, merchantID, emailHash string, since time.Time) (bool, error)
 	Insert(ctx context.Context, row requestRow, now time.Time) (bool, error)
-	Finish(ctx context.Context, orderID, status, messageID string, sentAt *time.Time) error
+	Finish(ctx context.Context, row requestRow, status, messageID string, sentAt *time.Time) error
 	GetByToken(ctx context.Context, token string) (*tokenInfo, error)
 	SetOptOut(ctx context.Context, merchantID, emailHash string, optedOut bool, now time.Time) error
 	GetReviewSettings(ctx context.Context, merchantID string) (name, reviewURL string, err error)
@@ -57,6 +60,8 @@ func NewService(repo *Repository, mail Mailer, brands BrandResolver, scannorderB
 		log:     log, now: time.Now,
 	}
 }
+
+var bookingMigrationWarn sync.Once
 
 // tokenPattern : jeton du lien de désinscription (32 octets en base64url).
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{20,64}$`)
@@ -114,9 +119,23 @@ func (s *Service) Run(ctx context.Context) (RunResult, error) {
 		return res, ErrNotConfigured
 	}
 	now := s.now()
-	candidates, err := s.repo.ListCandidates(ctx, now.Add(-ReviewWindow), now.Add(-ReviewDelay), batchSize)
+	from, to := now.Add(-ReviewWindow), now.Add(-ReviewDelay)
+	candidates, err := s.repo.ListCandidates(ctx, from, to, batchSize)
 	if err != nil {
 		return res, err
+	}
+	// Réservations servies sans commande : un échec ne bloque pas les
+	// commandes (migration 237 absente : avertissement une fois).
+	bookings, err := s.repo.ListBookingCandidates(ctx, from, to, batchSize)
+	switch {
+	case dbx.IsMissingSchema(err):
+		bookingMigrationWarn.Do(func() {
+			s.log.Warn("migration 237_booking_customer_on_order pas encore jouée : pas de demande d'avis pour les réservations sans commande")
+		})
+	case err != nil:
+		s.log.Warn("demandes d'avis des réservations non lues", zap.Error(err))
+	default:
+		candidates = append(candidates, bookings...)
 	}
 	for _, c := range candidates {
 		if quietHours(now, c.Timezone) {
@@ -126,7 +145,7 @@ func (s *Service) Run(ctx context.Context) (RunResult, error) {
 		switch {
 		case err != nil:
 			res.Failed++
-			s.log.Warn("demande d'avis non envoyée", zap.String("order_id", c.OrderID), zap.String("merchant_id", c.MerchantID), zap.Error(err))
+			s.log.Warn("demande d'avis non envoyée", zap.String("order_id", c.OrderID), zap.String("booking_id", c.BookingID), zap.String("merchant_id", c.MerchantID), zap.Error(err))
 		case status == StatusSent:
 			res.Sent++
 		case status != "":
@@ -139,7 +158,7 @@ func (s *Service) Run(ctx context.Context) (RunResult, error) {
 // handle traite une commande et renvoie le statut écrit ("" si une autre
 // instance l'a prise).
 func (s *Service) handle(ctx context.Context, c candidate, now time.Time) (string, error) {
-	row := requestRow{MerchantID: c.MerchantID, OrderID: c.OrderID}
+	row := requestRow{MerchantID: c.MerchantID, OrderID: c.OrderID, BookingID: c.BookingID}
 	email := normalizeEmail(c.Email)
 	if email == "" {
 		row.Status, row.EmailHash = StatusSkippedInvalid, emailHash(strings.ToLower(strings.TrimSpace(c.Email)))
@@ -184,15 +203,15 @@ func (s *Service) handle(ctx context.Context, c candidate, now time.Time) (strin
 	}
 	messageID, sendErr := s.mail.SendReviewRequest(email, data)
 	if sendErr != nil {
-		if err := s.repo.Finish(ctx, c.OrderID, StatusFailed, "", nil); err != nil {
-			s.log.Error("demande d'avis : statut failed non écrit", zap.String("order_id", c.OrderID), zap.Error(err))
+		if err := s.repo.Finish(ctx, row, StatusFailed, "", nil); err != nil {
+			s.log.Error("demande d'avis : statut failed non écrit", zap.String("order_id", c.OrderID), zap.String("booking_id", c.BookingID), zap.Error(err))
 		}
 		return "", fmt.Errorf("envoi: %w", sendErr)
 	}
 	sentAt := s.now()
-	if err := s.repo.Finish(ctx, c.OrderID, StatusSent, messageID, &sentAt); err != nil {
+	if err := s.repo.Finish(ctx, row, StatusSent, messageID, &sentAt); err != nil {
 		// Mail parti, ligne restée pending : jamais renvoyé, compté comme envoyé.
-		s.log.Error("demande d'avis envoyée mais statut non écrit", zap.String("order_id", c.OrderID), zap.Error(err))
+		s.log.Error("demande d'avis envoyée mais statut non écrit", zap.String("order_id", c.OrderID), zap.String("booking_id", c.BookingID), zap.Error(err))
 	}
 	return StatusSent, nil
 }

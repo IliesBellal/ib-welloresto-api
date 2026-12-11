@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/safego"
 	"welloresto-api/internal/tasks"
 
 	"go.uber.org/zap"
@@ -23,16 +24,7 @@ func NewAdminUpsellHandler(tm *tasks.TasksManager, logger *zap.Logger) *AdminUps
 func (h *AdminUpsellHandler) RecomputePatterns(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("admin: manual upsell patterns recompute requested")
 
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				h.logger.Error("admin: panic in manual recompute",
-					zap.Any("recover", rec),
-				)
-			}
-		}()
-		h.tasksManager.RecomputeUpsellPatterns()
-	}()
+	safego.Go("admin.upsell_recompute", h.tasksManager.RecomputeUpsellPatterns)
 
 	models.SendJSON(w, http.StatusAccepted, "admin", "recompute_upsell_patterns", map[string]interface{}{
 		"started_at": time.Now().UTC().Format(time.RFC3339),
