@@ -4,6 +4,7 @@
 |---|---|
 | **Objet** | Ce qu'il manque au module de réservation pour tenir face à Zenchef, et comment le construire sans risque |
 | **Statut** | Cadrage. **Rien n'est codé.** Décisions d'Ilies des 2026-12-10 et 2026-12-11 |
+| **Pour coder** | Une fiche par lot (§6), à suivre telle quelle : elles font foi pour l'implémentation. Ce document garde la vue d'ensemble et le pourquoi |
 | **Suit** | `cadrage-fonctionnel-reservation-welloresto.md` (v0.6), `cadrage-technico-fonctionnel-lot1.md` |
 | **Dépôts touchés** | `ib-welloresto-api`, `wello_resto_flutter` (caisse), `wello-back-office`, `luxury-table-booking` (site de réservation) |
 
@@ -23,6 +24,10 @@
 | D8 | Les **alertes à l'équipe WelloResto** partent **par e-mail**, à une adresse donnée par une **variable d'environnement** (`OPS_ALERT_EMAIL`). | Une panne silencieuse (SMS non envoyés, Stripe en erreur) ne doit pas durer des jours. |
 | D9 | Une **commande ouverte sur une table réservée appartient au client de la réservation** : sa fidélité progresse, ses récompenses s'appliquent, et il reçoit la demande d'avis Google. | Demande d'Ilies. |
 | D10 | **Aucune action ne doit pouvoir faire tomber l'API**, et **chaque repli est signalé** (au restaurant s'il peut agir, à l'équipe sinon). | Demande d'Ilies, valable pour tout le module et au-delà. |
+| D11 | Un **prélèvement d'empreinte** réussi est enregistré comme une **commande clôturée** portant **une ligne de frais** et un paiement Stripe : il passe par la caisse (ticket, chaîne fiscale, clôture du jour du prélèvement), et le client reçoit son ticket par e-mail. Un remboursement ou un litige perdu donne un avoir. | Décision d'Ilies (2026-12-11). Tout l'argent encaissé suit le même chemin. |
+| D12 | L'**annulation tardive** est traitée comme une absence : même frais, libellé différent (« Frais de non-présentation » / « Frais d'annulation tardive »). | Décision d'Ilies (2026-12-11). |
+| D13 | Les **frais d'une commande** deviennent des **lignes de frais** (table `order_fees`), chacune avec son taux de TVA, à la place du champ `orders.delivery_fees`. Livré **avant** l'empreinte. Le taux du frais d'empreinte est une catégorie de TVA choisie dans les réglages (défaut proposé : la catégorie sur place la plus utilisée), jamais un taux codé en dur. | Projet d'Ilies de rendre les frais de livraison plus propres ; nécessaire pour D11. |
+| D14 | Le client **coche une case d'acceptation** de la politique d'empreinte ; le texte exact et l'heure sont enregistrés. La commande de frais n'entre ni dans la fidélité, ni dans la demande d'avis, ni dans les statistiques client. | Décision d'Ilies (2026-12-11). |
 
 Les propositions suivantes ont été présentées le 2026-12-10 sans objection ; elles sont retenues sauf avis contraire :
 
@@ -216,12 +221,13 @@ Compte Stripe Connect actif (`charges_enabled`). L'activation, aujourd'hui dans 
 | `guarantee_amount_per_person_cents` | aucun, obligatoire à l'activation |
 | `guarantee_min_party_size` | 1 (empreinte demandée dès 1 couvert) |
 | `guarantee_free_cancellation_hours` | 24 |
+| `guarantee_fee_tva_id` | catégorie de TVA sur place la plus utilisée par les produits (proposée, à valider) — D13 |
 
 Le texte de la politique est **généré** à partir de ces valeurs, jamais saisi librement : « En cas d'absence ou d'annulation moins de 24 h avant, 20 € par personne pourront être prélevés, au plus tard 30 jours après la réservation. » Affiché avant la saisie de la carte, dans l'e-mail de confirmation et sur la page de la réservation.
 
 ### 4.4 Parcours client (site de réservation)
 
-1. Choix du créneau et coordonnées, comme aujourd'hui.
+1. Choix du créneau et coordonnées, comme aujourd'hui ; si l'empreinte s'applique, texte de la politique et **case d'acceptation obligatoire** (D14).
 2. Si l'empreinte s'applique, la réservation est créée au statut **`awaiting_guarantee`** (nouveau) : elle **occupe le créneau** (`IsActiveForConflict`, `ActiveStatusesSQL`) mais n'apparaît pas dans les listes de la caisse.
 3. Création du client Stripe sur le compte connecté, puis redirection vers **Stripe Checkout `mode=setup`** pour ce client — page hébergée par Stripe, même principe que le paiement ScanNOrder, 3-D Secure compris, carte enregistrée pour un usage hors session. Métadonnées `channel=booking_guarantee`, `booking_id`, `merchant_id`.
 4. Retour sur la page de la réservation, qui attend la confirmation. Source de vérité : Stripe.
@@ -237,10 +243,11 @@ Fiche de la réservation : « Empreinte Visa •••• 4242 — active ». Au
 
 | Action | Quand | Détail |
 |---|---|---|
-| **Prélever** | Réservation `no_show`, ou annulée tardivement, jusqu'à 30 jours après l'heure de la réservation (D4) | Montant proposé = montant par personne × couverts ; modifiable **à la baisse seulement**. Fenêtre de confirmation avec le montant. Paiement hors session, clé d'idempotence `bkg-guarantee-{booking_id}-{tentative}`, sans `application_fee_amount` (D6). E-mail au client : montant, motif, établissement. |
+| **Prélever** | Réservation `no_show`, ou annulée tardivement, jusqu'à 30 jours après l'heure de la réservation (D4) | Montant proposé = montant par personne × couverts ; modifiable **à la baisse seulement**. Fenêtre de confirmation avec le montant. Paiement hors session, clé d'idempotence `bkg-guarantee-{booking_id}-{tentative}`, sans `application_fee_amount` (D6). Une fois payé : commande clôturée avec une ligne de frais (D11, §4.8). E-mail au client : montant, motif, établissement, ticket en pièce jointe. |
 | **Libérer** | Tant que l'empreinte est active | Suppression de la carte sur le compte connecté, rien n'est prélevé. |
 | **Envoyer un lien de paiement** | Prélèvement refusé parce que la banque demande une validation | Checkout `mode=payment` du même montant, sur le modèle de `customer_accounts/payment_link.go`, envoyé par e-mail ou SMS. |
 | **Réessayer** | Prélèvement refusé (fonds insuffisants, carte refusée) | Au plus 3 tentatives, motif affiché. |
+| **Rembourser** | Après un prélèvement | Remboursement Stripe, avoir émis à la confirmation de Stripe (§4.8). |
 
 Le bouton est désactivé pendant un prélèvement en cours : jamais deux prélèvements pour la même réservation.
 
@@ -256,13 +263,23 @@ Back-office, liste des réservations : filtre « Empreintes à traiter » (absen
 
 ### 4.7 Traçabilité (D7)
 
-- Table **`booking_guarantees`** : réservation, établissement, statut (`awaiting`, `active`, `unavailable`, `charge_pending`, `charged`, `charge_failed`, `requires_action`, `released`, `expired`), montant par personne figé, politique figée (délai gratuit), compte Stripe, client Stripe, SetupIntent, moyen de paiement, marque et 4 derniers chiffres, PaymentIntent de chaque tentative, montant prélevé, date et auteur de chaque action. **Jamais de numéro de carte.**
+- Table **`booking_guarantees`** : réservation, établissement, statut (`awaiting`, `active`, `unavailable`, `charge_pending`, `charged`, `charge_failed`, `requires_action`, `released`, `expired`, `refunded`, `disputed`), montant par personne figé, politique figée (texte accepté, heure d'acceptation, délai gratuit), compte Stripe, client Stripe, SetupIntent, moyen de paiement, marque et 4 derniers chiffres, montant prélevé et remboursé, commande de frais, échéance. Table **`booking_guarantee_attempts`** : chaque tentative (PaymentIntent, montant, résultat, code de refus, auteur, écran). **Jamais de numéro de carte.**
 - **`booking_events`** : nouveaux types `guarantee_requested`, `guarantee_saved`, `guarantee_unavailable`, `guarantee_charge_attempted` (auteur, montant, écran), `guarantee_charged`, `guarantee_charge_failed` (code de refus Stripe), `guarantee_payment_link_sent`, `guarantee_released` (auteur ou système, motif), `guarantee_expired`. Nouvelle source `backoffice` à côté de `pos`, `system`, `sms`, `public`.
 - Historique visible sur la fiche de la réservation en caisse et au back-office : « Prélevé 40 € par Marie le 14/12 à 10:12 depuis le back-office ».
 
-### 4.8 Comptabilité — ⏳ point ouvert
+### 4.8 Comptabilité (D11 à D14)
 
-Un prélèvement d'empreinte n'est pas une commande : il n'entre pas dans la chaîne fiscale de la caisse. Au lancement : liste des prélèvements au back-office et section à part dans l'export comptable. **Le traitement TVA et la question de son passage par la caisse sont à faire valider par un expert-comptable avant le code de cette partie.**
+Un prélèvement réussi crée, **après la confirmation de Stripe**, une **commande clôturée** :
+
+- canal (`order_source`) **`RESERVATION`**, nouveau ; client de la réservation ; aucun article ;
+- **une ligne de frais** (`order_fees`, lot C) « Frais de non-présentation » ou « Frais d'annulation tardive », au taux de la catégorie de TVA choisie dans les réglages, figé à la création ;
+- un paiement `STRIPE` portant l'identifiant du PaymentIntent, rattaché au rapport Z de la première caisse fermée ensuite (comme les paiements ScanNOrder) ;
+- ticket émis, chaîne fiscale, clôture du **jour du prélèvement** ; ticket envoyé au client par e-mail ;
+- création **idempotente** par PaymentIntent ; si elle échoue alors que Stripe a encaissé : nouvelle tentative toutes les 10 minutes et alerte à l'équipe, jamais de remboursement automatique ;
+- remboursement ou litige perdu → **avoir** ;
+- exclue de la fidélité, de la demande d'avis Google, des statistiques client (nombre de commandes, panier moyen) et de la production.
+
+Détail : [`docs/reservation-empreinte.md`](docs/reservation-empreinte.md) §8.
 
 ### 4.9 Sans risque (D5, D10)
 
@@ -273,6 +290,7 @@ Un prélèvement d'empreinte n'est pas une commande : il n'entre pas dans la cha
 | Webhook perdu | La tâche d'expiration interroge Stripe avant d'annuler. | — | Alerte si incohérence |
 | Prélèvement sans réponse | `charge_pending`, réglé par `payment_intent.succeeded` / `payment_intent.payment_failed`, ou relu chez Stripe au bout de 10 min. | « Prélèvement en cours » | Alerte si encore en attente après 1 h |
 | Même événement Stripe reçu deux fois | Traitement idempotent (statut déjà posé = rien). | — | — |
+| Prélevé, mais commande de frais non créée | Nouvelle tentative toutes les 10 min, idempotente. | — | Alerte (`guarantee_order_creation_failed`) |
 
 ### 4.10 Plus tard
 
@@ -289,12 +307,12 @@ Un prélèvement d'empreinte n'est pas une commande : il n'entre pas dans la cha
 - **Requête HTTP** : une panique est rattrapée par `middleware/logging.go` (réponse 500, le serveur continue).
 - **Tâches planifiées** : `cron.Recover` et `cron.SkipIfStillRunning` (`cmd/api/tasks.go`).
 - **Journal** : `diagnostics.Record` écrit dans `diagnostic_events` sans jamais bloquer (`docs/DIAGNOSTIC_EVENTS.md`). **Personne n'est prévenu** : c'est une table, pas une alerte.
-- **Goroutines** : 27 `go func()` dans 16 fichiers, pas toutes protégées — par exemple `mailer.SendAsync`. En Go, une panique dans une goroutine non protégée **arrête toute l'API, pour tous les établissements** ; le `recover` du middleware HTTP ne la voit pas.
+- **Goroutines** : 69 lancements `go …` dans 26 fichiers (2026-12-11), pas tous protégés — par exemple `mailer.SendAsync`. En Go, une panique dans une goroutine non protégée **arrête toute l'API, pour tous les établissements** ; le `recover` du middleware HTTP ne la voit pas.
 - **Échecs silencieux** : l'échec d'un envoi d'e-mail n'est écrit que par `log.Printf` (`internal/infrastructure/mailer/service.go`).
 
 ### 5.2 Règles
 
-1. **Toute goroutine** passe par un lanceur protégé (`safego.Go(name, fn)`) : rattrape la panique, la journalise avec la pile, écrit `panic_recovered` (sévérité `error`) dans `diagnostic_events`. Appliqué aux 27 sites, pas seulement à la réservation.
+1. **Toute goroutine** passe par un lanceur protégé (`safego.Go(name, fn)`) : rattrape la panique, la journalise avec la pile, écrit `panic_recovered` (sévérité `error`) dans `diagnostic_events`. Appliqué à toutes les goroutines, pas seulement à la réservation.
 2. **Tout appel externe** (Stripe, Brevo, Redis, Google) a un délai maximum et un repli défini. L'échec d'un message (e-mail, SMS) ne fait jamais échouer l'action qui l'a déclenché.
 3. **Idempotence** de chaque tâche et de chaque paiement : un redémarrage ne renvoie pas un message, ne prélève jamais deux fois (modèle `reminder_sent_at`, clés d'idempotence Stripe).
 4. **Échecs rendus visibles** : les échecs d'envoi Brevo (e-mail, SMS), les erreurs de crochet, les replis du moteur de tables et les indisponibilités Stripe écrivent un événement `diagnostic_events`.
@@ -316,18 +334,29 @@ Exemples d'alertes : moteur de tables en repli, Stripe indisponible, envois Brev
 
 ## 6. Découpage
 
-| Lot | Contenu | Pourquoi dans cet ordre |
-|---|---|---|
-| **A — Robustesse** | `safego` sur les 27 goroutines, échecs Brevo dans `diagnostic_events`, `alerted_at` + tâche d'alerte e-mail, verrou par établissement à la création de réservation (mode `covers`) | Prérequis de tout le reste (D10), petit, sans risque fonctionnel |
-| **B — Client de la réservation** | §2 : caisse qui remplit le client, crochet étendu, liste d'attente, demande d'avis ouverte à la réservation | Petit, effet immédiat sur la fidélité et les avis |
-| **C — Empreinte** | §4, après la réponse de l'expert-comptable pour §4.8 | Le plus attendu commercialement |
-| **D — Tables** | §3, en pilote | Le plus lourd ; s'appuie sur la refonte du plan de salle déjà livrée (obstacles, publication par lot) |
+| Lot | Fiche à suivre pour coder | Contenu | Pourquoi dans cet ordre |
+|---|---|---|---|
+| **A — Robustesse** | [`docs/robustesse-alertes.md`](docs/robustesse-alertes.md) | `safego` sur toutes les goroutines (69 lancements au 2026-12-11), échecs Brevo dans `diagnostic_events`, `alerted_at` + tâche d'alerte e-mail, verrou par établissement à la création de réservation (mode `covers`) | Prérequis de tout le reste (D10), petit, sans risque fonctionnel |
+| **B — Client de la réservation** | [`docs/reservation-client-commande.md`](docs/reservation-client-commande.md) | §2 : caisse qui remplit le client, crochet étendu, liste d'attente, demande d'avis ouverte à la réservation | Petit, effet immédiat sur la fidélité et les avis |
+| **C — Lignes de frais** | [`docs/lignes-de-frais.md`](docs/lignes-de-frais.md) | D13 : table `order_fees`, rétro-remplissage, tous les lecteurs d'argent migrés, sans changer une empreinte fiscale passée | Nécessaire au lot D (la commande de frais) ; touche la chaîne fiscale, à livrer seul et à vérifier |
+| **D — Empreinte** | [`docs/reservation-empreinte.md`](docs/reservation-empreinte.md) | §4 | Le plus attendu commercialement. Codable en parallèle de C ; mise en service après C |
+| **E — Tables** | [`docs/reservation-tables.md`](docs/reservation-tables.md) | §3, en pilote | Le plus lourd ; s'appuie sur la refonte du plan de salle déjà livrée (obstacles, publication par lot) |
+
+Chaque fiche se lit seule : contexte, décisions, fichiers et fonctions à modifier, migrations, routes, écrans, replis, tests, critères d'acceptation et liste de contrôle. Les numéros de migration (236 à 240) y sont indicatifs : prendre le suivant libre au moment du code.
 
 Petits chantiers à part, déjà repérés : envoi de la demande de reconfirmation (`SendReconfirmation`) et délai du rappel réglable ; message après la visite (`SendPostVisit`).
 
 ### Migrations prévues (numéros attribués au moment du code, après 235)
 
-`review_requests.booking_id` ; `booking_waitlist.location_id`, `seated_at` ; `table_combinations` ; `booked_location.assigned_by` ; `bookings_settings.table_mode` et réglages d'empreinte ; statut `awaiting_guarantee` et `bookings.late_cancellation` ; `booking_guarantees` ; `diagnostic_events.alerted_at`. Chacune avec son `.down`, le code tolérant leur absence au déploiement (modèle de la migration 182).
+| Lot | Migration |
+|---|---|
+| A | `diagnostic_events.alerted_at`, `ops_alerts_sent` |
+| B | `booking_waitlist.location_id`, `seated_at`, `order_id` ; `review_requests.booking_id` (`order_id` facultatif) |
+| C | `order_fees` + rétro-remplissage depuis `orders.delivery_fees` |
+| D | réglages d'empreinte dans `bookings_settings` ; statut `awaiting_guarantee` ; `bookings.late_cancellation` ; `booking_guarantees`, `booking_guarantee_attempts` ; canal `RESERVATION` dans `chk_orders_order_source` |
+| E | `table_combinations` ; `booked_location.assigned_by` ; `bookings_settings.table_mode` ; `bookings.needs_placement` |
+
+Chacune avec son `.down`, le code tolérant leur absence au déploiement (modèle de la migration 182).
 
 ---
 
@@ -336,7 +365,8 @@ Petits chantiers à part, déjà repérés : envoi de la demande de reconfirmati
 | # | Question | Pour |
 |---|---|---|
 | Q1 | Délai maximum de prélèvement : 30 jours (D4) ? | Ilies |
-| Q2 | Traitement TVA d'un prélèvement d'empreinte, et passage ou non par la caisse (§4.8) | Expert-comptable |
+| Q2 | Taux de TVA des frais de livraison : le calcul du prix prend le taux le plus élevé du panier, le ticket et les rapports la catégorie -1. Lequel devient la règle unique ? (`docs/lignes-de-frais.md` §9) | Ilies |
+| Q4 | Autres types de frais à prévoir (service, emballage) | Ilies |
 | Q3 | Mention de la politique d'empreinte dans les CGV de WelloResto (le restaurant fixe sa politique, WelloResto l'exécute) | Ilies |
 
 ---
