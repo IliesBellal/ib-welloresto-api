@@ -48,7 +48,7 @@ func TestMarketingRepository_Postgres(t *testing.T) {
 
 	deliveryRepo := NewDeliverySMSRepository(db)
 	row, err := deliveryRepo.GetDeliverySMS(ctx, merchantID)
-	if err != nil || row == nil || row.Enabled || !row.SMSEnabled || row.SMSUnitPrice != 7 || row.Template != "template {tracking_url}" {
+	if err != nil || row == nil || row.Enabled || row.SMSUnitPrice != 7 || row.Template != "template {tracking_url}" {
 		t.Fatalf("GetDeliverySMS = (%+v, %v)", row, err)
 	}
 	if err := deliveryRepo.SetDeliverySMSEnabled(ctx, merchantID, true); err != nil {
@@ -65,7 +65,7 @@ func TestMarketingRepository_Postgres(t *testing.T) {
 		t.Fatalf("SetDeliverySMSEnabled (insert): %v", err)
 	}
 	row, err = deliveryRepo.GetDeliverySMS(ctx, newMerchantID)
-	if err != nil || row == nil || !row.Enabled || !row.SMSEnabled {
+	if err != nil || row == nil || !row.Enabled {
 		t.Fatalf("GetDeliverySMS after insert = (%+v, %v)", row, err)
 	}
 

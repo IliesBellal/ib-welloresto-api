@@ -24,7 +24,7 @@ func (f *fakeDeliverySMSRepo) GetDeliverySMS(context.Context, string) (*delivery
 func (f *fakeDeliverySMSRepo) SetDeliverySMSEnabled(_ context.Context, _ string, enabled bool) error {
 	f.saved = &enabled
 	if f.row == nil {
-		f.row = &deliverySMSRow{SMSEnabled: true}
+		f.row = &deliverySMSRow{}
 	}
 	f.row.Enabled = enabled
 	return nil
@@ -66,7 +66,7 @@ func TestDeliverySMS_GetShowsLockedSettings(t *testing.T) {
 		Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSUnitPrice: 9,
 	}}
 	code, view := callDeliverySMS(t, repo, false, "")
-	want := DeliverySMSView{Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSUnitPrice: 9}
+	want := DeliverySMSView{Enabled: true, Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSAvailable: true, SMSUnitPrice: 9}
 	if code != http.StatusOK || view != want {
 		t.Fatalf("code = %d, view = %+v, want %+v", code, view, want)
 	}
@@ -89,7 +89,7 @@ func TestDeliverySMS_SaveRefusedWithoutPremium(t *testing.T) {
 }
 
 func TestDeliverySMS_SaveChangesOnlyTheSwitch(t *testing.T) {
-	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{Template: "Suivi : {tracking_url}", SenderName: "Chez Nous", SMSEnabled: true}}
+	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{Template: "Suivi : {tracking_url}", SenderName: "Chez Nous"}}
 	code, view := callDeliverySMS(t, repo, true, `{"enabled":true,"template":"autre","sender_name":"Autre"}`)
 	if code != http.StatusOK || repo.saved == nil || !*repo.saved || !view.Enabled {
 		t.Fatalf("code = %d, saved = %v, view = %+v", code, repo.saved, view)
@@ -115,6 +115,17 @@ func TestSendOrderTrackingSMS_DeliverySwitchOff(t *testing.T) {
 	}
 	if len(sender.sent) != 0 {
 		t.Fatalf("sent = %+v, want nothing", sender.sent)
+	}
+}
+
+func TestSendOrderTrackingSMS_NotBlockedByGeneralSwitch(t *testing.T) {
+	sender := &fakeSender{}
+	repo := &fakeRepo{settings: &MarketingSettings{SMSEnabled: false, DeliverySMSEnabled: true, TrackingTemplate: "{tracking_url}", QRCode: "qr"}}
+	if err := NewService(repo, sender, nil).SendOrderTrackingSMS(context.Background(), "m1", "1", "0612345678"); err != nil {
+		t.Fatalf("error = %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("sent = %+v, want one SMS", sender.sent)
 	}
 }
 

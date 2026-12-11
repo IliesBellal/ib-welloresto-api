@@ -234,7 +234,7 @@ func TestSendOrderTrackingSMS(t *testing.T) {
 
 	t.Run("SMS désactivé : ni envoi ni comptage", func(t *testing.T) {
 		settings := enabled()
-		settings.SMSEnabled = false
+		settings.DeliverySMSEnabled = false
 		repo := &fakeRepo{settings: settings}
 		sender := &fakeSender{}
 		svc := NewService(repo, sender, nil)

@@ -30,7 +30,7 @@ const (
 // DeliverySMSView est la réponse des deux routes. Seul Enabled est modifiable
 // par l'établissement ; le texte et l'expéditeur (celui qui partira vraiment)
 // sont montrés pour information. Premium : l'établissement a la livraison
-// premium. SMSAvailable : les SMS sont ouverts pour lui en général.
+// premium. SMSAvailable : toujours vrai, lu par les back-offices déjà en ligne.
 // SMSUnitPrice : prix facturé pour un SMS, en centimes.
 type DeliverySMSView struct {
 	Enabled      bool    `json:"enabled"`
@@ -45,7 +45,6 @@ type deliverySMSRow struct {
 	Enabled      bool
 	Template     string
 	SenderName   string
-	SMSEnabled   bool
 	SMSUnitPrice float64
 }
 
@@ -65,15 +64,14 @@ func NewDeliverySMSRepository(db *sql.DB) DeliverySMSRepository {
 
 func (r *deliverySMSRepository) GetDeliverySMS(ctx context.Context, merchantID string) (*deliverySMSRow, error) {
 	var row deliverySMSRow
-	var smsEnabled sql.NullBool
 	var template, sender sql.NullString
 	err := dbx.GetDB(ctx, r.db).QueryRowContext(ctx, `
-		SELECT delivery_sms_enabled, tracking_template, sms_sender_name, sms_enabled, sms_unit_price
+		SELECT delivery_sms_enabled, tracking_template, sms_sender_name, sms_unit_price
 		FROM merchant_marketing_settings
 		WHERE merchant_id = ?
 		ORDER BY id
 		LIMIT 1`, merchantID,
-	).Scan(&row.Enabled, &template, &sender, &smsEnabled, &row.SMSUnitPrice)
+	).Scan(&row.Enabled, &template, &sender, &row.SMSUnitPrice)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -82,7 +80,6 @@ func (r *deliverySMSRepository) GetDeliverySMS(ctx context.Context, merchantID s
 	}
 	row.Template = template.String
 	row.SenderName = sender.String
-	row.SMSEnabled = smsEnabled.Bool
 	return &row, nil
 }
 
@@ -164,7 +161,6 @@ func (h *DeliverySMSHandler) sendView(w http.ResponseWriter, r *http.Request, ac
 		view.Enabled = row.Enabled
 		view.Template = row.Template
 		view.SenderName = row.SenderName
-		view.SMSAvailable = row.SMSEnabled
 		view.SMSUnitPrice = row.SMSUnitPrice
 	}
 	if strings.TrimSpace(view.Template) == "" {

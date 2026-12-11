@@ -8,7 +8,6 @@ Réglé dans le back-office : Établissement › Livraison › « SMS de livrais
 Toutes ces conditions à la fois :
 
 - livraison premium (`user.DeliveryEnabled`, vérifié dans `delivery_sessions`) ;
-- `merchant_marketing_settings.sms_enabled` : interrupteur général des SMS ;
 - `delivery_sms_enabled` : interrupteur de ce SMS seul (migration 234, **faux par
   défaut**) ;
 - un QR code ScanNOrder actif et un téléphone valide.
@@ -26,7 +25,8 @@ Texte vide : texte par défaut (`defaultTrackingTemplate`).
 | `enabled` | interrupteur de ce SMS, **seul champ modifiable** |
 | `template` | texte du SMS, en lecture seule |
 | `sender_name` | expéditeur qui partira vraiment (« Wello Resto » si le nom enregistré est vide ou dépasse 11 caractères), en lecture seule |
-| `premium`, `sms_available`, `sms_unit_price` | en lecture seule : livraison premium, `sms_enabled`, prix d'un SMS en centimes |
+| `premium`, `sms_unit_price` | en lecture seule : livraison premium, prix d'un SMS en centimes |
+| `sms_available` | toujours vrai, lu par les back-offices déjà en ligne |
 
 Un texte ou un expéditeur envoyé au `PUT` est ignoré.
 
@@ -37,8 +37,9 @@ Un texte ou un expéditeur envoyé au `PUT` est ignoré.
   ils doivent l'activer dans le back-office.
 - **Facturation annoncée** dans le back-office : prix affiché dans la carte, et
   confirmation avec le prix au moment d'activer.
-- **Interrupteur à part** : éteindre ce SMS ne coupe ni la fidélité ni les
-  relances d'ardoise. `sms_enabled` n'est pas modifiable ici.
+- **Interrupteur à part** : il décide seul de ce SMS. `sms_enabled` (fidélité,
+  relances d'ardoise) ne le bloque pas : le restaurateur ne pouvait pas le
+  rallumer, et il accepte déjà le prix en activant ce SMS.
 - **Texte et expéditeur non modifiables pour l'instant** (décision d'Ilies,
   2026-12-04). Le back-office les montre avec un aperçu façon iPhone ; pour
   changer l'expéditeur, l'établissement contacte le support. Le nom

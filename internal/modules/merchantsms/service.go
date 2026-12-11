@@ -105,7 +105,9 @@ func (s *Service) SendOrderTrackingSMS(
 	customerPhone string,
 ) error {
 	settings, err := s.repo.GetMarketingSettings(ctx, merchantID)
-	if err != nil || !settings.SMSEnabled || !settings.DeliverySMSEnabled {
+	// L'interrupteur de livraison décide seul : sms_enabled (fidélité, relances
+	// d'ardoise) ne le bloque pas (docs/sms-livraison.md).
+	if err != nil || !settings.DeliverySMSEnabled {
 		return nil
 	}
 
