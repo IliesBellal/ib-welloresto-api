@@ -967,7 +967,13 @@ func TestOrderLifecycleScenarios(t *testing.T) {
 			t.Fatalf("réservation encore liée à la commande annulée %s", on.String)
 		}
 		if status == "seated" {
-			t.Errorf("réservation laissée « seated » sans commande : elle ne sera jamais terminée automatiquement, et une nouvelle commande sur la table ne la reprend pas (elle n'est plus « confirmed »)")
+			t.Errorf("réservation laissée « seated » sans commande : sans nouvelle commande sur la table, elle ne sera jamais terminée automatiquement")
+		}
+		// Lot B réservation (docs/reservation-client-commande.md) : une nouvelle
+		// commande sur la table reprend la réservation installée sans commande.
+		again := e.create(t, req)
+		if status, on := bookingRow(t, booking); status != "seated" || on.String != again {
+			t.Fatalf("nouvelle commande sur la table : réservation = %s / %v, want seated sur %s", status, on, again)
 		}
 	})
 
