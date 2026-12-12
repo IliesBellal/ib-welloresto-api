@@ -72,6 +72,7 @@ var accountingOrderSourceLabels = map[string]string{
 	"SCANNORDER":      "ScanNOrder",
 	"UBER_EATS":       "Uber Eats",
 	"DELIVEROO":       "Deliveroo",
+	"RESERVATION":     "Réservation",
 }
 
 // ExportOptions renvoie le mode de clôture de l'établissement à la date

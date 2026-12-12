@@ -214,9 +214,12 @@ func (r *AccountingRepository) GetTVAData(ctx context.Context, merchantID string
 
 // accountingOrderSources liste les canaux de commande filtrables en clôture
 // automatique : les valeurs de orders.order_source (contrainte
-// chk_orders_order_source, migration 114) — caisse, borne, ScanNOrder, Uber
-// Eats, Deliveroo.
-var accountingOrderSources = []string{"WELLO_RESTO_POS", "KIOSK", "SCANNORDER", models.BrandUberEats, models.BrandDeliveroo}
+// chk_orders_order_source, migrations 114 et 239) — caisse, borne, ScanNOrder,
+// Uber Eats, Deliveroo, frais de réservation (prélèvement d'une empreinte
+// bancaire, docs/reservation-empreinte.md §8.5). En clôture manuelle, les
+// commandes de frais de réservation sont hors périmètre comme ScanNOrder :
+// paiement Stripe en ligne.
+var accountingOrderSources = []string{"WELLO_RESTO_POS", "KIOSK", "SCANNORDER", models.BrandUberEats, models.BrandDeliveroo, models.ReservationCashRegisterID}
 
 // orderScope est le périmètre de commandes d'un export comptable, en plus des
 // filtres communs (établissement, période sur la date de création, commande
@@ -256,7 +259,7 @@ func (s orderScope) predicate(alias string) (string, []interface{}) {
 	var b strings.Builder
 	var args []interface{}
 	if s.manual {
-		b.WriteString(" AND " + alias + ".brand = 'WELLO_RESTO' AND " + alias + ".created_by NOT IN ('-1', 'SCANNORDER')")
+		b.WriteString(" AND " + alias + ".brand = 'WELLO_RESTO' AND " + alias + ".created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')")
 	} else if len(s.sources) > 0 {
 		b.WriteString(" AND " + alias + ".order_source = ANY(?)")
 		args = append(args, s.sources)
@@ -462,7 +465,7 @@ func (r *AccountingRepository) GetPaymentsData(ctx context.Context, merchantID s
 		  AND p.enabled = TRUE
 		  AND o.creation_date >= ?
 		  AND o.creation_date < ?
-		  AND o.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND o.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		  AND o.state = 'CLOSED'
 		  AND o.brand_status NOT IN ('DELETED', 'CANCELED', 'DELIVERY_CANCELED', 'DELIVERY_FAILED')
 		  AND o.brand = 'WELLO_RESTO'

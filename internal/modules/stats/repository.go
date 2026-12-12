@@ -425,7 +425,7 @@ func (r *StatsRepository) ListUpsellByServer(ctx context.Context, merchantID str
 	`) + "\n" + upsellLinesFromJoins + `
 		LEFT JOIN users u ON u.user_id = o.created_by
 	` + upsellLinesWhereClause + `
-		AND o.created_by NOT IN ('-1', 'SCANNORDER')
+		AND o.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		GROUP BY o.created_by, server_name
 		ORDER BY upsell_revenue_ht DESC
 	`

@@ -294,7 +294,7 @@ func (r *Repository) GetRevenueTotalsTTC(ctx context.Context, merchantIDs []stri
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
 	where, args = r.applyOrderFilter(where, args)
 	query := strings.TrimSpace(`
-		SELECT COALESCE(SUM(o.price), 0), COUNT(*)
+		SELECT COALESCE(SUM(o.price), 0), COUNT(*) FILTER (WHERE `+models.NotBookingFeeOrderSQL("o")+`)
 		FROM orders o
 	`) + "\nWHERE " + where
 
@@ -359,7 +359,7 @@ func (r *Repository) GetRevenueTotalsThreePeriods(ctx context.Context, merchantI
 		previousYearExpr, previousYearFilterArgs := periodFilterPredicate(previousYear, "so")
 		query = strings.TrimSpace(`
 			WITH scoped_orders AS (
-				SELECT o.order_id, o.price, o.creation_date, o.order_type
+				SELECT o.order_id, o.price, o.creation_date, o.order_type, o.order_source
 				FROM orders o
 				WHERE `+scopeWhere+`
 			),
@@ -379,13 +379,13 @@ func (r *Repository) GetRevenueTotalsThreePeriods(ctx context.Context, merchantI
 			)
 			SELECT
 				COALESCE(SUM(so.price) FILTER (WHERE `+currentExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+currentExpr+`),
+				COUNT(*) FILTER (WHERE `+currentExpr+` AND `+models.NotBookingFeeOrderSQL("so")+`),
 				`+roundToIntExpr("COALESCE(SUM(oh.ht_raw) FILTER (WHERE "+currentExpr+"), 0)")+`,
 				COALESCE(SUM(so.price) FILTER (WHERE `+previousExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+previousExpr+`),
+				COUNT(*) FILTER (WHERE `+previousExpr+` AND `+models.NotBookingFeeOrderSQL("so")+`),
 				`+roundToIntExpr("COALESCE(SUM(oh.ht_raw) FILTER (WHERE "+previousExpr+"), 0)")+`,
 				COALESCE(SUM(so.price) FILTER (WHERE `+previousYearExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+previousYearExpr+`),
+				COUNT(*) FILTER (WHERE `+previousYearExpr+` AND `+models.NotBookingFeeOrderSQL("so")+`),
 				`+roundToIntExpr("COALESCE(SUM(oh.ht_raw) FILTER (WHERE "+previousYearExpr+"), 0)")+`
 			FROM scoped_orders so
 			LEFT JOIN order_ht oh ON oh.order_id = so.order_id
@@ -409,11 +409,11 @@ func (r *Repository) GetRevenueTotalsThreePeriods(ctx context.Context, merchantI
 		query = strings.TrimSpace(`
 			SELECT
 				COALESCE(SUM(o.price) FILTER (WHERE `+currentExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+currentExpr+`),
+				COUNT(*) FILTER (WHERE `+currentExpr+` AND `+models.NotBookingFeeOrderSQL("o")+`),
 				COALESCE(SUM(o.price) FILTER (WHERE `+previousExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+previousExpr+`),
+				COUNT(*) FILTER (WHERE `+previousExpr+` AND `+models.NotBookingFeeOrderSQL("o")+`),
 				COALESCE(SUM(o.price) FILTER (WHERE `+previousYearExpr+`), 0),
-				COUNT(*) FILTER (WHERE `+previousYearExpr+`)
+				COUNT(*) FILTER (WHERE `+previousYearExpr+` AND `+models.NotBookingFeeOrderSQL("o")+`)
 			FROM orders o
 		`) + "\nWHERE " + scopeWhere
 
@@ -682,7 +682,7 @@ func (r *Repository) GetRevenueByChannel(ctx context.Context, merchantIDs []stri
 	query := strings.TrimSpace(`
 		SELECT `+channelCaseExpr+` AS channel,
 			COALESCE(SUM(o.price), 0) AS ttc_cents,
-			COUNT(*) AS order_count
+			COUNT(*) FILTER (WHERE `+models.NotBookingFeeOrderSQL("o")+`) AS order_count
 		FROM orders o
 	`) + "\nWHERE " + where + `
 		GROUP BY channel
@@ -722,7 +722,7 @@ func (r *Repository) GetRevenueByMerchant(ctx context.Context, merchantIDs []str
 	query := strings.TrimSpace(`
 		SELECT o.merchant_id,
 			COALESCE(SUM(o.price), 0) AS ttc_cents,
-			COUNT(*) AS order_count
+			COUNT(*) FILTER (WHERE `+models.NotBookingFeeOrderSQL("o")+`) AS order_count
 		FROM orders o
 	`) + "\nWHERE " + where + `
 		GROUP BY o.merchant_id
@@ -775,6 +775,7 @@ type OrdersTotals struct {
 func (r *Repository) GetOrdersTotals(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) (OrdersTotals, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
 	where, args = r.applyOrderFilter(where, args)
+	where += "\n\tAND " + models.NotBookingFeeOrderSQL("o") // onglet Commandes : commandes de frais exclues
 	query := strings.TrimSpace(`
 		SELECT COUNT(*),
 			COALESCE(SUM(o.price), 0),
@@ -828,6 +829,7 @@ func (r *Repository) GetOrdersTotalsThreePeriods(ctx context.Context, merchantID
 	windows := []PeriodWindow{current, previous, previousYear}
 	scopeWhere, scopeArgs := AnalyticsOrdersScopeMultiPeriod(merchantIDs, windows)
 	scopeWhere, scopeArgs = r.applyOrderFilter(scopeWhere, scopeArgs)
+	scopeWhere += "\n\tAND " + models.NotBookingFeeOrderSQL("o") // onglet Commandes : commandes de frais exclues
 
 	currentFragment, currentArgs := ordersTotalsSelectFragment(current)
 	previousFragment, previousArgs := ordersTotalsSelectFragment(previous)
@@ -866,6 +868,7 @@ func (r *Repository) GetOrdersTotalsThreePeriods(ctx context.Context, merchantID
 func (r *Repository) GetOrdersTimeline(ctx context.Context, merchantIDs []string, tzName string, startUTC, endUTC time.Time) ([]OrdersDayPoint, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
 	where, args = r.applyOrderFilter(where, args)
+	where += "\n\tAND " + models.NotBookingFeeOrderSQL("o") // onglet Commandes : commandes de frais exclues
 	query := strings.TrimSpace(`
 		SELECT to_char(o.creation_date AT TIME ZONE ?, 'YYYY-MM-DD') AS local_day,
 			`+channelCaseExpr+` AS channel,
@@ -921,6 +924,7 @@ func (r *Repository) GetOrdersTimeline(ctx context.Context, merchantIDs []string
 func (r *Repository) GetOrdersByChannel(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]OrdersChannelTotal, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
 	where, args = r.applyOrderFilter(where, args)
+	where += "\n\tAND " + models.NotBookingFeeOrderSQL("o") // onglet Commandes : commandes de frais exclues
 	query := strings.TrimSpace(`
 		SELECT `+channelCaseExpr+` AS channel,
 			COUNT(*) AS order_count
@@ -966,6 +970,7 @@ func (r *Repository) GetOrdersByChannel(ctx context.Context, merchantIDs []strin
 func (r *Repository) GetOrdersByMerchant(ctx context.Context, merchantIDs []string, startUTC, endUTC time.Time) ([]OrdersMerchantTotal, error) {
 	where, args := AnalyticsOrdersScope(merchantIDs, startUTC, endUTC)
 	where, args = r.applyOrderFilter(where, args)
+	where += "\n\tAND " + models.NotBookingFeeOrderSQL("o") // onglet Commandes : commandes de frais exclues
 	query := strings.TrimSpace(`
 		SELECT o.merchant_id,
 			COUNT(*) AS order_count,

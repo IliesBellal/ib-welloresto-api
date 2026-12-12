@@ -17,6 +17,10 @@ import "welloresto-api/internal/models"
 // elle en a dans plusieurs (cas rare, un encaissement repris sur un autre
 // registre), au plus petit — elle n'est ainsi comptée qu'une fois. La même règle
 // est appliquée aux données par cmd/backfill_kiosk_order_registers.
+//
+// Même règle pour une commande de frais de réservation (sentinelle
+// 'RESERVATION', docs/reservation-empreinte.md §8.2) : sans caisse, son
+// paiement Stripe est rattaché à la première caisse qui se ferme ensuite.
 
 // registerOrdersPlaceholders : nombre de fois où l'identifiant du registre est
 // attendu par RegisterOrdersSQL.
@@ -30,7 +34,7 @@ const registerOrdersPlaceholders = 3
 // car la colonne porte aussi des sentinelles (SCANNORDER, UBER_EATS...).
 func RegisterOrdersSQL(alias string) string {
 	return `(` + alias + `.cash_register_id = ?
-		OR (` + alias + `.cash_register_id = '` + models.KioskCashRegisterID + `'
+		OR (` + alias + `.cash_register_id IN ('` + models.KioskCashRegisterID + `', '` + models.ReservationCashRegisterID + `')
 			AND ` + alias + `.order_id IN (
 				SELECT p.order_id FROM payments p
 				WHERE p.cash_register_id = ? AND p.enabled IS TRUE)

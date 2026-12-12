@@ -31,6 +31,11 @@ const orderSealedSQL = `EXISTS (
 // aucun registre.
 const paymentRegisterIDSQL = `CASE WHEN p.cash_register_id ~ '^[0-9]+$' THEN p.cash_register_id::bigint END`
 
+// bookingFeeOrderSQL : commande de frais d'une réservation (canal
+// RESERVATION, docs/reservation-empreinte.md §8), jamais rouverte
+// (models.ErrReopenBookingFeeOrder).
+const bookingFeeOrderSQL = `COALESCE(o.order_source, '') = 'RESERVATION'`
+
 // ReopenOrder rouvre une commande close, dans une transaction (la sienne ou
 // celle de l'appelant). Refus : models.ErrNotFound (commande inconnue pour
 // cet établissement), models.ErrReopenOrderSealed,
@@ -58,7 +63,7 @@ func ReopenOrder(ctx context.Context, database *sql.DB, merchantID, orderID stri
 		}
 
 		var state string
-		var sealed, registerClosed, updated bool
+		var sealed, registerClosed, feeOrder, updated bool
 		err = db.QueryRowContext(txCtx, `
 			WITH regs AS (
 				SELECT closed FROM cash_registers
@@ -67,16 +72,17 @@ func ReopenOrder(ctx context.Context, database *sql.DB, merchantID, orderID stri
 				FOR SHARE
 			), chk AS (
 				SELECT o.state, `+orderSealedSQL+` AS sealed,
-				       EXISTS (SELECT 1 FROM regs WHERE closed) AS register_closed
+				       EXISTS (SELECT 1 FROM regs WHERE closed) AS register_closed,
+				       `+bookingFeeOrderSQL+` AS fee_order
 				FROM orders o WHERE o.order_id = ?
 			), upd AS (
 				UPDATE orders SET state = 'OPEN'
 				FROM chk
-				WHERE orders.order_id = ? AND chk.state = 'CLOSED' AND NOT chk.sealed AND NOT chk.register_closed
+				WHERE orders.order_id = ? AND chk.state = 'CLOSED' AND NOT chk.sealed AND NOT chk.register_closed AND NOT chk.fee_order
 				RETURNING orders.order_id
 			)
-			SELECT chk.state, chk.sealed, chk.register_closed, EXISTS (SELECT 1 FROM upd) FROM chk`,
-			orderID, orderID, orderID).Scan(&state, &sealed, &registerClosed, &updated)
+			SELECT chk.state, chk.sealed, chk.register_closed, chk.fee_order, EXISTS (SELECT 1 FROM upd) FROM chk`,
+			orderID, orderID, orderID).Scan(&state, &sealed, &registerClosed, &feeOrder, &updated)
 		if err != nil {
 			return fmt.Errorf("fiscal: reopen order %s: %w", orderID, err)
 		}
@@ -86,6 +92,8 @@ func ReopenOrder(ctx context.Context, database *sql.DB, merchantID, orderID stri
 			return nil
 		case state != "CLOSED":
 			return nil
+		case feeOrder:
+			return models.ErrReopenBookingFeeOrder
 		case sealed:
 			return models.ErrReopenOrderSealed
 		case registerClosed:
@@ -112,6 +120,7 @@ func ReopenableOrders(ctx context.Context, db *dbx.DB, orderIDs []string) (map[s
 	rows, err := db.QueryContext(ctx, `
 		SELECT o.order_id::text,
 		       NOT `+orderSealedSQL+`
+		       AND NOT `+bookingFeeOrderSQL+`
 		       AND NOT EXISTS (
 		           SELECT 1 FROM payments p
 		           JOIN cash_registers cr ON cr.cash_register_id = `+paymentRegisterIDSQL+`

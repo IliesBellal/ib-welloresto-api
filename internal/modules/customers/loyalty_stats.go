@@ -75,8 +75,9 @@ type LoyaltyStats struct {
 	Programs  []LoyaltyProgramStats `json:"programs"`
 }
 
-// loyaltyValidOrder : commande comptée (close, ni supprimée ni annulée).
-const loyaltyValidOrder = `o.state IN ('CLOSED', 'DONE') AND upper(o.brand_status) NOT IN ('DELETED', 'CANCELED')`
+// loyaltyValidOrder : commande comptée (close, ni supprimée ni annulée, pas
+// une commande de frais de réservation).
+const loyaltyValidOrder = `o.state IN ('CLOSED', 'DONE') AND upper(o.brand_status) NOT IN ('DELETED', 'CANCELED') AND COALESCE(o.order_source, '') <> 'RESERVATION'`
 
 // rewardMerchant : établissement d'une récompense (programme pour une
 // récompense émise avant la migration 229).

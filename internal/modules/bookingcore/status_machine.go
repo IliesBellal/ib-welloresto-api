@@ -10,6 +10,11 @@ const (
 	StatusCancelled = "cancelled"
 	StatusNoShow    = "no_show"
 	StatusDenied    = "denied"
+	// StatusAwaitingGuarantee : réservation en ligne qui attend la carte de
+	// son empreinte bancaire (docs/reservation-empreinte.md §3.2). Occupe le
+	// créneau, invisible du personnel ; confirmée (ou en attente) quand la
+	// carte est enregistrée, annulée si le client abandonne.
+	StatusAwaitingGuarantee = "awaiting_guarantee"
 )
 
 // validStatuses énumère les seules valeurs acceptées en insertion. Utilisé
@@ -25,6 +30,8 @@ var validStatuses = map[string]bool{
 	StatusCancelled: true,
 	StatusNoShow:    true,
 	StatusDenied:    true,
+
+	StatusAwaitingGuarantee: true,
 }
 
 // IsValidStatus indique si status correspond à l'une des valeurs cible de
@@ -60,11 +67,16 @@ func NormalizeLegacyStatus(status string) string {
 // IsActiveForConflict. Les écritures utilisent le vocabulaire cible depuis la
 // migration 055 ; les alias historiques restent couverts (lignes écrites par
 // un ancien client). Ne filtrer que sur les alias ne trouve plus aucune résa.
-const ActiveStatusesSQL = `'pending','confirmed','seated','PENDING_APPROVAL','ACCEPTED','ORDER_OPEN'`
+const ActiveStatusesSQL = StaffVisibleActiveStatusesSQL + `,'awaiting_guarantee'`
+
+// StaffVisibleActiveStatusesSQL : ActiveStatusesSQL sans awaiting_guarantee,
+// pour ce que voit le personnel (plan de salle, listes) : une réservation qui
+// attend la carte de son client occupe le créneau mais n'apparaît pas.
+const StaffVisibleActiveStatusesSQL = `'pending','confirmed','seated','PENDING_APPROVAL','ACCEPTED','ORDER_OPEN'`
 
 func IsActiveForConflict(status string) bool {
 	n := NormalizeLegacyStatus(status)
-	return n == StatusPending || n == StatusConfirmed || n == StatusSeated
+	return n == StatusPending || n == StatusConfirmed || n == StatusSeated || n == StatusAwaitingGuarantee
 }
 
 // CanTransition valide la machine a etats cible.
@@ -89,6 +101,11 @@ func CanTransition(from, to string) error {
 		},
 		StatusSeated: {
 			StatusCompleted: true,
+			StatusCancelled: true,
+		},
+		StatusAwaitingGuarantee: {
+			StatusConfirmed: true,
+			StatusPending:   true,
 			StatusCancelled: true,
 		},
 	}

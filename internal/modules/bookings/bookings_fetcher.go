@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
+	"welloresto-api/internal/modules/bookingcore"
 
 	"go.uber.org/zap"
 )
@@ -49,6 +50,8 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
                 (` + bkgCastChar("?") + ` IS NULL OR ` + bkgCastChar("?") + ` IS NULL)
                 OR b.booking_date_from BETWEEN ? AND ?
               )
+          AND (b.status <> '` + bookingcore.StatusAwaitingGuarantee + `'
+               OR ` + bkgCastChar("?") + ` IS NOT NULL OR ` + bkgCastChar("?") + ` IS NOT NULL)
         ORDER BY b.booking_date_from
     `,
 		req.MerchantID,
@@ -56,6 +59,10 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
 		req.BookingNumber, req.BookingNumber,
 		req.BookingDateFrom, req.BookingDateTo,
 		req.BookingDateFrom, req.BookingDateTo,
+		// Liste du personnel : sans les réservations qui attendent la carte de
+		// leur client (docs/reservation-empreinte.md §3.2) ; une réservation
+		// demandée par son identifiant ou son numéro est toujours rendue.
+		req.BookingID, req.BookingNumber,
 	)
 	if err != nil {
 		return nil, err

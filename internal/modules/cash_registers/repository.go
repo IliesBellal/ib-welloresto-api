@@ -184,8 +184,8 @@ func (r *CashRegisterRepository) queryCashRegisterReportMOP(ctx context.Context,
 // collectedPaymentsPreviewSQL : encaissements d'un registre AVANT sa
 // fermeture. Mêmes filtres que cashRegisterReportMOPSQL, plus les paiements
 // que la fermeture rattachera à ce registre (paymentsRequalifySQL, étapes
-// 2 / 3 / 3bis : Scan&Order STRIPE, Uber Eats / Deliveroo, borne KIOSK de
-// commandes clôturées sans registre) — sans eux le rappel serait plus bas
+// 2 / 3 / 3bis / 3ter : Scan&Order STRIPE, Uber Eats / Deliveroo, borne KIOSK
+// de commandes clôturées sans registre, frais de réservation RESERVATION) — sans eux le rappel serait plus bas
 // que le théorique affiché juste après. Plusieurs registres ouverts verront
 // ces paiements en attente : ils iront au premier qui ferme.
 // Arguments : cashRegisterID, merchantID.
@@ -204,6 +204,7 @@ WHERE o.brand_status NOT IN ('DELETED','CANCELED','DELIVERY_CANCELED','DELIVERY_
         (p.mop = 'STRIPE' AND p.cash_register_id = 'SCANNORDER')
         OR (p.mop IN ('UBER_EATS','DELIVEROO') AND (p.cash_register_id IS NULL OR p.cash_register_id IN ('UBER_EATS','DELIVEROO')))
         OR (p.mop = 'KIOSK' AND (p.cash_register_id IS NULL OR p.cash_register_id = 'KIOSK'))
+        OR (p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION')
       )
     )
   )
@@ -490,6 +491,17 @@ func (r *CashRegisterRepository) closeCashRegister(ctx context.Context, cashRegi
 	// rapport Z.
 	_, err = db.ExecContext(ctx, paymentsRequalifySQL(
 		`p.mop = 'KIOSK' AND (p.cash_register_id IS NULL OR p.cash_register_id = 'KIOSK')`,
+	), cashRegisterID, merchantID)
+	if err != nil {
+		return false, err
+	}
+
+	// 3ter. Associer les paiements des commandes de frais de réservation
+	// (prélèvement d'une empreinte bancaire et son éventuel avoir,
+	// docs/reservation-empreinte.md §8.2) : comme Scan&Order, rattachés à la
+	// première caisse du merchant qui se ferme ensuite.
+	_, err = db.ExecContext(ctx, paymentsRequalifySQL(
+		`p.mop = 'STRIPE' AND p.cash_register_id = '`+models.ReservationCashRegisterID+`'`,
 	), cashRegisterID, merchantID)
 	if err != nil {
 		return false, err

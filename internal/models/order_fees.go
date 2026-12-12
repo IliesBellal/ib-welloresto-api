@@ -23,7 +23,26 @@ type OrderFee struct {
 const (
 	OrderFeeTypeDelivery = "delivery"
 	OrderFeeTypeNoShow   = "no_show"
+
+	// TVACategoryNoShowID : catégorie de TVA des frais de non-présentation
+	// (tva_categories.tva_id, migration 239), comme -1 pour la livraison. Son
+	// taux est lu en base, jamais écrit dans le code.
+	TVACategoryNoShowID = -2
 )
+
+// NotBookingFeeOrderSQL : condition SQL « la commande n'est pas une commande
+// de frais de réservation » (canal RESERVATION, prélèvement d'une empreinte,
+// docs/reservation-empreinte.md §8.5). Une telle commande compte dans le
+// chiffre d'affaires et la TVA, jamais dans la fidélité, les statistiques
+// client, les demandes d'avis, ni le nombre de commandes. orderAlias vide :
+// colonne sans préfixe.
+func NotBookingFeeOrderSQL(orderAlias string) string {
+	col := "order_source"
+	if orderAlias != "" {
+		col = orderAlias + ".order_source"
+	}
+	return "COALESCE(" + col + ", '') <> '" + ReservationCashRegisterID + "'"
+}
 
 // OrderFeeTVARateSQL renvoie l'expression SQL du taux (%) d'une ligne de
 // frais : figé sur la ligne ou, à défaut, celui de sa catégorie. feeAlias =

@@ -208,6 +208,7 @@ message d'erreur venu d'un service externe, passer par `diagnostics.SafeError(er
 | `stripe_async_failed` | error | `infrastructure/stripe` : capture, annulation ou remboursement lancé en arrière-plan échoué (`subject_id` = PaymentIntent ou charge, `data.operation`) |
 | `order_fees_table_missing` | error | `internal/orderfees` : la table `order_fees` (migration 238) est absente ; les lecteurs gardent leur ancien calcul et l'écriture des frais (lot D) est refusée. Écrit une fois par démarrage (`subject_type` = `migration`, `subject_id` = `238_order_fees`). Action : jouer la migration |
 | `booking_hook_failed` | error | `order_life_cycle` : la commande est enregistrée mais son lien avec la réservation de sa table (et le client de celle-ci) n'a pas pu être posé, panique comprise (`subject_id` = commande, `data.stage` = `create`/`update`, erreur masquée) |
+| `no_show_vat_category_missing` | error | `order_life_cycle.CreateBookingFeeOrder` : la catégorie de TVA `-2` (frais de non-présentation, migration 239) est absente ou désactivée. La commande de frais n'est pas créée (aucun taux par défaut) alors que Stripe a encaissé (`subject_type` = `booking`, `subject_id` = réservation, `data.payment_intent_id`). Action : jouer la migration ou réactiver la catégorie ; la tâche de rattrapage du lot D recrée la commande ([reservation-empreinte.md](reservation-empreinte.md) §8.1, §9.2) |
 | `guarantee_*` | error | lot D (à venir) |
 | `booking_table_engine_failed`, `table_combinations_failed` | error | lot E (à venir) |
 

@@ -2640,7 +2640,7 @@ func (r *MenuRepository) validateProductForCreate(ctx context.Context, p *Create
 	var tvaCount int
 	err = db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM tva_categories 
-		 WHERE enabled = TRUE AND tva_id IN (?, ?, ?)`,
+		 WHERE enabled = TRUE AND tva_id > 0 AND tva_id IN (?, ?, ?)`, // frais (-1 livraison, -2 non-présentation) : jamais sur un produit
 		p.TvaInID, p.TvaDeliveryID, p.TvaTakeAwayID,
 	).Scan(&tvaCount)
 	if err != nil {

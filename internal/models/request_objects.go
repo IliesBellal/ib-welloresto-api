@@ -340,6 +340,10 @@ type MerchantPricingInfo struct {
 	DeliveryFees                int
 	DeliveryFeesLimit           int
 	MinimumCartForDeliveryOrder int
+	// DeliveryFeesTVARate : taux (%) de la catégorie de TVA -1 des frais de
+	// livraison, celui du ticket et des rapports. nil si la catégorie
+	// manque : le prix retombe alors sur le taux le plus élevé du panier.
+	DeliveryFeesTVARate *float64
 }
 
 // DBProduct représente les données côté base nécessaires au pricing.

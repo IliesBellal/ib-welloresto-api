@@ -343,6 +343,10 @@ var (
 	// paiements a été encaissé sur un registre déjà fermé.
 	ErrReopenOrderSealed           = errors.New("reopen_order_sealed")
 	ErrReopenPaymentRegisterClosed = errors.New("reopen_payment_register_closed")
+	// Commande de frais d'une réservation (canal RESERVATION, prélèvement
+	// d'une empreinte) : jamais rouverte, le prix ne compte pas ses frais et
+	// une modification la ramènerait à 0 (docs/lignes-de-frais.md §9, Q4).
+	ErrReopenBookingFeeOrder = errors.New("reopen_booking_fee_order")
 
 	// Archives fiscales (conformité caisse lot D).
 	ErrFiscalPeriodInvalid   = errors.New("fiscal_period_invalid")
@@ -1380,6 +1384,12 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 		errorStatus = "order_payment_register_closed"
 		errorMsg = "cannot cancel an order with a payment recorded in a closed cash register"
 		userMessage = "Cette commande ne peut pas être annulée : un de ses paiements a été encaissé sur un registre déjà fermé. Encaissez le solde et clôturez la commande, puis faites un remboursement."
+
+	case errors.Is(err, ErrReopenBookingFeeOrder):
+		status = http.StatusConflict
+		errorStatus = "reopen_booking_fee_order"
+		errorMsg = "cannot reopen the fee order of a booking"
+		userMessage = "Cette commande de frais de réservation ne peut pas être rouverte. Pour rendre l'argent au client, faites un remboursement depuis la réservation."
 
 	case errors.Is(err, ErrReopenOrderSealed):
 		status = http.StatusConflict

@@ -8,8 +8,8 @@ import (
 
 func TestNormalizeDeclarationChannels(t *testing.T) {
 	filter, keys, err := normalizeDeclarationChannels(nil)
-	if err != nil || filter != nil || len(keys) != 5 {
-		t.Fatalf("vide = (%v, %v, %v), want aucun filtre et 5 canaux", filter, keys, err)
+	if err != nil || filter != nil || len(keys) != 6 {
+		t.Fatalf("vide = (%v, %v, %v), want aucun filtre et 6 canaux", filter, keys, err)
 	}
 	// Anciennes valeurs : restaurant = caisse + borne.
 	filter, keys, err = normalizeDeclarationChannels([]string{"restaurant", "deliveroo"})
@@ -18,9 +18,15 @@ func TestNormalizeDeclarationChannels(t *testing.T) {
 		t.Fatalf("restaurant+deliveroo = (%v, %v, %v), want %v", filter, keys, err, want)
 	}
 	// Tous les canaux cochés = aucun filtre (commandes sans canal comprises).
-	filter, _, err = normalizeDeclarationChannels([]string{"WELLO_RESTO_POS", "kiosk", "SCANNORDER", "ubereats", "DELIVEROO"})
+	filter, _, err = normalizeDeclarationChannels([]string{"WELLO_RESTO_POS", "kiosk", "SCANNORDER", "ubereats", "DELIVEROO", "RESERVATION"})
 	if err != nil || filter != nil {
 		t.Fatalf("tous les canaux = (%v, %v), want aucun filtre", filter, err)
+	}
+	// Les cinq canaux d'avant le lot D réservation : un filtre, les frais de
+	// réservation n'y sont pas.
+	filter, _, err = normalizeDeclarationChannels([]string{"WELLO_RESTO_POS", "KIOSK", "SCANNORDER", "UBER_EATS", "DELIVEROO"})
+	if err != nil || len(filter) != 5 {
+		t.Fatalf("cinq canaux = (%v, %v), want un filtre de 5", filter, err)
 	}
 	if _, _, err := normalizeDeclarationChannels([]string{"telepathie"}); err == nil {
 		t.Fatal("canal inconnu : erreur attendue")

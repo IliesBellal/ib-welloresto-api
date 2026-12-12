@@ -1,3 +1,21 @@
+### Lot D du plan réservation, partie 1 — fondations dans l'API pour la commande de frais d'une empreinte (2026-12-12)
+
+Partie 1 de `docs/reservation-empreinte.md` (§16) : ce dont le module d'empreinte aura besoin dans l'API existante, sans Stripe.
+- **Migration 239** : tables d'empreinte, canal `RESERVATION`, catégorie de TVA `-2` à 10 %.
+- **Commande de frais** : close, créée et remboursée par le chemin des autres commandes, jamais rouverte (409).
+- **Z** : rattachée au Z.
+- **Exclusions** : statistiques client, fidélité, nombre de commandes et panier moyen.
+- **Statut `awaiting_guarantee`** : occupe le créneau sans apparaître dans les listes du personnel.
+- **TVA de la livraison** : au taux de la catégorie `-1`, avec repli sur l'ancien calcul (repris de C2).
+
+Choix faits en codant (§16.2 de la fiche) :
+- la ligne `stripe_payments` du prélèvement est marquée `CAPTURED` dès la création, sinon la tâche `CapturePayments` tenterait de la capturer 12 h plus tard ;
+- le remboursement n'est idempotent que par le module d'empreinte, qui n'émet que la différence avec `refunded_amount_cents` sous verrou ;
+- la catégorie `-2` n'ajoute une ligne au Z que si elle a un montant ;
+- les périmètres « saisie en magasin » excluent `RESERVATION` comme `SCANNORDER`.
+
+Statut : commité et poussé sur staging (API). Migration 239 à jouer sur staging ; le test Postgres de la commande de frais est sauté sans elle. Point à trancher : le moyen de paiement `STRIPE` est libellé « ScanNOrder » dans le Z.
+
 ### Lot C2 du plan réservation reporté — la livraison reste dans `orders.delivery_fees` (2026-12-12)
 
 Décision d'Ilies, sur ma recommandation, après la recette de C1 sur staging : C2 (`docs/lignes-de-frais.md`, la livraison en lignes de frais) sort du plan réservation et devient un projet à part, après sa mise en production, à lancer quand un nouveau type de frais sera nécessaire. Raisons : aucun effet visible au lancement (mêmes chiffres), le lot D n'a besoin que de C1, et C2 réécrit tous les lecteurs d'argent et rétro-remplit l'historique de production (risque sur la chaîne fiscale et les rapports passés). Seul l'alignement de la TVA des frais de livraison au prix sur la catégorie -1 (le prix prenait le taux le plus élevé du panier, le ticket la catégorie -1) passe dans le lot D. Nouvel ordre : A, B, C1, D, E, F, puis les CGV. Détail : `docs/lignes-de-frais.md` §13.

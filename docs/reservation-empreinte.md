@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Demander une carte bancaire à la réservation en ligne, et permettre au restaurant de prélever des frais en cas d'absence ou d'annulation tardive, ou de libérer la carte |
-| **Statut** | Plan final du 2026-12-11, prêt à coder. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15) |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15). **Partie 1 (fondations dans l'API) codée le 2026-12-12 (§16)** ; partie 2 (Stripe, routes, webhooks, tâches) et partie 3 (site, back-office, caisse) à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot D, §4) |
 | **Dépôts touchés** | `ib-welloresto-api`, `luxury-table-booking` (site de réservation), `wello_resto_flutter` (caisse), `wello-back-office` |
 | **Prérequis** | Lot A (robustesse, alertes). **Lot C1 (lignes de frais : table et lecteurs) codé et recetté** avant de recetter le prélèvement (§14) ; le reste du lot peut être codé en parallèle |
@@ -534,22 +534,63 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 
 ## 15. Liste de contrôle
 
-- [ ] Migration `booking_guarantees` `.up` / `.down`, commentaires SQL ; catégorie de TVA `-2` (vérifier qu'elle est libre en production) ; constante `models.TVACategoryNoShowID`.
-- [ ] Statut `awaiting_guarantee` (machine d'états, conflits, listes, dont `activeBookingStatuses` de `locations`).
-- [ ] Rapport de caisse : catégorie `-2` dans la ventilation de TVA (§8.2).
-- [ ] Import de carte : vérifier qu'une catégorie de type inconnu (`NO_SHOW`) est ignorée (`loadImportTvaRates` lit toutes les catégories actives).
+- [x] Migration `booking_guarantees` `.up` / `.down`, commentaires SQL ; catégorie de TVA `-2` (vérifier qu'elle est libre en production) ; constante `models.TVACategoryNoShowID`. (239 ; la migration refuse de continuer si `-2` existe avec un autre type.)
+- [x] Statut `awaiting_guarantee` (machine d'états, conflits, listes, dont `activeBookingStatuses` de `locations`).
+- [x] Rapport de caisse : catégorie `-2` dans la ventilation de TVA (§8.2).
+- [x] Import de carte : vérifier qu'une catégorie de type inconnu (`NO_SHOW`) est ignorée (`loadImportTvaRates` lit toutes les catégories actives). (Vérifié : ignorée ; `GET /tva_rates` ne la renvoie pas non plus.)
 - [ ] Module `internal/modules/bookingguarantee` (handler, service, repository, models) + routes.
 - [ ] Méthodes Stripe (`internal/infrastructure/stripe/booking_guarantee.go`) : client, Checkout setup, SetupIntent, PaymentIntent hors session, Checkout paiement, detach, refund, relectures.
 - [ ] Création publique (après `COMMIT`), repli D5, routes publiques `guarantee-status` et `guarantee/retry`.
 - [ ] Webhooks (aiguillage avant le `switch` par défaut, recherche par PaymentIntent pour les charges).
 - [ ] Actions du personnel : prélever, lien, libérer, rembourser, annulation tardive.
-- [ ] `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`, sentinelle `RESERVATION`, `order_source`.
-- [ ] Z : requalification `RESERVATION`.
-- [ ] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export.
+- [x] `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`, sentinelle `RESERVATION`, `order_source`. (Test Postgres à passer après la migration 239.)
+- [x] Z : requalification `RESERVATION`.
+- [x] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export. (API ; listes de canaux du back-office en partie 3.)
 - [ ] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
 - [ ] Gabarits e-mail : bloc politique dans la confirmation, `booking_guarantee_charged.html`, `booking_guarantee_payment_link.html` + tests de rendu.
 - [ ] Caisse, back-office, site.
 - [ ] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13.
-- [ ] Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.
+- [x] Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.
 - [ ] `docs/decisions.md` : entrée datée ; `CLAUDE.md` si une variable ou une tâche est ajoutée.
+
+---
+
+## 16. Mise en œuvre — partie 1 : fondations dans l'API (2026-12-12)
+
+Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, les routes, les webhooks et les tâches ; la partie 3 le site, le back-office et la caisse. Rien n'est encore visible : aucune empreinte n'est demandée tant que la partie 2 n'existe pas.
+
+### 16.1 Ce qui est fait
+
+| Sujet | Où |
+|---|---|
+| Migration 239 | `migrations/todo/239_booking_guarantees.{up,down}.sql` : réglages `guarantee_*`, `bookings.late_cancellation`, tables `booking_guarantees` et `booking_guarantee_attempts`, canal `RESERVATION` dans `chk_orders_order_source`, catégorie de TVA `-2` `NO_SHOW` à 10 %. Refuse de continuer si `-2` existe déjà avec un autre type. |
+| Commande de frais | `order_life_cycle/booking_fee_order.go` : `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`. |
+| Sentinelle et canal | `models.ReservationCashRegisterID`, `SourceReservation`, `models.TVACategoryNoShowID`, `models.NotBookingFeeOrderSQL`. |
+| Réouverture refusée (Q4 de `docs/lignes-de-frais.md`) | `fiscal/reopen.go` : `ErrReopenBookingFeeOrder` (409, « Cette commande de frais de réservation ne peut pas être rouverte. Pour rendre l'argent au client, faites un remboursement depuis la réservation. ») ; absente de la liste des commandes réouvrables. |
+| Z | `cash_registers` : requalification des paiements `STRIPE` portés par `RESERVATION` ; commandes `RESERVATION` traitées comme `KIOSK` ; catégorie `-2` dans la ventilation, seulement quand elle a un montant. |
+| Exclusions | Statistiques et fidélité client (`ApplyOrderToCustomerStats`, `UpdateLoyaltyFromOrder`, contrôle de dérive, `cmd/backfill_customer_stats`, statistiques de fidélité). Nombre de commandes et panier moyen des analyses. Périmètre « saisie en magasin » des rapports, des annulations, des statistiques et de l'export comptable. |
+| Export comptable | Canal `RESERVATION` libellé « Réservation » (API). |
+| Produits | Une catégorie de frais (`tva_id` négatif) n'est jamais acceptée sur un produit (`AND tva_id > 0`). |
+| Statut `awaiting_guarantee` | `bookingcore` : occupe le créneau ; transitions vers `confirmed`, `pending` ou `cancelled`. Masqué des listes du personnel (caisse, plan de salle, back-office sans filtre de statut) ; lisible quand on demande la réservation par son identifiant ou son numéro. |
+| TVA de la livraison (repris de C2) | `applyDeliveryRules` : taux de la catégorie `-1` (`GetMerchantPricingInfo`) ; repli sur le taux le plus élevé du panier si la catégorie est introuvable. |
+
+### 16.2 Choix faits en codant
+
+- `CreateBookingFeeOrder` renvoie `(orderID, created, err)` : `created` est faux quand la commande existait déjà pour ce PaymentIntent (réponse puis webhook). `StripeAccountID` est retiré de l'entrée : les frais Stripe seront lus après le `COMMIT` par le module d'empreinte.
+- Idempotence par une requête locale (`stripe_payments` joint aux paiements de vente actifs) plutôt que par `GetActivePaymentsByIntent` du paquet des webhooks, pour ne pas faire dépendre `order_life_cycle` des webhooks.
+- La commande passe par `CreateOrder`, comme les autres : il accepte une commande sans article.
+- La ligne `stripe_payments` du prélèvement est marquée `CAPTURED` dès la création. Le prélèvement hors session est déjà capturé ; sans ce statut, la tâche `CapturePayments` (`tasks/payments.go`) tenterait une capture 12 h plus tard.
+- `RefundBookingFeeOrder(ctx, merchantID, orderID, amountCents, stripeRefundRef, userID)` n'est pas idempotente à elle seule : elle s'exécute dans la transaction du module d'empreinte, qui n'émet que la différence avec `refunded_amount_cents`, sous verrou (§6.3). Elle refuse un montant supérieur au ticket de vente. Le paiement négatif n'a pas de PaymentIntent, pour que les webhooks de remboursement ne le confondent pas avec la vente.
+- Exclusions écrites `COALESCE(order_source, '') <> 'RESERVATION'` : une ancienne commande sans canal reste comptée. Les périmètres « saisie en magasin » excluent `RESERVATION` comme ils excluent déjà `SCANNORDER`.
+- Une réservation `awaiting_guarantee` est masquée des listes parce que le client n'a pas encore donné sa carte et qu'elle peut disparaître dans les minutes qui suivent ; elle occupe quand même le créneau, pour qu'aucune autre réservation ne le prenne.
+
+### 16.3 Tests
+
+- Unitaires : `TestApplyDeliveryRules_VATFromDeliveryCategory` (catégorie `-1` à 10 % sur un panier à 20 % → HT 1273 / TVA 227 ; sans catégorie → 1250 / 250) ; tests d'export par canal passés à 6 canaux ; `go test ./...` vert.
+- Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement Stripe scellé sur la sentinelle et marqué `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Sauté tant que la migration 239 n'est pas jouée sur staging** ; à relancer ensuite.
+
+### 16.4 Points ouverts
+
+- Le moyen de paiement `STRIPE` est libellé « ScanNOrder » dans les rapports (table des libellés) : un prélèvement de non-présentation apparaîtra sous ce libellé dans le Z. À trancher par Ilies : libellé neutre pour `STRIPE` (« Paiement en ligne ») ou libellé distinct pour les paiements portés par `RESERVATION`.
+- Les listes de canaux du back-office sont écrites en dur (export comptable, assistant, synchronisation comptable, rapports financiers, TVA, filtres de commandes) : `RESERVATION` y sera ajouté en partie 3.

@@ -1546,6 +1546,7 @@ func (r *CustomersRepository) ApplyOrderToCustomerStats(ctx context.Context, ord
 			WHERE order_id = ?
 			  AND customer_id IS NOT NULL
 			  AND customer_stats_counted_at IS NULL
+			  AND `+models.NotBookingFeeOrderSQL("")+`
 			RETURNING customer_id, price, creation_date
 		)
 		UPDATE customer c
@@ -1658,6 +1659,7 @@ func (r *CustomersRepository) SampleCustomerStatsDrift(ctx context.Context, samp
 			WHERE o.customer_id IN (SELECT customer_id FROM sample)
 			  AND o.state IN ('CLOSED', 'DONE')
 			  AND upper(o.brand_status) NOT IN ('DELETED', 'CANCELED')
+			  AND `+models.NotBookingFeeOrderSQL("o")+`
 			GROUP BY o.customer_id
 		)
 		SELECT s.customer_nb_orders, s.customer_total_spent, s.last_order_date,
@@ -1738,19 +1740,24 @@ func (r *CustomersRepository) UpdateLoyaltyFromOrder(ctx context.Context, orderI
 	// de marque est réappliqué plus bas, juste avant la logique fidélité,
 	// qui reste WELLO_RESTO uniquement (hors périmètre de ce lot).
 	const qGetOrder = `
-		SELECT o.customer_id, o.merchant_id, o.price, o.order_type, o.brand
+		SELECT o.customer_id, o.merchant_id, o.price, o.order_type, o.brand, COALESCE(o.order_source, '')
 		FROM orders o
 		WHERE o.order_id = ?
 	`
-	var customerID, merchantID, orderType, brand string
+	var customerID, merchantID, orderType, brand, orderSource string
 	var price int
 
-	err := db.QueryRowContext(ctx, qGetOrder, orderID).Scan(&customerID, &merchantID, &price, &orderType, &brand)
+	err := db.QueryRowContext(ctx, qGetOrder, orderID).Scan(&customerID, &merchantID, &price, &orderType, &brand, &orderSource)
 	if err == sql.ErrNoRows || customerID == "" {
 		// Pas de commande trouvée, ou pas de client rattaché -> On s'arrête avec succès
 		return nil
 	} else if err != nil {
 		return err
+	}
+	// Commande de frais d'une réservation (prélèvement d'une empreinte) : ni
+	// statistique client, ni fidélité (docs/reservation-empreinte.md §8.5).
+	if orderSource == models.ReservationCashRegisterID {
+		return nil
 	}
 
 	// 2. Mise à jour des stats globales du client (uniquement après validation

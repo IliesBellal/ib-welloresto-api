@@ -738,6 +738,12 @@ func (r *BookingsRepository) ListBookingsBackOffice(ctx context.Context, merchan
 			where = append(where, "b.status IN ("+strings.Join(placeholders, ",")+")")
 		}
 	}
+	if len(filters.Statuses) == 0 {
+		// Sans filtre de statut : pas les réservations qui attendent la carte
+		// de leur client (docs/reservation-empreinte.md §3.2) ; les demander
+		// par leur statut pour un diagnostic.
+		where = append(where, "b.status <> '"+bookingcore.StatusAwaitingGuarantee+"'")
+	}
 
 	if filters.DateFrom != nil && strings.TrimSpace(*filters.DateFrom) != "" {
 		where = append(where, "b.booking_date_from >= ?")

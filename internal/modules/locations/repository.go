@@ -252,8 +252,10 @@ func locEndOfBooking(alias string) string {
 // activeBookingStatuses : statuts d'une réservation qui bloque sa table. Même
 // liste que bookings.FindConflictingBookings (409 table_conflict), pour que
 // le plan de salle, la réglette et le contrôle à l'écriture disent la même
-// chose.
-const activeBookingStatuses = bookingcore.ActiveStatusesSQL
+// chose. Sans awaiting_guarantee : une réservation en ligne qui attend la
+// carte de son client reste invisible du personnel (au plus 15 minutes,
+// docs/reservation-empreinte.md §3.2).
+const activeBookingStatuses = bookingcore.StaffVisibleActiveStatusesSQL
 
 // activeBooking : une réservation active rattachée à une table (une ligne
 // par couple résa × table).

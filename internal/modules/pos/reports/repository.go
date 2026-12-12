@@ -71,7 +71,7 @@ func (r *ReportsRepository) GetTVAReportData(ctx context.Context, merchantID, da
 		  AND o_of.creation_date <= ` + reportDayEnd() + `
 		  AND o_of.merchant_id = ?
 		  AND o_of.brand = 'WELLO_RESTO'
-		  AND o_of.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND o_of.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		  AND upper(o_of.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
 		  AND o_of.state = 'CLOSED'
 		  AND ` + models.OtherOrderFeesSQL("f")
@@ -100,7 +100,7 @@ func (r *ReportsRepository) GetTVAReportData(ctx context.Context, merchantID, da
 		  AND o.state = 'CLOSED'
 		  AND o.brand = 'WELLO_RESTO'
 		  AND upper(o.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
-		  AND o.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND o.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		  AND tva.show_in_report
 		UNION ALL
 		SELECT
@@ -115,7 +115,7 @@ func (r *ReportsRepository) GetTVAReportData(ctx context.Context, merchantID, da
 		  AND o_fees.creation_date <= ` + reportDayEnd() + `
 		  AND o_fees.merchant_id = ?
 		  AND o_fees.brand = 'WELLO_RESTO'
-		  AND o_fees.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND o_fees.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		  AND upper(o_fees.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
 		  AND o_fees.state = 'CLOSED'
 		  AND o_fees.delivery_fees <> 0` + otherFees + `
@@ -260,7 +260,7 @@ func (r *ReportsRepository) GetPaymentsReportData(ctx context.Context, merchantI
 		  AND p.enabled = TRUE
 		  AND o.creation_date >= ` + reportDayStart() + `
 		  AND o.creation_date <= ` + reportDayEnd() + `
-		  AND o.created_by NOT IN ('-1', 'SCANNORDER')
+		  AND o.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 		  AND o.state = 'CLOSED'
 		  AND upper(o.brand_status) NOT IN ` + models.VoidOrderBrandStatusesSQL + `
 		  AND o.brand = 'WELLO_RESTO'

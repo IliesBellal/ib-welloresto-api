@@ -180,8 +180,8 @@ func (r *CashRegisterRepository) computeRegisterVAT(ctx context.Context, cashReg
 		LEFT JOIN labels l ON l.label_value = all_tva.delivery_type
 			AND l.lang = 'FR'
 			AND l.label_type = 'delivery_type'
-		WHERE all_tva.show_in_report IS TRUE OR all_tva.tva_id = -1
-	`)
+		WHERE all_tva.show_in_report IS TRUE OR all_tva.tva_id = -1 OR all_tva.tva_id = ?
+	`, models.TVACategoryNoShowID)
 	if err != nil {
 		return nil, fmt.Errorf("register VAT categories: %w", err)
 	}
@@ -283,6 +283,11 @@ func buildRegisterVATReport(bucketsByOrder map[int64][]registerVATBucket, orderI
 		return categories[a].title < categories[b].title
 	})
 	for _, c := range categories {
+		// Frais de non-présentation : une ligne seulement s'il y en a eu
+		// (docs/reservation-empreinte.md §8.2), pas de ligne vide sur chaque Z.
+		if c.tvaID == models.TVACategoryNoShowID && totals[c.tvaID] == nil {
+			continue
+		}
 		line := models.CashReportLine{DeliveryType: c.deliveryType, Label: c.label, TVATitle: c.title, Rate: c.rate}
 		if t := totals[c.tvaID]; t != nil {
 			line.TTC = t.ttc

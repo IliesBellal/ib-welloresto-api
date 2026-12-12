@@ -667,18 +667,23 @@ func (r *OrdersRepository) GetMerchantPricingInfo(ctx context.Context, MerchantI
 	q := `
 		SELECT m.timezone, mp.currency, COALESCE(mp.delivery_fees,0) as delivery_fees,
 			   COALESCE(mp.delivery_fees_limit,0) as delivery_fees_limit,
-			   COALESCE(mp.minimum_cart_for_delivery_order,0) as minimum_cart_for_delivery_order
+			   COALESCE(mp.minimum_cart_for_delivery_order,0) as minimum_cart_for_delivery_order,
+			   (SELECT tc.tva_rate FROM tva_categories tc WHERE tc.tva_id = -1) AS delivery_fees_tva_rate
 		FROM merchant m
 		JOIN merchant_parameters mp ON mp.merchant_id = ` + castChar("m.id") + `
 		WHERE m.id = ? LIMIT 1;
 		`
 	var cfg models.MerchantPricingInfo
+	var deliveryRate sql.NullFloat64
 	row := dbx.GetDB(ctx, r.database).QueryRowContext(ctx, q, MerchantID)
-	if err := row.Scan(&cfg.Timezone, &cfg.Currency, &cfg.DeliveryFees, &cfg.DeliveryFeesLimit, &cfg.MinimumCartForDeliveryOrder); err != nil {
+	if err := row.Scan(&cfg.Timezone, &cfg.Currency, &cfg.DeliveryFees, &cfg.DeliveryFeesLimit, &cfg.MinimumCartForDeliveryOrder, &deliveryRate); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if deliveryRate.Valid {
+		cfg.DeliveryFeesTVARate = &deliveryRate.Float64
 	}
 	return &cfg, nil
 }

@@ -17,6 +17,9 @@ const (
 	SourceScanNOrder    = "SCANNORDER"
 	SourceUberEats      = models.BrandUberEats
 	SourceDeliveroo     = models.BrandDeliveroo
+	// SourceReservation : commande de frais d'une réservation (prélèvement
+	// d'une empreinte, docs/reservation-empreinte.md §8).
+	SourceReservation = models.ReservationCashRegisterID
 )
 
 // resolveOrderSource derives orders.order_source (A6) from brand + created_by
@@ -49,6 +52,8 @@ func resolveOrderSource(brand string, createdBy *string) *string {
 			// internal/modules/pos/accounting/repository.go already treats
 			// both as equivalent in its own filters.
 			return helpers.StringPtr(SourceScanNOrder)
+		case models.ReservationCashRegisterID:
+			return helpers.StringPtr(SourceReservation)
 		}
 		if isRealStaffID(*createdBy) {
 			return helpers.StringPtr(SourceWelloRestoPOS)

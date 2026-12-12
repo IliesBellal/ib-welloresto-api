@@ -1003,9 +1003,14 @@ func (s *OrdersService) applyDeliveryRules(req *models.PricingRequest, merchant 
 
 		deliveryTTC := merchant.DeliveryFees
 
-		// Calcul HT/TVA sur la livraison basé sur le taux max du panier
-		// $delivery_ht = round($delivery_ttc / (1 + $delivery_tva_rate / 100), 2);
-		deliveryHT := helpers.RoundToNearestInt(float64(deliveryTTC) / (1 + maxTVARate/100))
+		// HT/TVA de la livraison au taux de la catégorie -1, celui du ticket
+		// et des rapports (docs/lignes-de-frais.md §13, repris au lot D) ; le
+		// taux le plus élevé du panier seulement si la catégorie manque.
+		deliveryRate := maxTVARate
+		if merchant.DeliveryFeesTVARate != nil {
+			deliveryRate = *merchant.DeliveryFeesTVARate
+		}
+		deliveryHT := helpers.RoundToNearestInt(float64(deliveryTTC) / (1 + deliveryRate/100))
 		deliveryTVA := deliveryTTC - deliveryHT
 
 		req.Order.DeliveryFees = deliveryTTC

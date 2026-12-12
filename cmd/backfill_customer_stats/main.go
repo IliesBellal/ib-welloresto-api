@@ -2,8 +2,9 @@
 // customer.customer_total_spent and customer.last_order_date from `orders`,
 // under the definition settled in PROMPT 26 Phase 1 (docs/decisions.md): a
 // qualifying order is state IN ('CLOSED','DONE') AND upper(brand_status) NOT
-// IN ('DELETED','CANCELED'), across every brand (WELLO_RESTO, UBER_EATS,
-// DELIVEROO) — the same scope as internal/modules/analytics's
+// IN ('DELETED','CANCELED') and not a booking fee order (order_source
+// RESERVATION, docs/reservation-empreinte.md §8.5), across every brand
+// (WELLO_RESTO, UBER_EATS, DELIVEROO) — the same scope as internal/modules/analytics's
 // AnalyticsOrdersScope, without its brand restriction.
 //
 // Beyond the 3 cached columns, this tool also stamps
@@ -206,6 +207,7 @@ func fetchBatch(ctx context.Context, db *sql.DB, lastID string) ([]customerRow, 
 			WHERE o.customer_id IN (SELECT customer_id FROM page)
 			  AND o.state IN ('CLOSED', 'DONE')
 			  AND upper(o.brand_status) NOT IN ('DELETED', 'CANCELED')
+			  AND COALESCE(o.order_source, '') <> 'RESERVATION'
 			GROUP BY o.customer_id
 		)
 		SELECT p.customer_id::text, p.customer_nb_orders, p.customer_total_spent, p.last_order_date,
@@ -258,6 +260,7 @@ func applyCustomer(ctx context.Context, db *sql.DB, c customerRow) error {
 		UPDATE orders
 		SET customer_stats_counted_at = CASE
 			WHEN state IN ('CLOSED', 'DONE') AND upper(brand_status) NOT IN ('DELETED', 'CANCELED')
+				AND COALESCE(order_source, '') <> 'RESERVATION'
 				THEN COALESCE(customer_stats_counted_at, now())
 			ELSE NULL
 		END

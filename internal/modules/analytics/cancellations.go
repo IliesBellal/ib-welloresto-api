@@ -524,7 +524,7 @@ func (r *Repository) GetCancellationsByStaff(ctx context.Context, merchantIDs []
 		FROM orders o
 		LEFT JOIN users u ON u.user_id = o.created_by
 	`) + "\nWHERE " + allWhere + `
-			AND o.created_by NOT IN ('-1', 'SCANNORDER')
+			AND o.created_by NOT IN ('-1', 'SCANNORDER', 'RESERVATION')
 			AND EXISTS (SELECT 1 FROM users u2 WHERE u2.user_id = o.created_by)
 		GROUP BY o.created_by, display_name
 		HAVING COUNT(*) FILTER (WHERE upper(o.brand_status) = 'CANCELED' AND o.cancelled_by_type = 'STAFF') > 0

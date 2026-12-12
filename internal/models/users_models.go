@@ -13,6 +13,11 @@ const (
 	// KioskCashRegisterID est la sentinelle de orders.cash_register_id pour une
 	// commande de borne : posée à la création, jamais remplacée par un registre.
 	KioskCashRegisterID = "KIOSK"
+	// ReservationCashRegisterID est la sentinelle de orders.cash_register_id
+	// (et de payments.cash_register_id) d'une commande de frais de
+	// réservation : prélèvement d'une empreinte bancaire, sans caisse
+	// (docs/reservation-empreinte.md §8). Aussi son created_by et son canal.
+	ReservationCashRegisterID = "RESERVATION"
 
 	StripeMOP      = "STRIPE"
 	TicketRestoMOP = "TR"
