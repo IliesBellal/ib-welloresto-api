@@ -36,22 +36,21 @@ const (
 	// Empreinte bancaire (docs/reservation-empreinte.md §11). Métadonnées :
 	// montant, tentative, code de refus, commande de frais ; jamais de donnée
 	// de carte autre que la marque et les 4 derniers chiffres.
-	TypeGuaranteeRequested           = "guarantee_requested"
-	TypeGuaranteeSaved               = "guarantee_saved"
-	TypeGuaranteeUnavailable         = "guarantee_unavailable"
-	TypeGuaranteeChargeAttempted     = "guarantee_charge_attempted"
-	TypeGuaranteeCharged             = "guarantee_charged"
-	TypeGuaranteeChargeFailed        = "guarantee_charge_failed"
-	TypeGuaranteePaymentLinkSent     = "guarantee_payment_link_sent"
-	TypeGuaranteeReleased            = "guarantee_released"
-	TypeGuaranteeExpired             = "guarantee_expired"
-	TypeGuaranteeRefundRequested     = "guarantee_refund_requested"
-	TypeGuaranteeRefunded            = "guarantee_refunded"
-	TypeGuaranteeDisputed            = "guarantee_disputed"
-	TypeGuaranteeDisputeClosed       = "guarantee_dispute_closed"
-	TypeGuaranteeReceiptEmailFailed  = "guarantee_receipt_email_failed"
-	TypeGuaranteeLateCancellation    = "guarantee_late_cancellation"
-	TypeGuaranteePartySizeNotApplied = "guarantee_party_size_not_applied"
+	TypeGuaranteeRequested          = "guarantee_requested"
+	TypeGuaranteeSaved              = "guarantee_saved"
+	TypeGuaranteeUnavailable        = "guarantee_unavailable"
+	TypeGuaranteeChargeAttempted    = "guarantee_charge_attempted"
+	TypeGuaranteeCharged            = "guarantee_charged"
+	TypeGuaranteeChargeFailed       = "guarantee_charge_failed"
+	TypeGuaranteePaymentLinkSent    = "guarantee_payment_link_sent"
+	TypeGuaranteeReleased           = "guarantee_released"
+	TypeGuaranteeExpired            = "guarantee_expired"
+	TypeGuaranteeRefundRequested    = "guarantee_refund_requested"
+	TypeGuaranteeRefunded           = "guarantee_refunded"
+	TypeGuaranteeDisputed           = "guarantee_disputed"
+	TypeGuaranteeDisputeClosed      = "guarantee_dispute_closed"
+	TypeGuaranteeReceiptEmailFailed = "guarantee_receipt_email_failed"
+	TypeGuaranteeLateCancellation   = "guarantee_late_cancellation"
 )
 
 // Sources d'un événement.

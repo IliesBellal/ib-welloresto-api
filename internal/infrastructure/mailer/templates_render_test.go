@@ -313,6 +313,30 @@ func TestMerchantHeadLogoOrInitials(t *testing.T) {
 	}
 }
 
+// Confirmation d'une réservation avec empreinte bancaire : carte et politique
+// acceptée ; sans empreinte, aucun bloc.
+func TestBookingConfirmationGuaranteeBlock(t *testing.T) {
+	data := templateFixtures()["booking_confirmation.html"].(BookingMessageData)
+	html, err := RenderTemplate("booking_confirmation.html", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(html, "Empreinte bancaire") {
+		t.Error("bloc d'empreinte affiché sans empreinte")
+	}
+	data.GuaranteePolicy = "En cas d'absence, des frais de 20,00 € pourront être prélevés sur cette carte."
+	data.GuaranteeCard = "Visa •••• 4242"
+	html, err = RenderTemplate("booking_confirmation.html", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Empreinte bancaire · Visa •••• 4242", "des frais de 20,00 €"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendu sans %q", want)
+		}
+	}
+}
+
 func TestReviewRequestTemplate(t *testing.T) {
 	data := templateFixtures()["review_request.html"].(ReviewRequestEmailData)
 	html, err := RenderTemplate("review_request.html", data)

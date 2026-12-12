@@ -151,6 +151,11 @@ type BookingMessage struct {
 	EndAt           time.Time
 	MerchantAddress string
 	Confirmed       bool
+
+	// Empreinte bancaire enregistrée (docs/reservation-empreinte.md §6.1) :
+	// bloc ajouté à l'e-mail de confirmation. Vide : pas de bloc.
+	GuaranteePolicy string
+	GuaranteeCard   string // « Visa •••• 4242 »
 }
 
 // calendarAction dit quel fichier d'agenda accompagne un mail de réservation.
@@ -235,6 +240,9 @@ func (s *Service) emailData(ctx context.Context, m BookingMessage) mailer.Bookin
 		TimeLabel:      m.TimeLabel,
 		PartySize:      m.PartySize,
 		ManagementLink: m.managementLink(s.baseURL),
+
+		GuaranteePolicy: m.GuaranteePolicy,
+		GuaranteeCard:   m.GuaranteeCard,
 	}
 }
 

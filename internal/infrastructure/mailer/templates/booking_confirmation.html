@@ -8,6 +8,9 @@
     {{ template "fact" (dict "K" "Couverts" "V" (plural .PartySize "personne" "personnes")) }}
     {{ template "fact" (dict "K" "Référence" "V" .BookingNumber) }}
 {{ template "facts_end" }}
+{{ if .GuaranteePolicy }}
+{{ template "p_open" }}<strong style="color:#050817;">Empreinte bancaire{{ if .GuaranteeCard }} · {{ .GuaranteeCard }}{{ end }}</strong><br>{{ .GuaranteePolicy }}{{ template "p_close" }}
+{{ end }}
 {{ if .ManagementLink }}
 {{ template "p_open" }}Un empêchement ? Vous pouvez modifier ou annuler votre réservation à tout moment.{{ template "p_close" }}
 {{ template "button" (dict "URL" .ManagementLink "Label" "Gérer ma réservation" "Color" .Brand.Color "TextColor" .Brand.TextColor) }}

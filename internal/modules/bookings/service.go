@@ -32,6 +32,9 @@ type BookingsService struct {
 	notifier *notification.NotificationService
 	comm     *bookingcomm.Service
 	log      *zap.Logger
+	// guarantee : empreinte bancaire, relue après chaque changement de la
+	// réservation (guarantee.go). Optionnel.
+	guarantee GuaranteeSync
 }
 
 func NewBookingsService(
@@ -223,6 +226,7 @@ func (s *BookingsService) DenyBooking(ctx context.Context, token, bookingID stri
 		return nil, err
 	}
 	s.broadcastBookingsUpdated(user.MerchantID)
+	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -277,11 +281,23 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 	if err := s.repo.CancelBooking(ctx, user.MerchantID, bookingID, user.UserID, req); err != nil {
 		return nil, err
 	}
+	// Annulation tardive (docs/reservation-empreinte.md §7.5) : les frais
+	// restent prélevables sur l'empreinte. Requête à part : sans la colonne
+	// (migration 239 absente), l'annulation elle-même passe.
+	late := req != nil && req.Late != nil && *req.Late && previousStatus != bookingcore.StatusCancelled
+	if late {
+		if err := s.repo.SetLateCancellation(ctx, user.MerchantID, bookingID); err != nil && s.log != nil {
+			s.log.Warn("booking late cancellation flag failed", zap.String("booking_id", bookingID), zap.Error(err))
+		}
+	}
 
 	if s.events != nil {
 		metadata := map[string]interface{}{}
 		if req != nil && req.DeletionReasonID != nil {
 			metadata["deletion_reason_id"] = *req.DeletionReasonID
+		}
+		if late {
+			metadata["late_cancellation"] = true
 		}
 		if err := s.events.Log(ctx, bookingevents.Event{
 			MerchantID: user.MerchantID,
@@ -296,6 +312,7 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
+	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -448,6 +465,7 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
+	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 	s.notifyBookingMessage(ctx, user.MerchantID, result, s.comm.SendModification)
 
 	return map[string]interface{}{

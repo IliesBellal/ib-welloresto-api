@@ -1,6 +1,9 @@
 package reservation
 
-import "welloresto-api/internal/modules/bookingcore"
+import (
+	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingguarantee"
+)
 
 // Design regroupe les paramètres visuels du marchand
 type Design struct {
@@ -56,6 +59,9 @@ type OpenHoursResponse struct {
 	OpenDays         []int     `json:"open_days,omitempty"`
 	MaximumPartySize int       `json:"maximum_party_size,omitempty"`
 	Merchant         *Merchant `json:"merchant,omitempty"`
+	// Guarantee : empreinte bancaire demandée (docs/reservation-empreinte.md
+	// §5.1) ; absent si désactivée.
+	Guarantee *bookingguarantee.PublicConfig `json:"guarantee,omitempty"`
 }
 
 // Slot représente un créneau horaire de réservation
@@ -88,6 +94,9 @@ type BookingRequest struct {
 	Booking    *BookingData  `json:"booking"`
 	Customer   *CustomerData `json:"customer"`
 	CreatedBy  string        `json:"created_by"`
+	// GuaranteeAccepted : le client a coché l'acceptation de la politique
+	// d'empreinte bancaire (D14).
+	GuaranteeAccepted bool `json:"guarantee_accepted,omitempty"`
 }
 
 type BookingData struct {
@@ -160,6 +169,9 @@ type PublicBookingResponse struct {
 	Error   string         `json:"error,omitempty"`
 	Warning string         `json:"warning,omitempty"`
 	Booking *BookingPublic `json:"booking,omitempty"`
+	// Guarantee : empreinte bancaire de la réservation (création : session
+	// Stripe à ouvrir ; page de la réservation : état et carte).
+	Guarantee *bookingguarantee.PublicView `json:"guarantee,omitempty"`
 }
 
 func NewBookingSettingsFromMerchant(merchant *Merchant) bookingcore.BookingSettings {

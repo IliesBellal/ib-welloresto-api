@@ -411,6 +411,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	// Empreinte bancaire des réservations (docs/reservation-empreinte.md) :
 	// désactivée tant que l'établissement ne l'a pas activée.
 	bookingGuaranteeService := bookingGuaranteeModule.NewService(selectedDB, bookingGuaranteeModule.NewRepository(selectedDB), stripeManager, bookingEventsRepo, log.Named("booking-guarantee"))
+	bookingGuaranteeService.SetBookings(bookingsService)
+	bookingGuaranteeService.SetReservationBaseURL(cfg.Reservation.PublicBaseURL)
+	bookingsService.SetGuaranteeSync(bookingGuaranteeService)
 
 	// ---- Orders Lifecycle ----
 	ordersLifeCycleRepo := ordersLCModule.NewOrdersLifeCycleRepository(selectedDB, customersRepo)
@@ -581,6 +584,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	// ---- Reservation (externe) ----
 	reservationRepo := reservation.NewReservationRepository(selectedDB)
 	reservationService := reservation.NewReservationService(reservationRepo, bookingsService, redisClient, notificationService, bookingCommService)
+	reservationService.SetGuarantee(bookingGuaranteeService)
 	reservationHandler := reservation.NewReservationHandler(reservationService)
 
 	// ---- Webhook Brevo SMS entrant (réponses client) ----
@@ -2372,6 +2376,10 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 		r.Get("/open-hours", reservationHandler.HandleGetOpenHours)
 		r.Get("/booking-availability", reservationHandler.HandleGetAvailability)
+		// Empreinte bancaire : interrogée toutes les 2 s pendant 60 s au plus
+		// par la page qui attend la validation de la carte, d'où la limite
+		// large (docs/reservation-empreinte.md §5.3).
+		r.Get("/booking/{booking_id}/guarantee-status", reservationHandler.HandleGuaranteeStatus)
 
 		r.Group(func(r chi.Router) {
 			r.Use(httprate.LimitByIP(10, 1*time.Minute))
@@ -2379,6 +2387,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Get("/booking/{booking_id}", reservationHandler.HandleGetReservation)
 			r.Delete("/booking/{booking_id}/cancel", reservationHandler.HandleCancelReservation)
 			r.Post("/booking/{booking_id}/update", reservationHandler.HandleUpdateReservation)
+			r.Post("/booking/{booking_id}/guarantee/retry", reservationHandler.HandleGuaranteeRetry)
 
 			// Liste d'attente (public, token = id d'entrée)
 			r.Post("/waitlist", reservationHandler.HandleJoinWaitlist)

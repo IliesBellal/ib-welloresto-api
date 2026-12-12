@@ -206,6 +206,9 @@ type DenyBookingRequest struct {
 // distincte de deny, qui couvre uniquement les pending).
 type CancelBookingRequest struct {
 	DeletionReasonID *string `json:"deletion_reason_id"`
+	// Late : annulation tardive, les frais restent prélevables sur
+	// l'empreinte bancaire (docs/reservation-empreinte.md §7.5). Facultatif.
+	Late *bool `json:"late,omitempty"`
 }
 
 // RescheduleBookingRequest — modification staff d'une résa pending|confirmed :

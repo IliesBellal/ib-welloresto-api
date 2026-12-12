@@ -41,6 +41,11 @@ type Service struct {
 	events *bookingevents.Repository
 	log    *zap.Logger
 
+	// bookings : statuts et messages des réservations (SetBookings).
+	bookings Bookings
+	// reservationBaseURL : racine du site de réservation (SetReservationBaseURL).
+	reservationBaseURL string
+
 	// now : horloge (remplacée dans les tests).
 	now func() time.Time
 

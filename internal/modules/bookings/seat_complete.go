@@ -79,6 +79,8 @@ func (s *BookingsService) CompleteBooking(ctx context.Context, token, bookingID 
 	if err := s.repo.SetBookingState(ctx, user.MerchantID, bookingID, bookingcore.StatusCompleted); err != nil {
 		return nil, err
 	}
+	// Client venu : la carte de l'empreinte est libérée.
+	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 
 	if s.events != nil {
 		if err := s.events.Log(ctx, bookingevents.Event{

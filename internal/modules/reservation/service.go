@@ -11,6 +11,7 @@ import (
 	redisclient "welloresto-api/internal/infrastructure/redis"
 	"welloresto-api/internal/modules/bookingcomm"
 	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingguarantee"
 	"welloresto-api/internal/modules/bookings"
 	"welloresto-api/internal/modules/notification"
 )
@@ -23,6 +24,9 @@ type ReservationService interface {
 	GetReservation(ctx context.Context, qr string, bookingNumber string) PublicBookingResponse
 	UpdateReservation(ctx context.Context, qr string, req BookingRequest) PublicBookingResponse
 	CancelReservation(ctx context.Context, qr string, bookingNumber string) GenericResponse
+	GuaranteeStatus(ctx context.Context, qr, bookingNumber string) (GuaranteeStatusResponse, int)
+	RetryGuarantee(ctx context.Context, qr, bookingNumber string) (GuaranteeRetryResponse, int)
+	SetGuarantee(g Guarantee)
 	JoinWaitlist(ctx context.Context, qr string, req WaitlistJoinRequest) WaitlistPublicResponse
 	GetWaitlistStatus(ctx context.Context, qr string, token string) WaitlistPublicResponse
 	LeaveWaitlist(ctx context.Context, qr string, token string) GenericResponse
@@ -34,6 +38,8 @@ type reservationService struct {
 	redis      *redisclient.Client
 	notifier   *notification.NotificationService
 	comm       *bookingcomm.Service
+	// guarantee : empreinte bancaire (guarantee.go), optionnelle.
+	guarantee Guarantee
 }
 
 // NewReservationService instancie le service avec son repository
@@ -105,11 +111,15 @@ func (s *reservationService) GetOpenHours(ctx context.Context, qr string) OpenHo
 		jsOpenDays = append(jsOpenDays, k)
 	}
 
-	return OpenHoursResponse{
+	resp := OpenHoursResponse{
 		OpenDays:         jsOpenDays,
 		MaximumPartySize: merchant.ReserveMaximumPartySize,
 		Merchant:         merchant,
 	}
+	if s.guarantee != nil {
+		resp.Guarantee = s.guarantee.PublicConfig(ctx, merchant.MerchantID)
+	}
+	return resp
 }
 
 // Utilitaire privé au service
@@ -187,6 +197,19 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		return PublicBookingResponse{Status: "maximum_party_size_reached", Error: "Maximum party size reached"}
 	}
 
+	// Empreinte bancaire (docs/reservation-empreinte.md §5) : le client doit
+	// avoir accepté la politique, rien n'est créé sinon.
+	var guaranteeReq *bookingguarantee.Requirement
+	if s.guarantee != nil {
+		guaranteeReq = s.guarantee.Requirement(ctx, merchant.MerchantID, req.Booking.PartySize)
+	}
+	if guaranteeReq != nil && !req.GuaranteeAccepted {
+		return PublicBookingResponse{
+			Status:    "guarantee_acceptance_required",
+			Guarantee: &bookingguarantee.PublicView{Required: true, PolicyText: guaranteeReq.PolicyText},
+		}
+	}
+
 	if replay, ok := s.tryIdempotentReplay(ctx, qr, idempotencyKey, merchant); ok {
 		return replay
 	}
@@ -203,6 +226,11 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 	req.Booking.Status = bookingcore.StatusPending
 	if merchant.AutoAcceptReserveBookings {
 		req.Booking.Status = bookingcore.StatusConfirmed
+	}
+	// Statut sans empreinte, repris si la carte ne peut pas être demandée.
+	statusWithoutGuarantee := req.Booking.Status
+	if guaranteeReq != nil {
+		req.Booking.Status = bookingcore.StatusAwaitingGuarantee
 	}
 	req.CreatedBy = "WR_ONLINE_BOOKING"
 
@@ -247,6 +275,17 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		if bookingID, err = s.repo.CreateBookingTransaction(txCtx, &req); err != nil {
 			return fmt.Errorf("Insert failed: %w", err)
 		}
+		// Empreinte « awaiting » dans la même transaction ; sans elle, la
+		// réservation repasse au statut sans empreinte.
+		if guaranteeReq != nil && !s.guarantee.CreateAwaiting(txCtx, bookingguarantee.AwaitingInput{
+			MerchantID:     merchant.MerchantID,
+			BookingID:      bookingID,
+			StartAt:        startTime,
+			Requirement:    guaranteeReq,
+			FallbackStatus: statusWithoutGuarantee,
+		}) {
+			guaranteeReq = nil
+		}
 		return nil
 	})
 	if failure != nil {
@@ -265,17 +304,49 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		return PublicBookingResponse{Status: "-2", Error: "Unable to load created booking"}
 	}
 
-	response := PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, stored)}
+	// Empreinte : session Stripe ouverte après le COMMIT. La réservation reste
+	// invisible du personnel et sans message tant que la carte n'est pas
+	// enregistrée (le webhook confirme). Stripe indisponible : repli D5, la
+	// réservation suit son cours sans empreinte.
+	var guaranteeView *bookingguarantee.PublicView
+	sendMessages := true
+	if guaranteeReq != nil {
+		start := s.guarantee.StartCheckout(ctx, bookingguarantee.StartInput{
+			MerchantID:    merchant.MerchantID,
+			BookingID:     stored.BookingID,
+			BookingNumber: stored.BookingNumber,
+			MerchantSlug:  qr,
+			CustomerName:  req.Customer.CustomerName,
+			CustomerEmail: req.Customer.CustomerEmail,
+			CustomerPhone: req.Customer.CustomerTel,
+		})
+		switch {
+		case start.View != nil:
+			guaranteeView = start.View
+			sendMessages = false
+		case start.BookingStatus != "":
+			stored.Status = start.BookingStatus
+		default:
+			// Statut inchangeable pour l'instant : la tâche de rattrapage
+			// confirmera et préviendra.
+			sendMessages = false
+		}
+	}
+
+	response := PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, stored), Guarantee: guaranteeView}
 	if warning {
 		response.Warning = "possible_duplicate_same_phone_same_slot"
 	}
 	s.saveIdempotencyResult(ctx, qr, idempotencyKey, req.Booking.BookingNumber)
+	if !sendMessages {
+		return response
+	}
 
 	// Notification temps réel POS : nouvelle demande de réservation publique.
 	s.notifyPOS(merchant.MerchantID, stored.BookingID, notification.NotificationTypeNewBooking)
 
 	// Confirmation immédiate au client si la réservation est auto-acceptée.
-	if s.comm != nil && merchant.AutoAcceptReserveBookings {
+	if s.comm != nil && bookingcore.NormalizeLegacyStatus(stored.Status) == bookingcore.StatusConfirmed {
 		s.comm.SendConfirmation(ctx, bookingcomm.BookingMessage{
 			MerchantID:    merchant.MerchantID,
 			BookingID:     stored.BookingID,
@@ -353,7 +424,11 @@ func (s *reservationService) GetReservation(ctx context.Context, qr string, book
 		(now.Before(cancelLimit) || now.Equal(cancelLimit)) &&
 		(booking.SequenceNumber < MaximumSequenceNumber)
 
-	return PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, booking)}
+	resp := PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, booking)}
+	if s.guarantee != nil {
+		resp.Guarantee = s.guarantee.PublicView(ctx, merchant.MerchantID, booking.BookingID)
+	}
+	return resp
 }
 
 func (s *reservationService) UpdateReservation(ctx context.Context, qr string, req BookingRequest) PublicBookingResponse {
@@ -391,6 +466,12 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 	if merchant.AutoAcceptReserveBookings {
 		req.Booking.Status = bookingcore.StatusConfirmed
 	}
+	// Une réservation qui attend la carte de son empreinte le reste : seul
+	// l'enregistrement de la carte la confirme.
+	awaitingGuarantee := bookingcore.NormalizeLegacyStatus(stored.Status) == bookingcore.StatusAwaitingGuarantee
+	if awaitingGuarantee {
+		req.Booking.Status = bookingcore.StatusAwaitingGuarantee
+	}
 
 	// 5. Places restantes puis mise à jour, sous le verrou de capacité de
 	// l'établissement (docs/robustesse-alertes.md, A4).
@@ -419,6 +500,13 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 	}
 	if err != nil {
 		return PublicBookingResponse{Status: "-2", Error: err.Error()}
+	}
+
+	// Échéance de l'empreinte : début de la réservation + 7 jours.
+	s.guaranteeSyncAfterPublicUpdate(merchant.MerchantID, stored.BookingID)
+	if awaitingGuarantee {
+		// Invisible du personnel et jamais confirmée au client : rien à prévenir.
+		return s.GetReservation(ctx, qr, req.Booking.BookingNumber)
 	}
 
 	// Notification temps réel POS : modification d'une réservation par le client.
@@ -472,9 +560,20 @@ func (s *reservationService) CancelReservation(ctx context.Context, qr string, b
 		return GenericResponse{Status: "0", Error: "Booking not found"}
 	}
 
+	// Empreinte : annulation après le délai gratuit = tardive, frais
+	// prélevables ; sinon la carte est libérée (§5.1).
+	late := s.guarantee != nil && s.guarantee.CancellationIsLate(ctx, merchant.MerchantID, stored.BookingID)
+
 	err = s.repo.CancelBookingPublic(ctx, merchant.MerchantID, bookingNumber)
 	if err != nil {
 		return GenericResponse{Status: "2", Error: err.Error()}
+	}
+	if s.guarantee != nil {
+		s.guarantee.AfterPublicCancel(ctx, merchant.MerchantID, stored.BookingID, late)
+	}
+	if bookingcore.NormalizeLegacyStatus(stored.Status) == bookingcore.StatusAwaitingGuarantee {
+		// Jamais confirmée ni visible du personnel : aucun message.
+		return GenericResponse{Status: "1"}
 	}
 
 	// Notification temps réel POS : annulation par le client, la table se libère.
@@ -700,7 +799,7 @@ func (s *reservationService) tryIdempotentReplay(ctx context.Context, slug, idem
 	if bookingNumber, found := s.redis.Get(ctx, key); found && bookingNumber != "" && bookingNumber != "__pending__" {
 		stored, err := s.repo.GetBookingByNumber(ctx, bookingNumber, merchant.MerchantID)
 		if err == nil && stored != nil {
-			return PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, stored)}, true
+			return s.replayResponse(ctx, merchant, stored), true
 		}
 	}
 
@@ -708,12 +807,23 @@ func (s *reservationService) tryIdempotentReplay(ctx context.Context, slug, idem
 		if bookingNumber, found := s.redis.Get(ctx, key); found && bookingNumber != "" && bookingNumber != "__pending__" {
 			stored, err := s.repo.GetBookingByNumber(ctx, bookingNumber, merchant.MerchantID)
 			if err == nil && stored != nil {
-				return PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, stored)}, true
+				return s.replayResponse(ctx, merchant, stored), true
 			}
 		}
 	}
 
 	return PublicBookingResponse{}, false
+}
+
+// replayResponse : réponse d'une création rejouée. Une réservation qui attend
+// encore sa carte porte l'état de son empreinte, sans client_secret : le site
+// en redemande un (guarantee/retry).
+func (s *reservationService) replayResponse(ctx context.Context, merchant *Merchant, stored *BookingData) PublicBookingResponse {
+	resp := PublicBookingResponse{Status: "1", Booking: s.toBookingPublic(merchant, stored)}
+	if s.guarantee != nil {
+		resp.Guarantee = s.guarantee.PublicView(ctx, merchant.MerchantID, stored.BookingID)
+	}
+	return resp
 }
 
 func (s *reservationService) saveIdempotencyResult(ctx context.Context, slug, idempotencyKey, bookingNumber string) {

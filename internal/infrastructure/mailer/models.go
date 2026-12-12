@@ -417,6 +417,11 @@ type BookingMessageData struct {
 	// CalendarLink : lien « ajouter à Google Agenda », renseigné quand un
 	// fichier .ics accompagne le mail (confirmation, modification).
 	CalendarLink string
+	// Empreinte bancaire (docs/reservation-empreinte.md §6.1) : politique
+	// acceptée par le client et carte enregistrée (« Visa •••• 4242 »).
+	// Vide : pas de bloc.
+	GuaranteePolicy string
+	GuaranteeCard   string
 }
 
 // BookingPostVisitData pour le message post-visite (remerciement + demande

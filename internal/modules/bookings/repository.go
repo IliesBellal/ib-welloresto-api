@@ -1140,6 +1140,16 @@ func (r *BookingsRepository) CancelBooking(ctx context.Context, merchantID, book
 	return err
 }
 
+// SetLateCancellation marque une réservation annulée comme tardive
+// (empreinte bancaire, docs/reservation-empreinte.md §7.5).
+func (r *BookingsRepository) SetLateCancellation(ctx context.Context, merchantID, bookingID string) error {
+	db := dbx.GetDB(ctx, r.database)
+	_, err := db.ExecContext(ctx,
+		`UPDATE bookings SET late_cancellation = TRUE WHERE booking_id = ? AND merchant_id = ?`,
+		bookingID, merchantID)
+	return err
+}
+
 // RescheduleBooking modifie staff la date/heure (et éventuellement le nombre
 // de couverts, la note et le client) d'une résa. Le statut n'est pas touché
 // (aligné sur le contrat staff, à la différence de la modification publique
