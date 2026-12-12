@@ -543,7 +543,7 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [ ] Création publique (après `COMMIT`), repli D5, routes publiques `guarantee-status` et `guarantee/retry`.
 - [ ] Webhooks (aiguillage avant le `switch` par défaut, recherche par PaymentIntent pour les charges).
 - [ ] Actions du personnel : prélever, lien, libérer, rembourser, annulation tardive.
-- [x] `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`, sentinelle `RESERVATION`, `order_source`. (Test Postgres à passer après la migration 239.)
+- [x] `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`, sentinelle `RESERVATION`, `order_source`. (Test Postgres passé sur staging le 2026-12-12.)
 - [x] Z : requalification `RESERVATION`.
 - [x] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export. (API ; listes de canaux du back-office en partie 3.)
 - [ ] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
@@ -591,7 +591,7 @@ Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, l
 
 - Unitaires : `TestApplyDeliveryRules_VATAtHighestBasketRate` (frais de 3 € : panier à 10 % → HT 273 / TVA 27 ; à 20 % → 250 / 50) ; tests d'export par canal passés à 6 canaux ; `go test ./...` vert.
 - Postgres (staging) : `TestOrderLifeCycleRepository_FreezeOrderVAT_Postgres` (taux figé = le plus élevé des lignes ; commande mixte 10 % + 20 % → 20 % ; sans ligne → catégorie `-1`). Attentes mises à jour pour le lot D : 6 canaux (`TestAccountingAutoMode_Postgres`) ; commande `RESERVATION` hors du périmètre « saisie en magasin » (`TestOrderVATLinesOrderFees_Postgres`, `TestOrderFeesReaders_Postgres`, écrits au lot C1 avant cette décision). `TestOrderFeesReaders_Postgres` peut échouer s'il tourne en même temps que `pos/accounting` (données partagées) ; seul, il passe.
-- Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement `BOOKING` scellé sur la sentinelle et sa ligne Stripe marquée `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Sauté tant que la migration 239 n'est pas jouée sur staging** ; à relancer ensuite.
+- Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement `BOOKING` scellé sur la sentinelle et sa ligne Stripe marquée `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Passé sur staging le 2026-12-12**, migration 239 jouée. Suites Postgres relancées avec la migration (caisse, export comptable, ticket, fiscal, vérification fiscale, archive, lignes de frais, cycle de vie, analyses, commandes) : seuls les échecs connus d'avant.
 
 ### 16.4 Points ouverts
 
