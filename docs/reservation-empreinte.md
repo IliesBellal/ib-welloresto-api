@@ -549,7 +549,7 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [x] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export. (API ; listes de canaux du back-office en partie 3.)
 - [x] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
 - [x] Gabarits e-mail : bloc politique dans la confirmation, `booking_guarantee_charged.html`, `booking_guarantee_payment_link.html` + tests de rendu.
-- [ ] Caisse, back-office, site. (Partie 3 : site fait, §18.1 ; back-office et caisse à faire.)
+- [ ] Caisse, back-office, site. (Partie 3 : site §18.1 et back-office §18.2 faits ; caisse à faire.)
 - [x] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13. (API : Postgres et mode test Stripe passés, §17.3 ; site et chaîne complète à la recette.)
 - [x] ~~Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.~~ Remplacé le 2026-12-12 (§16.5) : le prix garde le taux le plus élevé du panier et `freezeOrderVAT` fige ce même taux.
@@ -715,3 +715,15 @@ Codée sur `staging` en quatre commits (`4c7ce57` module et réglages, `9a36234`
 Fichiers : `src/lib/guarantee.ts` (textes, regroupés pour une future traduction), `src/lib/stripe.ts`, `src/components/GuaranteeCheckout.tsx`, `src/components/BookingGuarantee.tsx`, `src/lib/api.ts`, `src/pages/Index.tsx`, `src/pages/Reservation.tsx`, `src/components/BookingForm.tsx`, `src/components/StatusBadge.tsx`.
 
 Vérifié le 2026-12-12 : tests unitaires (`src/lib/guarantee.test.ts`, 7) ; parcours dans un navigateur (iPhone 13) contre un faux `/rsv` et un faux Stripe.js, 23 contrôles passés, aucune erreur JavaScript (recette décrite dans `.claude/skills/verify/SKILL.md` du site) ; `npm run build`. **Non vérifié** : le vrai formulaire Stripe (clé publique absente en local) — à la recette, avec `VITE_STRIPE_PUBLISHABLE_KEY` posée sur le déploiement staging du site.
+
+### 18.2 Back-office (`wello-back-office-staging`, branche `staging`)
+
+| Élément | Fait |
+|---|---|
+| Réglages | Carte « Empreinte bancaire » dans Réservations › Paramètres (`GuaranteeSettingsCard`) : interrupteur, frais par personne, à partir de N couverts, annulation gratuite jusqu'à N h avant, explication des deux délais (§4, cas « jamais tardive en ligne », « entre X h et Y h », « moins de X h »), **aperçu du texte vu par le client** recalculé pendant la saisie (même texte que `PolicyText`, vérifié par un test), TVA des frais et délai de prélèvement affichés. Enregistrement propre à la carte (`PUT /bookings/settings/guarantee`), refus de l'API affichés avec leur message. |
+| Stripe pas prêt | Bandeau « Paiements en ligne à activer » + « Activer les paiements » (`POST /integrations/scannorder/onboarding`, même compte que ScanNOrder) ; interrupteur bloqué tant que l'empreinte est désactivée. **Écart** : le retour de Stripe se fait sur l'adresse de retour déjà configurée pour ScanNOrder, pas sur Réservations › Paramètres (l'API ne prend pas d'adresse de retour ; pas utile de l'ajouter pour un réglage fait une fois). |
+| Liste | Carte « Empreintes à traiter (N) » en haut de Réservations › Liste (`GET /bookings/guarantees?filter=to_process`), masquée quand vide ; « Traiter » ouvre le détail. Statuts `no_show` (« Absent »), `awaiting_guarantee` (« Carte en attente »), `completed` affichés et filtrables (les deux premiers). |
+| Détail | Bloc « Empreinte bancaire » dans le détail d'une réservation (`BookingGuaranteePanel`) : statut, carte, frais prévus (« 20,00 € × 4 »), prélevé / remboursé, échéance, annulation tardive, conditions acceptées, historique en français. Actions selon `can_*` avec `source = "backoffice"` : **Prélever** (montant modifiable à la baisse, confirmation), **Envoyer un lien de paiement** (e-mail ou SMS), **Rembourser** (montant, confirmation), **Libérer la carte** (confirmation). |
+| Canal `RESERVATION` | Ajouté à la déclaration de TVA (`vatChannels`) : sans lui, la page envoyait les 5 autres canaux et l'API **excluait** les frais de réservation de la déclaration. Libellé « Réservation » pour l'export comptable (`AccountingExportDialog`). **Pas** ajouté aux filtres d'analyse (`orderFilters.ts`, assistant) : l'API d'analyse (`analytics.OrderSources`) ne le connaît pas et refuserait le filtre ; sans filtre, les frais restent comptés dans le chiffre d'affaires (§8). |
+
+Vérifié le 2026-12-12 : 10 tests de rendu (`src/components/reservations/BookingGuarantee.test.tsx`), suites `src/components/reservations` et `src/services` (143 tests), lint des fichiers ajoutés, `npm run build`. **Non vérifié** dans un navigateur contre l'API (connexion requise) : à la recette.
