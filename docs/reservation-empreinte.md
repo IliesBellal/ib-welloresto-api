@@ -551,4 +551,5 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [ ] Caisse, back-office, site.
 - [ ] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13.
+- [ ] Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.
 - [ ] `docs/decisions.md` : entrée datée ; `CLAUDE.md` si une variable ou une tâche est ajoutée.

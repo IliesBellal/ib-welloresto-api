@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Remplacer le champ unique `orders.delivery_fees` par des **lignes de frais** (table `order_fees`), chacune avec son libellé, son montant et son taux de TVA |
-| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0). **C1 codé le 2026-12-11** (API, caisse, back-office ; choix faits en codant : §12) ; migration 238 jouée sur staging le 2026-12-12, tests de C1 passés avec la table. C2 à faire |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0). **C1 codé le 2026-12-11** (API, caisse, back-office ; choix faits en codant : §12) ; migration 238 jouée sur staging le 2026-12-12, tests de C1 passés avec la table. **C2 reporté** (Ilies, 2026-12-12) : projet à part après la mise en production du plan réservation (§13) |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot C) |
 | **Dépôts touchés** | `ib-welloresto-api` (l'essentiel), `wello_resto_flutter` et `wello-back-office` (affichage, facultatif dans ce lot) |
 | **Bloque** | Lot D (empreinte), qui n'a besoin que de C1 : la dernière étape du prélèvement crée une commande avec une ligne de frais `no_show` |
@@ -18,7 +18,7 @@
 - **Deux parties, livrées l'une après l'autre :**
   - **C1 — la table et ses lecteurs.** Table `order_fees` sans rétro-remplissage ; écriture des lignes autres que la livraison par le serveur seul (`insertOrderFee`, appelée par le lot D) ; chaque lecteur d'argent ajoute ces lignes à `orders.delivery_fees`. La livraison ne bouge pas. Aucune commande existante n'a de ligne : aucun ticket, rapport, export ni empreinte passé ne peut changer. C'est tout ce dont le lot D a besoin.
   - **C2 — la livraison en lignes.** Écriture unique `writeOrderFees`, taux figé, rétro-remplissage, `cmd/backfill_order_fees`, puis les lecteurs ne lisent plus que `order_fees`. C'est la partie qui touche aux résultats passés : à livrer seule et à vérifier.
-  - Ordre : C1, C2, puis le lot D (D13). Tout le plan part en production ensemble (D16 de la vue d'ensemble) : les deux parties se recettent l'une après l'autre sur staging, C2 avec la comparaison au centime (§8).
+  - Ordre : C1, C2, puis le lot D (D13). **Modifié le 2026-12-12 : C2 reporté après la mise en production du plan (§13) ; seul l'alignement du prix sur la catégorie -1 (Q1, test 9) passe dans le lot D.** Tout le plan part en production ensemble (D16 de la vue d'ensemble) : les deux parties se recettent l'une après l'autre sur staging, C2 avec la comparaison au centime (§8).
   - Les sections ci-dessous indiquent la partie concernée.
 
 ---
@@ -369,7 +369,7 @@ Critère d'acceptation de C1 : migration + code C1 → `cmd/verify_fiscal --all`
 
 | # | Question | Pour |
 |---|---|---|
-| Q1 | ~~Taux de TVA des frais de livraison~~ : **catégorie -1** (décision d'Ilies, 2026-12-11, conforme à `docs/TVA_FIGEE_LIGNES_COMMANDE.md`). Le calcul du prix (`applyDeliveryRules`) prenait le taux le plus élevé du panier ; C2 l'aligne sur la catégorie -1 (§3.2, test 9). | — |
+| Q1 | ~~Taux de TVA des frais de livraison~~ : **catégorie -1** (décision d'Ilies, 2026-12-11, conforme à `docs/TVA_FIGEE_LIGNES_COMMANDE.md`). Le calcul du prix (`applyDeliveryRules`) prenait le taux le plus élevé du panier ; C2 l'aligne sur la catégorie -1 (§3.2, test 9). Repris par le lot D depuis le report de C2 (§13). | — |
 | Q2 | ~~Autres types de frais~~ : pas besoin pour l'instant (Ilies, 2026-12-11). | — |
 | Q3 | Supprimer `orders.delivery_fees` quand tous les fronts lisent `fees` (pas avant la migration de l'empreinte fiscale vers `fees`, qui demanderait une version de format). | Plus tard |
 | Q4 | Une commande de non-présentation ne doit pas pouvoir être modifiée : l'API enregistre le total envoyé par la caisse, et le calcul du prix (§7.3) ignore les frais. Une modification ramènerait donc son total à 0. Depuis C1, la garde de total de la caisse (`OrderTotalGuard`) compte les frais et refuse un tel enregistrement ; côté API, la modification ou la réouverture d'une commande portant une ligne `no_show` est à refuser dans le lot D. | Lot D |
@@ -404,7 +404,7 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 - [x] Tests §8 de C1 : passés sans la table (anciens chemins, test 8) le 2026-12-11, puis avec la table sur staging le 2026-12-12 (§12.3).
 - [x] `docs/decisions.md` : une entrée datée du jour du code.
 
-**C2**
+**C2** — reporté (§13) ; seul l'alignement du prix est fait, au lot D.
 
 - [ ] Compter les `delivery_fees < 0` en production avant d'écrire la migration (staging : 0 au 2026-12-11).
 - [ ] Migration `order_fees_backfill` `.up` / `.down`, rétro-remplissage idempotent.
@@ -457,3 +457,14 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 - Postgres (`-tags postgres_integration`) : `orderfees/readers_postgres_integration_test.go` (tous les lecteurs, avant et avec une ligne `no_show` ; écriture ; ticket réel ; archive ; ligne sans taux), `cash_registers/order_fees_postgres_integration_test.go`, `pos/accounting/order_fees_postgres_integration_test.go`, `order_life_cycle/order_fees_postgres_integration_test.go`. Sans la table, ils vérifient l'ancien comportement (test 8) puis s'arrêtent (`SKIP`) ; avec la table, ils comparent chaque lecteur avant et après l'ajout d'une ligne.
 - **2026-12-12, migration 238 jouée sur staging** : les quatre tests passent avec la table, ainsi que les suites Postgres complètes des paquets touchés (`orderfees`, `cash_registers`, `pos`, `pos/accounting`, `receipt`, `fiscal`, `fiscalarchive`, `orders`, `analytics`, `order_life_cycle`), hors échecs antérieurs au lot : les 19 scénarios du cycle de vie connus (A1–A15, `docs/tests-cycle-de-vie-commande.md`), `analytics.TestGetRevenueTotalsThreePeriods_Postgres` (dépend de la date), `orders.TestGetDiscounts_SQLFilters` et `order_life_cycle.TestSendInvoiceByEmail_NewEmail_CreatesCustomer` (tests sans base qui attendent les `?` de MySQL et échouent dès que `DB_DIALECT=postgres`, déjà avant le lot A).
 - Corrigé dans les tests en les faisant tourner avec la table (le code n'a pas bougé) : identifiant de registre numérique (`RegisterOrdersSQL` le convertit en entier) ; pas d'`order_source = 'RESERVATION'` avant la migration du lot D qui l'autorise ; ventilation du Z comparée sans ses lignes vides (les tests d'analyses, joués en même temps, créent des catégories affichées) ; requête attendue de `TestInsertOrderFee` acceptant `?` et `$n`.
+
+---
+
+## 13. C2 reporté (2026-12-12)
+
+Décision d'Ilies, sur ma recommandation, une fois C1 recetté sur staging : C2 sort du plan réservation et devient un projet à part, après sa mise en production. À lancer quand un nouveau type de frais sera réellement nécessaire (service, emballage…).
+
+- **Pourquoi** : C2 ne change rien de visible au lancement (une seule ligne de livraison par commande, au même taux que `orders.delivery_fees_tva_rate` : mêmes chiffres) ; le lot D n'a besoin que de C1 ; pas d'autre type de frais prévu (Q2). En face : réécrire tous les lecteurs d'argent (ticket, Z, export comptable, facture, archive, Checkout Stripe, sept branches d'analyses), rétro-remplir l'historique de production, prouver l'identité au centime d'un mois passé, et une fenêtre à la mise en production où les commandes écrites entre la migration et le déploiement n'auraient pas de ligne.
+- **Repris par le lot D** : l'alignement du prix sur la catégorie -1 (Q1, §3.2 point 4, test 9). Aujourd'hui le prix (`applyDeliveryRules`) ventile les frais de livraison au taux le plus élevé du panier alors que le ticket et les rapports prennent la catégorie -1 : `orders.ht`/`orders.tva` et le ticket peuvent diverger.
+- **Sans conséquence pour plus tard** : C1 et `orders.delivery_fees` cohabitent ; C2 pourra se faire tel que décrit ici (§3 à §8), rien n'est à défaire. Les questions posées pour C2 (taux de la catégorie -1 en production, nombre de `delivery_fees < 0` en production) attendent ce projet, sauf le taux de -1, utile dès le lot D.
+

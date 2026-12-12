@@ -1,3 +1,9 @@
+### Lot C2 du plan réservation reporté — la livraison reste dans `orders.delivery_fees` (2026-12-12)
+
+Décision d'Ilies, sur ma recommandation, après la recette de C1 sur staging : C2 (`docs/lignes-de-frais.md`, la livraison en lignes de frais) sort du plan réservation et devient un projet à part, après sa mise en production, à lancer quand un nouveau type de frais sera nécessaire. Raisons : aucun effet visible au lancement (mêmes chiffres), le lot D n'a besoin que de C1, et C2 réécrit tous les lecteurs d'argent et rétro-remplit l'historique de production (risque sur la chaîne fiscale et les rapports passés). Seul l'alignement de la TVA des frais de livraison au prix sur la catégorie -1 (le prix prenait le taux le plus élevé du panier, le ticket la catégorie -1) passe dans le lot D. Nouvel ordre : A, B, C1, D, E, F, puis les CGV. Détail : `docs/lignes-de-frais.md` §13.
+
+Statut : décision ; fiches et vue d'ensemble mises à jour.
+
 ### Lot C1 du plan réservation codé — lignes de frais sur les commandes, sans toucher à la livraison (2026-12-11)
 
 Partie C1 de `docs/lignes-de-frais.md` : la table `order_fees` (migration 238) et tous ses lecteurs, seule partie dont le lot D (empreinte bancaire) a besoin. La livraison ne bouge pas : elle reste dans `orders.delivery_fees`. Chaque lecteur d'argent (ticket, empreinte de clôture, facture PDF, contrôle de cohérence, Z, export comptable, rapports, analyses, archive) **ajoute** les lignes autres que `delivery`, chacune à son taux. Aucune commande existante n'a de telle ligne : aucun résultat passé ne peut changer, et sans ligne l'empreinte et l'archive sont identiques à l'octet. Les lignes ne sont écrites que par le serveur (`InsertOrderFee`, appelée par le lot D) ; un `fees` envoyé par un client est ignoré et journalisé. Commandes renvoyées avec `fees` (toujours un tableau) ; caisse et back-office affichent la livraison comme avant, puis chaque autre frais.
