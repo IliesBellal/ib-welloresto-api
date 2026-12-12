@@ -1,3 +1,16 @@
+### Lot D du plan réservation, partie 2 — empreinte bancaire dans l'API (2026-12-12)
+
+Partie 2 de `docs/reservation-empreinte.md` (§17) : Stripe, réglages, parcours en ligne, actions du personnel, webhooks, tâches. Désactivée par défaut, rien de visible avant la partie 3 (site, back-office, caisse).
+- **Une seule fonction conclut un prélèvement** (`finalize`) : réponse de Stripe, webhook et tâche de rattrapage. Transitions conditionnelles, commande de frais idempotente par PaymentIntent, e-mail du ticket envoyé une fois.
+- **Webhooks aiguillés avant le flux ScanNOrder** ; remboursements et litiges reconnus par une recherche en base du PaymentIntent.
+- **Suivi de la réservation par `SyncBooking`** appelé par le module des réservations, au lieu de `bookingcore`. La venue posée à la clôture de la commande est rattrapée par la tâche quotidienne.
+- **Issue inconnue** : même demande renvoyée avec la même clé d'idempotence. **Refus définitif de Stripe** (carte détachée…) : traité comme un refus.
+- **L'argent reçu est toujours enregistré**, même sur une empreinte libérée ou expirée.
+- **Frais Stripe** relus par la tâche (absents juste après le prélèvement).
+- Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (4 h 30). Aucune nouvelle variable d'environnement.
+
+Statut : commité et poussé sur staging. Tests Postgres du module (7) et vérification en mode test Stripe sur le compte de démonstration passés le 2026-12-12. Point ouvert : longueur du SMS du lien de paiement (§17.4).
+
 ### TVA des frais de livraison : taux le plus élevé de la commande (2026-12-12)
 
 Décision d'Ilies après la vérification réglementaire (`docs/reservation-empreinte.md` §16.5). Les frais d'un restaurant qui livre ses plats suivent le taux de ce qui est livré ; pour une commande à plusieurs taux, on prend le taux le plus élevé de la commande. Cette règle remplace la catégorie `-1` à 20 % (décision « TVA figée » du 2026-10-04 et Q1 de `docs/lignes-de-frais.md`).

@@ -241,9 +241,29 @@ func (c *StripeManager) ChargeGuarantee(ctx context.Context, p GuaranteeCharge) 
 			}
 			return res, nil
 		}
+		if errors.As(err, &se) && definitiveRefusal(se) {
+			// Demande refusée par Stripe (carte détachée ou inutilisable,
+			// compte...) : aucun PaymentIntent créé, la réponse ne changera
+			// pas. Rendue comme un refus, pas comme une issue inconnue.
+			return GuaranteeChargeResult{Status: GuaranteeChargeFailed, Message: se.Msg, DeclineCode: string(se.Code)}, nil
+		}
 		return GuaranteeChargeResult{}, err
 	}
 	return guaranteeChargeResult(pi), nil
+}
+
+// definitiveRefusal : erreur Stripe qui dit que la demande a été refusée et
+// le sera encore (requête invalide ou accès refusé, hors conflit
+// d'idempotence et limite de débit).
+func definitiveRefusal(se *stripe.Error) bool {
+	if se.Type != stripe.ErrorTypeInvalidRequest && se.Type != stripe.ErrorType("permission_error") {
+		return false
+	}
+	switch se.HTTPStatusCode {
+	case 400, 402, 403, 404:
+		return true
+	}
+	return false
 }
 
 // GetGuaranteePaymentIntent relit un PaymentIntent de prélèvement.

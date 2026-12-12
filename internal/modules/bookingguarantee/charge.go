@@ -464,7 +464,8 @@ func (s *Service) recordStripeFees(ctx context.Context, g *Guarantee, a *Attempt
 		err = s.repo.UpdatePaymentFees(ctx, a.PaymentIntentID, wr, stripeFees, total)
 	}
 	if err != nil {
-		s.log.Warn("booking guarantee: stripe fees not recorded", zap.String("payment_intent_id", a.PaymentIntentID), zap.Error(err))
+		// Souvent pas encore disponibles : la tâche de rattrapage les relit.
+		s.log.Debug("booking guarantee: stripe fees not recorded yet", zap.String("payment_intent_id", a.PaymentIntentID), zap.Error(err))
 	}
 }
 

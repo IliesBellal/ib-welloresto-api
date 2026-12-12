@@ -29,6 +29,10 @@ const (
 
 	// stuckAlertTime : Stripe injoignable depuis 1 h pour une carte attendue.
 	stuckAlertTime = time.Hour
+
+	// feesCatchUpWindow : durée pendant laquelle les frais Stripe d'un
+	// prélèvement sont relus s'ils manquent.
+	feesCatchUpWindow = 48 * time.Hour
 )
 
 // ExpireAwaiting (toutes les 5 min, §5.4) : réservations dont la carte n'a pas
@@ -160,6 +164,18 @@ func (s *Service) Reconcile(ctx context.Context) {
 			continue
 		}
 		s.ensureFeeOrder(ctx, g, a)
+	}
+	// Frais Stripe pas encore disponibles au moment du prélèvement : relus
+	// pendant 2 jours.
+	noFees, err := s.repo.AttemptsMissingFees(ctx, now.Add(-feesCatchUpWindow), taskBatch)
+	if err != nil {
+		s.log.Warn("booking guarantee: missing fees list failed", zap.Error(err))
+	}
+	for i := range noFees {
+		a := &noFees[i]
+		if g, err := s.repo.ByID(ctx, a.GuaranteeID); err == nil && g != nil {
+			s.recordStripeFees(ctx, g, a)
+		}
 	}
 }
 

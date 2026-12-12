@@ -664,6 +664,16 @@ func (r *Repository) SucceededWithoutOrder(ctx context.Context, limit int) ([]At
 	return r.listAttempts(ctx, `status = ? AND fee_order_id IS NULL AND payment_intent_id IS NOT NULL ORDER BY id LIMIT ?`, AttemptSucceeded, limit)
 }
 
+// AttemptsMissingFees : prélèvements réussis depuis since dont les frais
+// Stripe ne sont pas encore enregistrés (Stripe ne les donne pas toujours
+// juste après le prélèvement).
+func (r *Repository) AttemptsMissingFees(ctx context.Context, since time.Time, limit int) ([]Attempt, error) {
+	return r.listAttempts(ctx, `status = ? AND fee_order_id IS NOT NULL AND payment_intent_id IS NOT NULL AND updated_at > ?
+		AND EXISTS (SELECT 1 FROM stripe_payments sp WHERE sp.payment_intent_id = booking_guarantee_attempts.payment_intent_id
+		            AND sp.stripe_total_fees = 0)
+		ORDER BY id LIMIT ?`, AttemptSucceeded, since, limit)
+}
+
 func (r *Repository) listAttempts(ctx context.Context, where string, args ...any) ([]Attempt, error) {
 	rows, err := r.conn(ctx).QueryContext(ctx, `SELECT `+attemptColumns+` FROM booking_guarantee_attempts WHERE `+where, args...)
 	if err != nil {
