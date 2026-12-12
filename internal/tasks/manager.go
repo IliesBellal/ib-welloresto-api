@@ -70,6 +70,9 @@ type TasksManager struct {
 	// LoyaltyMessages — annonces et rappels de fidélité (RunLoyaltyMessages).
 	// Nil tant que SetupRoutes ne l'a pas branché.
 	LoyaltyMessages LoyaltyMessagesRunner
+	// BookingGuarantees — empreinte bancaire des réservations
+	// (booking_guarantees.go). Nil tant que SetupRoutes ne l'a pas branché.
+	BookingGuarantees BookingGuaranteesRunner
 	// OpsAlerts — alerte e-mail à l'équipe (RunOpsAlerts,
 	// docs/robustesse-alertes.md). Sans destinataire, la tâche ne fait rien.
 	OpsAlerts OpsAlertsConfig

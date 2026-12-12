@@ -258,3 +258,38 @@ func (r *OrdersLifeCycleRepository) noShowVATRate(ctx context.Context) (float64,
 	}
 	return rate, nil
 }
+
+// BookingFeeReceipt : ticket PDF d'une commande de frais, joint à l'e-mail
+// envoyé au client après le prélèvement (docs/reservation-empreinte.md §8.4).
+type BookingFeeReceipt struct {
+	PDF           []byte
+	FileName      string
+	ReceiptNumber string
+	MerchantName  string
+}
+
+// BookingFeeReceiptPDF construit le ticket PDF d'une commande de frais close,
+// comme la facture envoyée depuis la caisse (orderInvoicePDF), sans contexte
+// HTTP.
+func (s *OrdersLifeCycleService) BookingFeeReceiptPDF(ctx context.Context, merchantID, orderID, customerID, customerName string) (*BookingFeeReceipt, error) {
+	orders, err := s.ordersService.ComputeGetOrder(ctx, merchantID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if orders == nil || len(orders.Orders) == 0 {
+		return nil, models.ErrNotFound
+	}
+	order := orders.Orders[0]
+	inv, err := s.orderInvoicePDF(ctx, merchantID, orderID, &order, customerID, customerName)
+	if err != nil {
+		return nil, err
+	}
+	return &BookingFeeReceipt{PDF: inv.PDF, FileName: inv.FileName, ReceiptNumber: inv.ReceiptNumber, MerchantName: inv.MerchantName}, nil
+}
+
+// JournalBookingFeeReceipt inscrit l'envoi du ticket dans le journal des
+// factures (outbound_messages, domaine order_invoice) : la tâche des factures
+// en ligne n'envoie pas une seconde facture pour cette commande.
+func (s *OrdersLifeCycleService) JournalBookingFeeReceipt(ctx context.Context, orderID, to, messageID string) error {
+	return s.journalOrderInvoice(ctx, orderID, to, messageID)
+}

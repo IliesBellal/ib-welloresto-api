@@ -424,6 +424,38 @@ type BookingMessageData struct {
 	GuaranteeCard   string
 }
 
+// BookingGuaranteeChargedData : frais prélevés sur l'empreinte bancaire
+// d'une réservation (absence ou annulation tardive), ticket PDF joint
+// (docs/reservation-empreinte.md §8.4).
+type BookingGuaranteeChargedData struct {
+	Brand         MerchantBrand
+	MerchantName  string
+	CustomerName  string
+	FeeLabel      string // « Frais de non-présentation » / « Frais d'annulation tardive »
+	Amount        string // montant formaté, ex « 40,00 € »
+	DateLabel     string
+	TimeLabel     string
+	Card          string // « Visa •••• 4242 », vide si inconnue
+	PolicyText    string // politique acceptée par le client
+	ReceiptNumber string
+}
+
+// BookingGuaranteePaymentLinkData : lien de paiement des frais d'une
+// réservation quand la banque du client demande une validation
+// (docs/reservation-empreinte.md §7.3).
+type BookingGuaranteePaymentLinkData struct {
+	Brand        MerchantBrand
+	MerchantName string
+	CustomerName string
+	FeeLabel     string
+	Amount       string
+	DateLabel    string
+	TimeLabel    string
+	PaymentURL   string
+	ExpiresLabel string // ex « 13/12/2026 à 20:00 »
+	PolicyText   string
+}
+
 // BookingPostVisitData pour le message post-visite (remerciement + demande
 // d'avis — Should du cadrage §6.4, préparé mais non branché dans le cron).
 type BookingPostVisitData struct {

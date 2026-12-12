@@ -40,6 +40,11 @@ func SetupTasks(
 	add("@hourly", taskManager.ExpirePendingBookings)
 	add("@every 5m", taskManager.ExpireWaitlistNotifications)
 	add("@every 30m", taskManager.SendBookingReminders)
+	// Empreinte bancaire (docs/reservation-empreinte.md §5.4, §9) : carte non
+	// enregistrée, prélèvements sans réponse, échéances.
+	add("@every 5m", taskManager.ExpireAwaitingGuarantees)
+	add("@every 10m", taskManager.ReconcileBookingGuarantees)
+	add("30 4 * * *", taskManager.ExpireBookingGuarantees)
 
 	// ── Commandes / paiements ────────────────────────────────────────────────
 	// Un job par tâche : SkipIfStillRunning protège chaque tâche

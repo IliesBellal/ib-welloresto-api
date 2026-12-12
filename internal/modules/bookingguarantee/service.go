@@ -46,6 +46,13 @@ type Service struct {
 	// reservationBaseURL : racine du site de réservation (SetReservationBaseURL).
 	reservationBaseURL string
 
+	// feeOrders : commande de frais (SetFeeOrders) ; mailer, brands, sms :
+	// e-mails et SMS au client (SetMessaging).
+	feeOrders FeeOrders
+	mailer    Mailer
+	brands    BrandResolver
+	sms       SMSSender
+
 	// now : horloge (remplacée dans les tests).
 	now func() time.Time
 

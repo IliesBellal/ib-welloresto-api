@@ -539,6 +539,15 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	)
 	stripeWebhookService.SetMerchantSMS(merchantSMSService)
 	stripeWebhookService.SetBrandResolver(merchantBrands)
+	// Empreinte bancaire des réservations (docs/reservation-empreinte.md) :
+	// commande de frais, e-mails et SMS au client, webhooks.
+	bookingGuaranteeService.SetFeeOrders(ordersLifeCycleService)
+	var bookingGuaranteeMailer bookingGuaranteeModule.Mailer
+	if m, ok := mailService.(bookingGuaranteeModule.Mailer); ok {
+		bookingGuaranteeMailer = m
+	}
+	bookingGuaranteeService.SetMessaging(bookingGuaranteeMailer, merchantBrands, merchantSMSService)
+	stripeWebhookService.SetBookingGuarantees(bookingGuaranteeService)
 	stripeWebhookService.SetScanNOrderBaseURL(cfg.ScanNOrder.SNORedirectBaseURL)
 	// Paiement par QR code de la caisse : page de retour du client, et client
 	// Stripe du webhook (frais du paiement, remboursement d'un trop-perçu).
@@ -932,6 +941,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	taskManager.UberEatsService = uberService
 	taskManager.ReviewRequests = reviewRequestsService
 	taskManager.LoyaltyMessages = loyaltyMessagesService
+	taskManager.BookingGuarantees = bookingGuaranteeService
 	// Alerte e-mail à l'équipe (docs/robustesse-alertes.md, A3).
 	taskManager.OpsAlerts = tasksPkg.OpsAlertsConfig{Recipients: cfg.App.OpsAlertRecipients(), Env: os.Getenv("ENV")}
 	if sender, ok := mailService.(tasksPkg.OpsAlertSender); ok {
@@ -2352,6 +2362,15 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 		r.Post("/create", bookingsH.CreateBooking)
 		r.Get("/{booking_id}", bookingsH.GetBooking)
+
+		// Empreinte bancaire (docs/reservation-empreinte.md §7.1) : aucune
+		// permission supplémentaire (D7).
+		r.Get("/guarantees", bookingGuaranteeH.List)
+		r.Get("/{booking_id}/guarantee", bookingGuaranteeH.Detail)
+		r.Post("/{booking_id}/guarantee/charge", bookingGuaranteeH.Charge)
+		r.Post("/{booking_id}/guarantee/payment-link", bookingGuaranteeH.PaymentLink)
+		r.Post("/{booking_id}/guarantee/release", bookingGuaranteeH.Release)
+		r.Post("/{booking_id}/guarantee/refund", bookingGuaranteeH.Refund)
 
 		r.Patch("/{booking_id}/accept", bookingsH.AcceptBooking)
 		r.Patch("/{booking_id}/deny", bookingsH.DenyBooking)

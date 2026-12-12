@@ -38,6 +38,9 @@ import (
 type StripeWebhookService struct {
 	// customerAccounts : règlements en ligne des comptes clients (optionnel).
 	customerAccounts CustomerAccountPayments
+	// bookingGuarantees : empreinte bancaire des réservations (optionnel,
+	// booking_guarantee.go).
+	bookingGuarantees BookingGuaranteeEvents
 
 	repo           Repository
 	stripeKey      string
@@ -233,6 +236,12 @@ func customerAccountEvent(data json.RawMessage) bool {
 }
 
 func (s *StripeWebhookService) dispatchEvent(ctx context.Context, event StripeEvent) error {
+	// Empreinte bancaire des réservations (booking_guarantee.go) : avant tout
+	// le reste, pour que les traitements ScanNOrder ne s'y appliquent jamais.
+	if handled, err := s.dispatchBookingGuarantee(ctx, event); handled {
+		return err
+	}
+
 	// Paiement par QR code de la caisse (pos_qr.go) : la session payée enregistre
 	// le paiement. Sa session expirée ne doit surtout pas refuser la commande
 	// (HandleCheckoutSessionCanceled) : la caisse l'a peut-être réglée autrement.

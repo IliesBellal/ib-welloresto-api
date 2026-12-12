@@ -535,6 +535,31 @@ func (b *BrevoMailer) SendLoyaltyMessage(to string, data mailer.LoyaltyMessageEm
 	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
 }
 
+// SendBookingGuaranteeCharged envoie au client le mail des frais prélevés sur
+// l'empreinte bancaire de sa réservation, ticket PDF joint
+// (docs/reservation-empreinte.md §8.4), de façon synchrone, et renvoie le
+// messageId Brevo.
+func (b *BrevoMailer) SendBookingGuaranteeCharged(to string, data mailer.BookingGuaranteeChargedData, attachment mailer.Attachment) (string, error) {
+	html, err := b.renderTemplate("booking_guarantee_charged.html", data)
+	if err != nil {
+		return "", fmt.Errorf("failed to render booking guarantee charged template: %w", err)
+	}
+	subject := data.FeeLabel + " — " + data.MerchantName
+	return b.sendEmailViaBrevoWithAttachmentsID(data.MerchantName, mailer.InvoiceEmail, to, subject, html, []mailer.Attachment{attachment})
+}
+
+// SendBookingGuaranteePaymentLink envoie au client le lien de paiement des
+// frais de sa réservation (docs/reservation-empreinte.md §7.3), de façon
+// synchrone, et renvoie le messageId Brevo.
+func (b *BrevoMailer) SendBookingGuaranteePaymentLink(to string, data mailer.BookingGuaranteePaymentLinkData) (string, error) {
+	html, err := b.renderTemplate("booking_guarantee_payment_link.html", data)
+	if err != nil {
+		return "", fmt.Errorf("failed to render booking guarantee payment link template: %w", err)
+	}
+	subject := data.FeeLabel + " à régler — " + data.MerchantName
+	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
+}
+
 // renderTemplate parses and executes a template using the mailer package's embedded templates
 func (b *BrevoMailer) renderTemplate(templateName string, data interface{}) (string, error) {
 	// Use the helper function from the mailer package which has access to the embedded FS

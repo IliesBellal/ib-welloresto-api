@@ -18,7 +18,7 @@ import (
 
 // ErrChargeInProgress : un prélèvement ou un lien de paiement est en cours.
 var ErrChargeInProgress = newError(http.StatusConflict, "guarantee_charge_in_progress",
-	"Un prélèvement est en cours sur cette empreinte. Réessayez dans quelques minutes.")
+	"Un prélèvement ou un lien de paiement est en cours sur cette empreinte. Réessayez dans quelques minutes.")
 
 // releasable : statuts dont la carte peut être libérée.
 var releasable = []string{StatusActive, StatusChargeFailed, StatusRequiresAction}
@@ -61,7 +61,7 @@ func (s *Service) SyncBooking(ctx context.Context, merchantID, bookingID, source
 	if reason == "" {
 		return
 	}
-	if _, err := s.release(ctx, g, reason, source, actor); err != nil {
+	if _, err := s.release(ctx, g, reason, source, actor, ""); err != nil {
 		s.log.Warn("booking guarantee: release failed, retried by the task",
 			zap.String("booking_id", bookingID), zap.String("reason", reason), zap.Error(err))
 	}
@@ -89,8 +89,9 @@ func (s *Service) followBooking(ctx context.Context, g *Guarantee, b BookingInfo
 }
 
 // release libère la carte. Faux si l'empreinte n'était pas libérable (déjà
-// libérée, prélevée...). Erreur : Stripe n'a pas répondu, rien n'a changé.
-func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, actor string) (bool, error) {
+// libérée, prélevée, lien payé entre-temps...). Erreur : Stripe n'a pas
+// répondu, rien n'a changé. note : texte libre du personnel, dans l'événement.
+func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, actor, note string) (bool, error) {
 	var ok bool
 	var err error
 	switch g.Status {
@@ -107,8 +108,12 @@ func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, act
 		ok, err = s.repo.Transition(ctx, g.ID, []string{StatusAwaiting}, StatusReleased,
 			set{"released_at", s.now()}, set{"released_reason", reason})
 	case StatusActive, StatusChargeFailed, StatusRequiresAction:
-		if err := s.closePaymentLinks(ctx, g); err != nil {
+		paid, err := s.closePaymentLinks(ctx, g)
+		if err != nil {
 			return false, err
+		}
+		if paid {
+			return false, nil
 		}
 		if err := s.stripe.DetachGuaranteeCard(ctx, g.StripeAccountID, g.PaymentMethodID); err != nil {
 			return false, err
@@ -121,8 +126,11 @@ func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, act
 	if err != nil || !ok {
 		return ok, err
 	}
-	s.logEvent(ctx, g.MerchantID, g.BookingID, bookingevents.TypeGuaranteeReleased, source, actor,
-		map[string]any{"reason": reason})
+	md := map[string]any{"reason": reason}
+	if note != "" {
+		md["note"] = note
+	}
+	s.logEvent(ctx, g.MerchantID, g.BookingID, bookingevents.TypeGuaranteeReleased, source, actor, md)
 	if s.bookings != nil {
 		s.bookings.NotifyBookingChanged(g.MerchantID, g.BookingID)
 	}
@@ -130,32 +138,40 @@ func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, act
 }
 
 // closePaymentLinks ferme les liens de paiement encore ouverts d'une
-// empreinte avant de libérer sa carte. Un lien déjà payé :
-// ErrChargeInProgress (le webhook enregistre le paiement).
-func (s *Service) closePaymentLinks(ctx context.Context, g *Guarantee) error {
+// empreinte avant de libérer sa carte. Un lien déjà payé est enregistré
+// (finalizeSucceeded) et paid est vrai : la carte n'est alors pas libérée.
+func (s *Service) closePaymentLinks(ctx context.Context, g *Guarantee) (paid bool, err error) {
 	attempts, err := s.repo.Attempts(ctx, g.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	for _, a := range attempts {
+	for i := range attempts {
+		a := &attempts[i]
 		if a.Kind != KindPaymentLink || a.Status != AttemptPending || a.CheckoutSessionID == "" {
 			continue
 		}
 		state, err := s.stripe.GetGuaranteePaymentLink(ctx, g.StripeAccountID, a.CheckoutSessionID)
 		if err != nil {
-			return err
-		}
-		if state.Paid {
-			return ErrChargeInProgress
+			return false, err
 		}
 		if state.SessionStatus == "open" {
 			if err := s.stripe.ExpireCheckoutSession(ctx, g.StripeAccountID, a.CheckoutSessionID); err != nil {
-				return err
+				return false, err
+			}
+			// Payé juste avant la fermeture : relu.
+			if state, err = s.stripe.GetGuaranteePaymentLink(ctx, g.StripeAccountID, a.CheckoutSessionID); err != nil {
+				return false, err
 			}
 		}
+		if state.Paid {
+			if _, err := s.finalizeSucceeded(ctx, g, a, state.PaymentIntentID, SourceSystem); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if _, err := s.repo.FinishAttempt(ctx, a.ID, []string{AttemptPending}, AttemptCanceled, "", "lien fermé à la libération de la carte"); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return false, nil
 }

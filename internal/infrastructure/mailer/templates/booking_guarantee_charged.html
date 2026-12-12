@@ -1,0 +1,19 @@
+{{/* Frais prélevés sur l'empreinte bancaire d'une réservation (absence ou
+annulation tardive), ticket PDF en pièce jointe (docs/reservation-empreinte.md
+§8.4). */}}
+{{ template "doc_start" (dict "Title" .FeeLabel "Pre" (printf "%s : %s prélevés" .FeeLabel .Amount)) }}
+{{ template "head_merchant" .Brand }}
+{{ template "hero" (dict "Tone" "mut" "Pill" "Prélèvement" "Title" .FeeLabel "Sub" (printf "Réservation chez %s" .MerchantName)) }}
+{{ template "figure" (dict "Label" "Montant prélevé" "Value" .Amount) }}
+{{ template "facts_start" }}
+    {{ template "fact" (dict "K" "Réservation" "V" (printf "%s à %s" .DateLabel .TimeLabel) "First" true) }}
+    {{ if .Card }}{{ template "fact" (dict "K" "Carte" "V" .Card) }}{{ end }}
+    {{ if .ReceiptNumber }}{{ template "fact" (dict "K" "Ticket" "V" .ReceiptNumber) }}{{ end }}
+{{ template "facts_end" }}
+{{ template "p_open" }}{{ if .CustomerName }}Bonjour {{ .CustomerName }},{{ else }}Bonjour,{{ end }}<br>
+conformément aux conditions acceptées lors de votre réservation, <strong style="color:#050817;">{{ .MerchantName }}</strong> a prélevé ces frais sur la carte enregistrée. Le ticket est en pièce jointe (PDF).{{ template "p_close" }}
+{{ if .PolicyText }}{{ template "note" (printf "Conditions acceptées : %s" .PolicyText) }}{{ end }}
+{{ template "p_open" }}Une question ? Contactez directement l'établissement.{{ template "p_close" }}
+{{ template "sign" (dict "Hello" "Cordialement," "Name" .Brand.Name) }}
+{{ template "foot_merchant" (dict "Brand" .Brand "Mail" "booking_guarantee_charged") }}
+{{ template "doc_end" }}

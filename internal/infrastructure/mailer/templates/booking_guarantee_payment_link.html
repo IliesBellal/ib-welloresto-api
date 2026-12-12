@@ -1,0 +1,17 @@
+{{/* Lien de paiement des frais d'une réservation, quand la banque du client
+demande une validation (docs/reservation-empreinte.md §7.3). Le lien vit 24 h. */}}
+{{ template "doc_start" (dict "Title" .FeeLabel "Pre" (printf "%s : %s à régler" .FeeLabel .Amount)) }}
+{{ template "head_merchant" .Brand }}
+{{ template "hero" (dict "Tone" "warn" "Pill" "Paiement à valider" "Title" .FeeLabel "Sub" (printf "Réservation chez %s" .MerchantName)) }}
+{{ template "figure" (dict "Label" "Montant à régler" "Value" .Amount) }}
+{{ template "facts_start" }}
+    {{ template "fact" (dict "K" "Réservation" "V" (printf "%s à %s" .DateLabel .TimeLabel) "First" true) }}
+    {{ if .ExpiresLabel }}{{ template "fact" (dict "K" "Lien valable jusqu'au" "V" .ExpiresLabel) }}{{ end }}
+{{ template "facts_end" }}
+{{ template "p_open" }}{{ if .CustomerName }}Bonjour {{ .CustomerName }},{{ else }}Bonjour,{{ end }}<br>
+conformément aux conditions acceptées lors de votre réservation, <strong style="color:#050817;">{{ .MerchantName }}</strong> vous demande de régler ces frais. Votre banque demande une validation : utilisez le bouton ci-dessous.{{ template "p_close" }}
+{{ template "button" (dict "URL" .PaymentURL "Label" "Régler les frais" "Color" .Brand.Color "TextColor" .Brand.TextColor) }}
+{{ if .PolicyText }}{{ template "note" (printf "Conditions acceptées : %s" .PolicyText) }}{{ end }}
+{{ template "sign" (dict "Hello" "Cordialement," "Name" .Brand.Name) }}
+{{ template "foot_merchant" (dict "Brand" .Brand "Mail" "booking_guarantee_payment_link") }}
+{{ template "doc_end" }}

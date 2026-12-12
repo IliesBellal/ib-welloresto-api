@@ -41,6 +41,17 @@ func templateFixtures() map[string]interface{} {
 			ReceiptURL: "https://pay.stripe.com/receipts/abc",
 		},
 		"invoice_email.html": InvoiceEmailData{Brand: brand, MerchantName: brand.Name, CustomerName: "Camille", ReceiptNumber: "F-2026-0042", OrderNumber: "1042"},
+		"booking_guarantee_charged.html": BookingGuaranteeChargedData{
+			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille", FeeLabel: "Frais de non-présentation",
+			Amount: "40,00 €", DateLabel: "samedi 7 novembre 2026", TimeLabel: "20:00", Card: "Visa •••• 4242",
+			PolicyText:    "En cas d'absence ou d'annulation moins de 24 h avant, des frais de 10,00 € par personne pourront être prélevés.",
+			ReceiptNumber: "T-2026-0042",
+		},
+		"booking_guarantee_payment_link.html": BookingGuaranteePaymentLinkData{
+			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille", FeeLabel: "Frais de non-présentation",
+			Amount: "40,00 €", DateLabel: "samedi 7 novembre 2026", TimeLabel: "20:00",
+			PaymentURL: "https://checkout.stripe.com/c/pay/cs_test_abc", ExpiresLabel: "08/11/2026 à 20:00",
+		},
 		"review_request.html": ReviewRequestEmailData{
 			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille",
 			ReviewURL:      "https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4",
@@ -265,6 +276,7 @@ func TestClientFooterAndNoLegacyFrame(t *testing.T) {
 		"booking_cancellation.html", "booking_reconfirmation.html", "booking_post_visit.html",
 		"waitlist_available.html", "scannorder_payout.html", "customer_refund.html",
 		"invoice_email.html", "planning_week_published.html", "review_request.html",
+		"booking_guarantee_charged.html", "booking_guarantee_payment_link.html",
 	}
 	for _, name := range clientMails {
 		html, err := RenderTemplate(name, fixtures[name])
