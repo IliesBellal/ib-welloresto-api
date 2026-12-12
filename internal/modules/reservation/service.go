@@ -26,6 +26,7 @@ type ReservationService interface {
 	CancelReservation(ctx context.Context, qr string, bookingNumber string) GenericResponse
 	GuaranteeStatus(ctx context.Context, qr, bookingNumber string) (GuaranteeStatusResponse, int)
 	RetryGuarantee(ctx context.Context, qr, bookingNumber string) (GuaranteeRetryResponse, int)
+	GuaranteePayment(ctx context.Context, qr, bookingNumber string) (GuaranteePaymentResponse, int)
 	SetGuarantee(g Guarantee)
 	JoinWaitlist(ctx context.Context, qr string, req WaitlistJoinRequest) WaitlistPublicResponse
 	GetWaitlistStatus(ctx context.Context, qr string, token string) WaitlistPublicResponse

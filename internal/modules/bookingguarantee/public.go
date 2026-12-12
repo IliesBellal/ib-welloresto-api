@@ -182,6 +182,16 @@ type PublicView struct {
 	CardBrand                string `json:"card_brand,omitempty"`
 	CardLast4                string `json:"card_last4,omitempty"`
 	LateCancellationFeeCents int    `json:"late_cancellation_fee_cents"`
+	// PaymentDue : frais à régler par un lien de paiement envoyé par le
+	// restaurant (page de la réservation : bouton « Régler les frais »).
+	PaymentDue *PaymentDue `json:"payment_due,omitempty"`
+}
+
+// PaymentDue : lien de paiement en attente.
+type PaymentDue struct {
+	AmountCents int       `json:"amount_cents"`
+	FeeLabel    string    `json:"fee_label"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 // CheckoutStart : issue de l'ouverture de l'enregistrement de carte.
@@ -502,7 +512,80 @@ func (s *Service) PublicView(ctx context.Context, merchantID, bookingID string) 
 	if b, err := s.repo.Booking(ctx, merchantID, bookingID); err == nil && s.isLate(g, b, s.now()) {
 		v.LateCancellationFeeCents = g.MaxAmountCents()
 	}
+	if a := s.pendingLink(ctx, g); a != nil {
+		v.PaymentDue = &PaymentDue{AmountCents: a.AmountCents, FeeLabel: a.FeeLabel, ExpiresAt: a.CreatedAt.Add(PaymentLinkLifetime)}
+	}
 	return v
+}
+
+// pendingLink : lien de paiement en attente et encore valable (nil sinon).
+func (s *Service) pendingLink(ctx context.Context, g *Guarantee) *Attempt {
+	if g.Status != StatusRequiresAction && g.Status != StatusChargeFailed {
+		return nil
+	}
+	attempts, err := s.repo.Attempts(ctx, g.ID)
+	if err != nil {
+		return nil
+	}
+	for i := range attempts {
+		a := &attempts[i]
+		if a.Kind == KindPaymentLink && a.Status == AttemptPending && a.CheckoutSessionID != "" &&
+			s.now().Before(a.CreatedAt.Add(PaymentLinkLifetime)) {
+			return a
+		}
+	}
+	return nil
+}
+
+// Refus de la page de paiement.
+var (
+	ErrNoPaymentDue = newError(http.StatusNotFound, "guarantee_no_payment_due",
+		"Aucun paiement n'est en attente pour cette réservation.")
+	ErrAlreadyPaid = newError(http.StatusConflict, "guarantee_already_paid",
+		"Ces frais ont déjà été réglés. Merci.")
+)
+
+// PaymentURL : adresse de la page de paiement Stripe du lien en attente (lien
+// court du SMS : la page de la réservation l'ouvre au clic). Un lien déjà payé
+// est enregistré ; un lien expiré est fermé.
+func (s *Service) PaymentURL(ctx context.Context, merchantID, bookingID string) (string, error) {
+	if s.stripe == nil {
+		return "", ErrUnavailable
+	}
+	g, err := s.repo.ByBooking(ctx, merchantID, bookingID)
+	if err != nil {
+		return "", err
+	}
+	if g == nil {
+		return "", ErrNoPaymentDue
+	}
+	if g.Status == StatusCharged || g.Status == StatusRefunded || g.Status == StatusDisputed {
+		return "", ErrAlreadyPaid
+	}
+	a := s.pendingLink(ctx, g)
+	if a == nil {
+		return "", ErrNoPaymentDue
+	}
+	state, err := s.stripe.GetGuaranteePaymentLink(ctx, g.StripeAccountID, a.CheckoutSessionID)
+	if err != nil {
+		return "", ErrStripeUnavailable
+	}
+	switch {
+	case state.Paid:
+		if _, err := s.finalizeSucceeded(ctx, g, a, state.PaymentIntentID, SourceSystem); err != nil {
+			s.log.Warn("booking guarantee: paid link not finalized", zap.Int64("attempt_id", a.ID), zap.Error(err))
+		}
+		return "", ErrAlreadyPaid
+	case state.SessionStatus == "expired":
+		if _, err := s.repo.FinishAttempt(ctx, a.ID, []string{AttemptPending}, AttemptCanceled, "", "lien expiré"); err != nil {
+			s.log.Warn("booking guarantee: expired link not closed", zap.Int64("attempt_id", a.ID), zap.Error(err))
+		}
+		return "", ErrNoPaymentDue
+	case state.SessionStatus != "open" || state.URL == "":
+		// Paiement en cours de traitement chez Stripe : le webhook conclura.
+		return "", ErrNoPaymentDue
+	}
+	return state.URL, nil
 }
 
 // isLate : annuler maintenant serait une annulation tardive (frais

@@ -9,7 +9,9 @@ Partie 2 de `docs/reservation-empreinte.md` (§17) : Stripe, réglages, parcours
 - **Frais Stripe** relus par la tâche (absents juste après le prélèvement).
 - Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (4 h 30). Aucune nouvelle variable d'environnement.
 
-Statut : commité et poussé sur staging. Tests Postgres du module (7) et vérification en mode test Stripe sur le compte de démonstration passés le 2026-12-12. Point ouvert : longueur du SMS du lien de paiement (§17.4).
+Statut : commité et poussé sur staging. Tests Postgres du module (7) et vérification en mode test Stripe sur le compte de démonstration passés le 2026-12-12.
+
+**SMS du lien de paiement, lien court** (décision d'Ilies, 2026-12-12) : le SMS porte l'adresse de la page de la réservation au lieu de celle de Stripe, trop longue (plusieurs SMS facturés). La page affiche les frais dus (`payment_due`) et ouvre la page Stripe par `GET /rsv/{slug}/booking/{n}/guarantee/payment`. L'e-mail garde le bouton direct vers Stripe. Test Postgres `TestGuaranteePaymentLinkSMS_Postgres` passé sur staging.
 
 ### TVA des frais de livraison : taux le plus élevé de la commande (2026-12-12)
 

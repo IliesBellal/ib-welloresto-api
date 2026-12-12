@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -118,8 +119,9 @@ func (f *fakeStripe) CreateGuaranteePaymentLink(context.Context, stripeclient.Gu
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := f.next("cs_link")
-	f.links[id] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "open"}
-	return id, "https://checkout.stripe.com/c/pay/" + id, nil
+	url := "https://checkout.stripe.com/c/pay/" + id
+	f.links[id] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "open", URL: url}
+	return id, url, nil
 }
 func (f *fakeStripe) GetGuaranteePaymentLink(_ context.Context, _, id string) (stripeclient.GuaranteePaymentLinkState, error) {
 	f.mu.Lock()
@@ -384,6 +386,18 @@ func wantCode(t *testing.T, err error, code string) {
 	}
 }
 
+type fakeSMS struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (f *fakeSMS) Send(_ context.Context, _, _, _, msg string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, msg)
+	return "sms-itest", nil
+}
+
 // --- Tests -----------------------------------------------------------------------
 
 // Prélèvement réussi : commande de frais, e-mail avec ticket ; le webhook du
@@ -591,6 +605,69 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 	}
 	if e.orders.created != 1 || len(e.mail.charged) != 1 {
 		t.Fatalf("commandes %d, e-mails %d ; want 1, 1", e.orders.created, len(e.mail.charged))
+	}
+}
+
+// Lien par SMS : lien court vers la page de la réservation, qui affiche les
+// frais dus et ouvre la page de paiement Stripe (§17.4).
+func TestGuaranteePaymentLinkSMS_Postgres(t *testing.T) {
+	e := newItestEnv(t)
+	sms := &fakeSMS{}
+	e.svc.SetMessaging(e.mail, nil, sms)
+	bookingID, g := e.newBooking("no_show", StatusChargeFailed, time.Now().Add(-20*time.Hour))
+	var number string
+	if err := e.db.QueryRowContext(e.ctx, `SELECT booking_number FROM bookings WHERE booking_id = $1::int`, bookingID).Scan(&number); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.PaymentURL(e.ctx, e.merchantID, bookingID); err == nil {
+		t.Fatal("adresse de paiement sans lien envoyé")
+	}
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelSMS}); err != nil {
+		t.Fatal(err)
+	}
+	short := "https://reservation.welloresto.fr/restaurant/itest-empreinte/booking/" + number + "?guarantee=pay"
+	if len(sms.sent) != 1 || !strings.HasSuffix(sms.sent[0], short) || strings.Contains(sms.sent[0], "checkout.stripe.com") {
+		t.Fatalf("SMS %q, want lien %s", sms.sent, short)
+	}
+	v := e.svc.PublicView(e.ctx, e.merchantID, bookingID)
+	if v == nil || v.PaymentDue == nil || v.PaymentDue.AmountCents != 2500 || v.PaymentDue.FeeLabel == "" {
+		t.Fatalf("vue publique %+v", v)
+	}
+	url, err := e.svc.PaymentURL(e.ctx, e.merchantID, bookingID)
+	if err != nil || !strings.HasPrefix(url, "https://checkout.stripe.com/") {
+		t.Fatalf("adresse de paiement %q, %v", url, err)
+	}
+
+	// Payé, webhook pas encore reçu : enregistré à la lecture.
+	var sessionID string
+	if err := e.db.QueryRowContext(e.ctx, `SELECT checkout_session_id FROM booking_guarantee_attempts
+		WHERE guarantee_id = $1 AND kind = 'payment_link' AND status = 'pending'`, g.ID).Scan(&sessionID); err != nil {
+		t.Fatal(err)
+	}
+	e.stripe.links[sessionID] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "complete", Paid: true, PaymentIntentID: "pi_itest_sms_" + bookingID}
+	_, err = e.svc.PaymentURL(e.ctx, e.merchantID, bookingID)
+	wantCode(t, err, "guarantee_already_paid")
+	if g := e.guarantee(bookingID); g.Status != StatusCharged {
+		t.Fatalf("empreinte %s, want charged", g.Status)
+	}
+	if v := e.svc.PublicView(e.ctx, e.merchantID, bookingID); v != nil && v.PaymentDue != nil {
+		t.Fatalf("frais encore dus après paiement : %+v", v.PaymentDue)
+	}
+
+	// Lien expiré chez Stripe : fermé, plus rien à régler.
+	other, og := e.newBooking("no_show", StatusChargeFailed, time.Now().Add(-20*time.Hour))
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: other, AmountCents: 1000, Channel: ChannelSMS}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRowContext(e.ctx, `SELECT checkout_session_id FROM booking_guarantee_attempts
+		WHERE guarantee_id = $1 AND kind = 'payment_link' AND status = 'pending'`, og.ID).Scan(&sessionID); err != nil {
+		t.Fatal(err)
+	}
+	e.stripe.links[sessionID] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "expired"}
+	_, err = e.svc.PaymentURL(e.ctx, e.merchantID, other)
+	wantCode(t, err, "guarantee_no_payment_due")
+	if n := e.count(`SELECT count(*) FROM booking_guarantee_attempts WHERE guarantee_id = $1 AND status = 'canceled'`, og.ID); n != 1 {
+		t.Fatalf("tentatives annulées %d, want 1", n)
 	}
 }
 

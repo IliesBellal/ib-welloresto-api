@@ -694,8 +694,14 @@ func (s *Service) SendPaymentLink(ctx context.Context, in PaymentLinkInput) (*Pa
 			PolicyText:   g.PolicyText,
 		})
 	case ChannelSMS:
+		// Lien court : la page de la réservation, qui ouvre la page de
+		// paiement (l'adresse Stripe compterait pour plusieurs SMS).
+		link := url
+		if b.MerchantSlug != "" {
+			link = page + "?guarantee=pay"
+		}
 		text := fmt.Sprintf("%s : %s de %s pour votre réservation du %s. Réglez-les ici (lien valable 24 h) : %s",
-			b.MerchantName, lowerFirst(a.FeeLabel), amount, start.Format("02/01"), url)
+			b.MerchantName, lowerFirst(a.FeeLabel), amount, start.Format("02/01"), link)
 		_, err = s.sms.Send(ctx, g.MerchantID, smsSenderName, phone, text)
 	}
 	if err != nil {

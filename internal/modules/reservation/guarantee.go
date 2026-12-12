@@ -22,6 +22,7 @@ type Guarantee interface {
 	PublicView(ctx context.Context, merchantID, bookingID string) *bookingguarantee.PublicView
 	PublicStatus(ctx context.Context, merchantID, bookingID string) (*bookingguarantee.PublicStatus, error)
 	Retry(ctx context.Context, in bookingguarantee.StartInput) (*bookingguarantee.PublicView, error)
+	PaymentURL(ctx context.Context, merchantID, bookingID string) (string, error)
 	CancellationIsLate(ctx context.Context, merchantID, bookingID string) bool
 	AfterPublicCancel(ctx context.Context, merchantID, bookingID string, late bool)
 	SyncBookingAsync(merchantID, bookingID, source, actor string)
@@ -105,6 +106,29 @@ func (s *reservationService) RetryGuarantee(ctx context.Context, qr, bookingNumb
 	return GuaranteeRetryResponse{Status: "1", Guarantee: view}, http.StatusOK
 }
 
+// GuaranteePaymentResponse : réponse de GET /rsv/{slug}/booking/{n}/guarantee/payment.
+type GuaranteePaymentResponse struct {
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// GuaranteePayment : adresse de la page de paiement des frais demandés par le
+// restaurant (lien court envoyé par SMS).
+func (s *reservationService) GuaranteePayment(ctx context.Context, qr, bookingNumber string) (GuaranteePaymentResponse, int) {
+	merchant, stored, err := s.guaranteeBooking(ctx, qr, bookingNumber)
+	if err != nil {
+		return GuaranteePaymentResponse{Status: "0", Error: "Booking not found"}, http.StatusNotFound
+	}
+	url, err := s.guarantee.PaymentURL(ctx, merchant.MerchantID, stored.BookingID)
+	if err != nil {
+		return guaranteeErrorResponse[GuaranteePaymentResponse](err, func(code, msg string) GuaranteePaymentResponse {
+			return GuaranteePaymentResponse{Status: code, Error: msg}
+		})
+	}
+	return GuaranteePaymentResponse{Status: "1", URL: url}, http.StatusOK
+}
+
 // guaranteeErrorResponse : refus du module (code et statut HTTP) ou erreur
 // technique (500).
 func guaranteeErrorResponse[T any](err error, build func(code, msg string) T) (T, int) {
@@ -127,6 +151,12 @@ func (s *reservationService) guaranteeSyncAfterPublicUpdate(merchantID, bookingI
 func (h *ReservationHandler) HandleGuaranteeStatus(w http.ResponseWriter, r *http.Request) {
 	resp, status := h.svc.GuaranteeStatus(r.Context(), chi.URLParam(r, "slug"), chi.URLParam(r, "booking_id"))
 	models.SendJSON(w, status, "rsv", "guarantee.status", resp)
+}
+
+// HandleGuaranteePayment : GET /rsv/{slug}/booking/{booking_id}/guarantee/payment.
+func (h *ReservationHandler) HandleGuaranteePayment(w http.ResponseWriter, r *http.Request) {
+	resp, status := h.svc.GuaranteePayment(r.Context(), chi.URLParam(r, "slug"), chi.URLParam(r, "booking_id"))
+	models.SendJSON(w, status, "rsv", "guarantee.payment", resp)
 }
 
 // HandleGuaranteeRetry : POST /rsv/{slug}/booking/{booking_id}/guarantee/retry.

@@ -2407,6 +2407,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Delete("/booking/{booking_id}/cancel", reservationHandler.HandleCancelReservation)
 			r.Post("/booking/{booking_id}/update", reservationHandler.HandleUpdateReservation)
 			r.Post("/booking/{booking_id}/guarantee/retry", reservationHandler.HandleGuaranteeRetry)
+			// Lien court du SMS « frais à régler » : adresse de la page de
+			// paiement Stripe (lue chez Stripe, §17.4).
+			r.Get("/booking/{booking_id}/guarantee/payment", reservationHandler.HandleGuaranteePayment)
 
 			// Liste d'attente (public, token = id d'entrée)
 			r.Post("/waitlist", reservationHandler.HandleJoinWaitlist)

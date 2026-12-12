@@ -367,6 +367,7 @@ type GuaranteePaymentLinkState struct {
 	SessionStatus   string // open, complete, expired
 	Paid            bool
 	PaymentIntentID string
+	URL             string // page de paiement, tant que la session est ouverte
 }
 
 // GetGuaranteePaymentLink relit une session de lien de paiement.
@@ -383,6 +384,7 @@ func (c *StripeManager) GetGuaranteePaymentLink(ctx context.Context, accountID, 
 	st := GuaranteePaymentLinkState{
 		SessionStatus: string(session.Status),
 		Paid:          session.PaymentStatus == stripe.CheckoutSessionPaymentStatusPaid,
+		URL:           session.URL,
 	}
 	if session.PaymentIntent != nil {
 		st.PaymentIntentID = session.PaymentIntent.ID
