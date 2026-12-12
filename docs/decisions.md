@@ -9,7 +9,7 @@ Choix faits en codant (§12.2 de la fiche) :
 - `frais.csv` a des colonnes en français, comme le reste de l'archive ;
 - la garde de total de la caisse compte les frais, ce qui bloque une modification qui ramènerait une commande de non-présentation à 0. Le refus côté API est laissé au lot D (Q4 de la fiche).
 
-Statut : commité et poussé sur staging (API, back-office) ; caisse non commitée (déployée par Ilies). Migration 238 à jouer sur staging ; tests Postgres passés sans la table (ancien comportement), ceux avec une ligne de frais attendent la migration.
+Statut : commité et poussé sur staging (API, back-office) ; caisse non commitée (déployée par Ilies). Migration 238 jouée sur staging le 2026-12-12 ; tests Postgres passés sans la table (ancien comportement) puis avec la table (détail : `docs/lignes-de-frais.md` §12.3). Déploiement vérifié sur staging avant la migration : commandes renvoyées avec `fees`, alerte `order_fees_table_missing` enregistrée.
 
 ### Lot B du plan réservation codé — client de la réservation sur la commande, demande d'avis pour la réservation (2026-12-11)
 

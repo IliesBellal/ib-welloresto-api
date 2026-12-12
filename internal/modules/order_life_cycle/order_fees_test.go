@@ -46,7 +46,8 @@ func TestValidateServerOrderFee(t *testing.T) {
 }
 
 func TestInsertOrderFee(t *testing.T) {
-	lockQuery := `SELECT COALESCE\(state, ''\) FROM orders\s+WHERE order_id = \? AND merchant_id = \?\s+FOR UPDATE`
+	// ? ou $n : la requête est réécrite pour Postgres quand DB_DIALECT=postgres.
+	lockQuery := `SELECT COALESCE\(state, ''\) FROM orders\s+WHERE order_id = (\?|\$1) AND merchant_id = (\?|\$2)\s+FOR UPDATE`
 
 	t.Run("commande ouverte : ligne insérée", func(t *testing.T) {
 		db, mock, _ := sqlmock.New()

@@ -49,8 +49,8 @@ func TestOrderVATLinesOrderFees_Postgres(t *testing.T) {
 	day := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
 	var orderID int64
 	if err := db.QueryRowContext(ctx, `
-		INSERT INTO orders (merchant_id, order_num, brand, brand_status, state, order_type, order_source, price, TVA, HT, delivery_fees, created_by, creation_date)
-		VALUES ($1, 1, 'WELLO_RESTO', 'CLOSED', 'CLOSED', 'IN', 'RESERVATION', 3000, 273, 2727, 0, 'RESERVATION', $2) RETURNING order_id`,
+		INSERT INTO orders (merchant_id, order_num, brand, brand_status, state, order_type, price, TVA, HT, delivery_fees, created_by, creation_date)
+		VALUES ($1, 1, 'WELLO_RESTO', 'CLOSED', 'CLOSED', 'IN', 3000, 273, 2727, 0, 'RESERVATION', $2) RETURNING order_id`,
 		merchantID, day).Scan(&orderID); err != nil {
 		t.Fatalf("seed order: %v", err)
 	}

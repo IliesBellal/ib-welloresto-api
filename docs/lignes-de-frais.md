@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Remplacer le champ unique `orders.delivery_fees` par des **lignes de frais** (table `order_fees`), chacune avec son libellé, son montant et son taux de TVA |
-| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0). **C1 codé le 2026-12-11** (API, caisse, back-office ; choix faits en codant : §12) ; migration 238 à jouer sur staging pour finir les tests de C1. C2 à faire |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11. Livré en deux parties, C1 puis C2 (§0). **C1 codé le 2026-12-11** (API, caisse, back-office ; choix faits en codant : §12) ; migration 238 jouée sur staging le 2026-12-12, tests de C1 passés avec la table. C2 à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot C) |
 | **Dépôts touchés** | `ib-welloresto-api` (l'essentiel), `wello_resto_flutter` et `wello-back-office` (affichage, facultatif dans ce lot) |
 | **Bloque** | Lot D (empreinte), qui n'a besoin que de C1 : la dernière étape du prélèvement crée une commande avec une ligne de frais `no_show` |
@@ -401,7 +401,7 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 - [x] Archive : `frais.csv` facultatif, `verify.go` (inchangé, déjà générique), `notice.go`.
 - [x] Tolérance à la table absente.
 - [x] Fronts (§10), avant la mise en service du lot D.
-- [ ] Tests §8 de C1 : écrits ; passés sans la table (anciens chemins, test 8) ; les assertions avec la table attendent la migration 238 sur staging.
+- [x] Tests §8 de C1 : passés sans la table (anciens chemins, test 8) le 2026-12-11, puis avec la table sur staging le 2026-12-12 (§12.3).
 - [x] `docs/decisions.md` : une entrée datée du jour du code.
 
 **C2**
@@ -455,3 +455,5 @@ Rien n'est cassé si les fronts ne bougent pas (`delivery_fees` reste). Pour qu'
 
 - Unitaires (sans base) : `orderfees/available_test.go`, `receipt/sale_lines_fees_test.go`, `fiscal/order_fees_payload_test.go`, `order_life_cycle/order_fees_test.go`, cas ajoutés dans `order_consistency_test.go`, `invoice_pdf_test.go` et `fiscalarchive/text_test.go`. Caisse : `test/models/order_fees_test.dart` (lecture, garde de total, ticket, ticket figé). Back-office : `src/lib/orderFees.test.ts`.
 - Postgres (`-tags postgres_integration`) : `orderfees/readers_postgres_integration_test.go` (tous les lecteurs, avant et avec une ligne `no_show` ; écriture ; ticket réel ; archive ; ligne sans taux), `cash_registers/order_fees_postgres_integration_test.go`, `pos/accounting/order_fees_postgres_integration_test.go`, `order_life_cycle/order_fees_postgres_integration_test.go`. Sans la table, ils vérifient l'ancien comportement (test 8) puis s'arrêtent (`SKIP`) ; avec la table, ils comparent chaque lecteur avant et après l'ajout d'une ligne.
+- **2026-12-12, migration 238 jouée sur staging** : les quatre tests passent avec la table, ainsi que les suites Postgres complètes des paquets touchés (`orderfees`, `cash_registers`, `pos`, `pos/accounting`, `receipt`, `fiscal`, `fiscalarchive`, `orders`, `analytics`, `order_life_cycle`), hors échecs antérieurs au lot : les 19 scénarios du cycle de vie connus (A1–A15, `docs/tests-cycle-de-vie-commande.md`), `analytics.TestGetRevenueTotalsThreePeriods_Postgres` (dépend de la date), `orders.TestGetDiscounts_SQLFilters` et `order_life_cycle.TestSendInvoiceByEmail_NewEmail_CreatesCustomer` (tests sans base qui attendent les `?` de MySQL et échouent dès que `DB_DIALECT=postgres`, déjà avant le lot A).
+- Corrigé dans les tests en les faisant tourner avec la table (le code n'a pas bougé) : identifiant de registre numérique (`RegisterOrdersSQL` le convertit en entier) ; pas d'`order_source = 'RESERVATION'` avant la migration du lot D qui l'autorise ; ventilation du Z comparée sans ses lignes vides (les tests d'analyses, joués en même temps, créent des catégories affichées) ; requête attendue de `TestInsertOrderFee` acceptant `?` et `$n`.

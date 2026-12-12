@@ -22,7 +22,9 @@ func TestRegisterVATOrderFees_Postgres(t *testing.T) {
 		t.Skip("table order_fees absente (migration 238)")
 	}
 
-	const siret, register = "siret-itest-reg-fees", "ITFEES1"
+	// Identifiant de registre numérique, comme en vrai (RegisterOrdersSQL le
+	// convertit en entier), hors de la plage des registres de staging.
+	const siret, register = "siret-itest-reg-fees", "99999951"
 	cleanupFor := func(mid string) {
 		for _, q := range []string{
 			`DELETE FROM orders WHERE merchant_id = $1`,
@@ -71,7 +73,9 @@ func TestRegisterVATOrderFees_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(old, same) {
+	// Lignes vides écartées : les tests d'analyses, joués en même temps sur la
+	// même base, créent et suppriment des catégories affichées au rapport.
+	if !reflect.DeepEqual(soldRegisterVAT(old), soldRegisterVAT(same)) {
 		t.Fatalf("sans frais, le Z change :\n%+v\n%+v", old, same)
 	}
 
@@ -94,4 +98,15 @@ func TestRegisterVATOrderFees_Postgres(t *testing.T) {
 	if sum != 3000 {
 		t.Fatalf("lines TTC %d, want 3000: %+v", sum, withFee.Lines)
 	}
+}
+
+// soldRegisterVAT : la ventilation sans les catégories sans vente.
+func soldRegisterVAT(r *registerVATReport) registerVATReport {
+	out := registerVATReport{GrossTTC: r.GrossTTC, Discounts: r.Discounts}
+	for _, l := range r.Lines {
+		if l.TTC != 0 || l.HT != 0 || l.TVA != 0 {
+			out.Lines = append(out.Lines, l)
+		}
+	}
+	return out
 }
