@@ -1,3 +1,28 @@
+### Frais de réservation sur leur propre ligne (moyen de paiement BOOKING) ; fermeture de caisse bloquée par les lignes de compte client (2026-12-12)
+
+Demande d'Ilies : les frais prélevés sur une empreinte bancaire doivent avoir « un label séparé des autres, avec sa propre ligne ». Avec le moyen `STRIPE`, ils tombaient dans la ligne « ScanNOrder » du Z.
+- **Code** : nouveau moyen de paiement `BOOKING` (`models.BookingFeeMOP`), libellé « Frais de réservation ».
+- **Où il a sa ligne** : table `labels` (migration 239), facture PDF, Z, rapports, export, analyses (clé `BOOKING`), caisse (`MethodOfPaymentEnum.bookingFee`, non commitée) et back-office (analyses, synchronisation comptable).
+- **Modèle** : même schéma que `KIOSK` pour la borne.
+- **Synchronisation comptable** : compte `BOOKING` s'il est saisi, sinon celui de `STRIPE`.
+- **Rapport comptable « saisie en magasin »** : exclu comme `STRIPE`.
+- **Back-office** : `KIOSK` ajouté au passage au graphique des règlements, qui l'ignorait.
+
+Le code tient en 10 caractères parce que `cash_registers_items.mop` est en `varchar(10)`.
+
+En le vérifiant, bug existant trouvé :
+- **Cause** : les mouvements de compte client entrent dans le Z sous `ACCOUNT_IN_<moyen>` (13 caractères et plus).
+- **Effet** : leur insertion échoue et la caisse ne peut plus être fermée.
+- **Constaté sur staging** : registre 1179, deux versements CB.
+- **Correction** : migration `240_cash_registers_items_mop_length` (colonne en `varchar(20)`, comme `payments.mop`). Indépendante du plan, elle peut partir en production seule.
+
+TVA des frais de livraison : vérification réglementaire demandée par Ilies, détail dans `docs/reservation-empreinte.md` §16.5.
+- **Constat** : la doctrine ne confirme pas un taux fixe de catégorie `-1` à 20 %. Les frais d'un restaurant qui livre ses plats suivent le taux des plats : 10 % sans alcool.
+- **Commande mixte** : ventilation au prorata, ou taux le plus élevé.
+- **Recommandation** : taux le plus élevé de la commande, figé à la clôture.
+
+Statut : commité et poussé sur staging (API, back-office) ; caisse non commitée. Migrations 239 (mise à jour, pas encore jouée) et 240 à jouer. Décision TVA attendue.
+
 ### Lot D du plan réservation, partie 1 — fondations dans l'API pour la commande de frais d'une empreinte (2026-12-12)
 
 Partie 1 de `docs/reservation-empreinte.md` (§16) : ce dont le module d'empreinte aura besoin dans l'API existante, sans Stripe.

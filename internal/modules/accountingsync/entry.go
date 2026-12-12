@@ -131,6 +131,16 @@ func pick(table map[string]string, key string) string {
 	return strings.TrimSpace(table[DefaultKey])
 }
 
+// paymentAccount : compte d'encaissement d'un moyen de paiement. Les frais de
+// réservation (models.BookingFeeMOP) arrivent par les virements Stripe comme
+// les paiements en ligne : sans compte propre, celui de STRIPE.
+func paymentAccount(m Mapping, mop string) string {
+	if mop == models.BookingFeeMOP && strings.TrimSpace(m.PaymentAccounts[mop]) == "" {
+		return pick(m.PaymentAccounts, models.StripeMOP)
+	}
+	return pick(m.PaymentAccounts, mop)
+}
+
 // DailySales est la journée de ventes d'un établissement telle que scellée par
 // sa clôture fiscale journalière : la seule source des écritures.
 type DailySales struct {
@@ -266,7 +276,7 @@ func BuildEntry(sales DailySales, m Mapping) (Entry, error) {
 			continue
 		}
 		mop := strings.ToUpper(strings.TrimSpace(p.MOP))
-		account := pick(m.PaymentAccounts, mop)
+		account := paymentAccount(m, mop)
 		if mop == AccountKey {
 			// Commande réglée sur le compte client : débit du compte des
 			// soldes clients (l'avance diminue, ou l'ardoise augmente).

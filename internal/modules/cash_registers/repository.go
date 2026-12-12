@@ -204,7 +204,7 @@ WHERE o.brand_status NOT IN ('DELETED','CANCELED','DELIVERY_CANCELED','DELIVERY_
         (p.mop = 'STRIPE' AND p.cash_register_id = 'SCANNORDER')
         OR (p.mop IN ('UBER_EATS','DELIVEROO') AND (p.cash_register_id IS NULL OR p.cash_register_id IN ('UBER_EATS','DELIVEROO')))
         OR (p.mop = 'KIOSK' AND (p.cash_register_id IS NULL OR p.cash_register_id = 'KIOSK'))
-        OR (p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION')
+        OR (p.mop = 'BOOKING' AND p.cash_register_id = 'RESERVATION')
       )
     )
   )
@@ -501,7 +501,7 @@ func (r *CashRegisterRepository) closeCashRegister(ctx context.Context, cashRegi
 	// docs/reservation-empreinte.md §8.2) : comme Scan&Order, rattachés à la
 	// première caisse du merchant qui se ferme ensuite.
 	_, err = db.ExecContext(ctx, paymentsRequalifySQL(
-		`p.mop = 'STRIPE' AND p.cash_register_id = '`+models.ReservationCashRegisterID+`'`,
+		`p.mop = '`+models.BookingFeeMOP+`' AND p.cash_register_id = '`+models.ReservationCashRegisterID+`'`,
 	), cashRegisterID, merchantID)
 	if err != nil {
 		return false, err

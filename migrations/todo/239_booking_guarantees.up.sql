@@ -11,6 +11,8 @@
 --   chk_orders_order_source        canal RESERVATION : commande de frais
 --                 créée par un prélèvement réussi.
 --   tva_categories -2              TVA des frais de non-présentation (10 %).
+--   labels BOOKING                 libellé du moyen de paiement des frais
+--                 (« Frais de réservation ») : sa propre ligne au Z.
 --
 -- Jamais de numéro de carte : seulement la marque et les 4 derniers chiffres.
 --
@@ -118,3 +120,12 @@ COMMENT ON COLUMN booking_guarantees.fee_order_id IS 'Commande de frais créée 
 COMMENT ON TABLE booking_guarantee_attempts IS 'Tentatives de prélèvement d''une empreinte (hors session ou lien de paiement)';
 COMMENT ON COLUMN booking_guarantee_attempts.fee_label IS 'Libellé du frais figé à la tentative (non-présentation ou annulation tardive)';
 COMMENT ON COLUMN booking_guarantee_attempts.actor_source IS 'pos, backoffice ou system';
+
+-- Libellé du moyen de paiement BOOKING (models.BookingFeeMOP) : les frais
+-- prélevés ont leur propre ligne au Z et dans les rapports, comme KIOSK
+-- (153_labels_kiosk_mop). labels n'a pas de contrainte d'unicité.
+INSERT INTO labels (label_value, label_type, lang, label)
+SELECT 'BOOKING', 'mop', 'FR', 'Frais de réservation'
+WHERE NOT EXISTS (
+    SELECT 1 FROM labels WHERE label_value = 'BOOKING' AND label_type = 'mop' AND lang = 'FR'
+);

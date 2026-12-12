@@ -21,7 +21,12 @@ const (
 	// apart from POS/checkout card payments — see recordTerminalPayment in
 	// internal/webhook/stripe/service.go.
 	PaymentMethodKiosk = "KIOSK"
-	// PaymentMethodOther covers every raw mop value outside the 8 canonical
+	// PaymentMethodBookingFee is reservation fees (no-show, late
+	// cancellation) charged online on a card guarantee (models.BookingFeeMOP,
+	// payments.mop = 'BOOKING', docs/reservation-empreinte.md §16). Kept out
+	// of PaymentMethodStripe, which is ScanNOrder.
+	PaymentMethodBookingFee = "BOOKING"
+	// PaymentMethodOther covers every raw mop value outside the 9 canonical
 	// ones — never dropped silently, same pattern as ChannelUnknown.
 	PaymentMethodOther = "other"
 )
@@ -36,6 +41,7 @@ var PaymentMethods = []string{
 	PaymentMethodUberEats,
 	PaymentMethodDeliveroo,
 	PaymentMethodKiosk,
+	PaymentMethodBookingFee,
 	PaymentMethodOther,
 }
 
@@ -47,7 +53,7 @@ var PaymentMethods = []string{
 // before assuming case never varies here the way brand_status does.
 const paymentMethodCaseExpr = `
 	CASE
-		WHEN p.mop IN ('CB', 'ES', 'STRIPE', 'TR', 'CURRENCY', 'UBER_EATS', 'DELIVEROO', 'KIOSK') THEN p.mop
+		WHEN p.mop IN ('CB', 'ES', 'STRIPE', 'TR', 'CURRENCY', 'UBER_EATS', 'DELIVEROO', 'KIOSK', 'BOOKING') THEN p.mop
 		ELSE 'other'
 	END
 `

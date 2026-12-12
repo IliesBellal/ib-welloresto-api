@@ -23,6 +23,13 @@ const (
 	TicketRestoMOP = "TR"
 	CardMOP        = "CB"
 	KioskMOP       = "KIOSK"
+	// BookingFeeMOP : paiement des frais d'une réservation (non-présentation,
+	// annulation tardive) prélevés en ligne sur l'empreinte bancaire
+	// (docs/reservation-empreinte.md §8). Payé par Stripe comme STRIPE
+	// (ScanNOrder) mais sur sa propre ligne du Z, libellée « Frais de
+	// réservation » (labels), comme KIOSK pour la borne. 10 caractères au plus
+	// (cash_registers_items.mop).
+	BookingFeeMOP = "BOOKING"
 )
 
 // Top-level response

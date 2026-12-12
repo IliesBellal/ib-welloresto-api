@@ -513,8 +513,9 @@ func (r *AccountingRepository) GetPaymentsData(ctx context.Context, merchantID s
 // cash_registers_custom_items sont déjà agrégés par (cash_register_id, mop) à
 // la clôture de caisse et ne portent donc pas nativement le filtre
 // brand/created_by des requêtes ci-dessus : cette liste le reproduit pour le
-// "réel".
-var accountingExcludedChannelMOPs = []string{"STRIPE", "UBER_EATS", "DELIVEROO"}
+// "réel". BOOKING : frais de réservation prélevés en ligne (commandes
+// RESERVATION, exclues comme ScanNOrder, docs/reservation-empreinte.md §16).
+var accountingExcludedChannelMOPs = []string{"STRIPE", "UBER_EATS", "DELIVEROO", models.BookingFeeMOP}
 
 // GetEnclosedRegisterIDs retourne les cash_register_id du réel du rapport
 // comptable : TOUS les registres enclosed du merchant dont start_date tombe dans

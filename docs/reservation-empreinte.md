@@ -55,7 +55,7 @@ Caisse / back-office
 résa « no_show » ou annulation tardive
 « Prélever 40 € »        ──►  PaymentIntent hors session        ──►  paiement
                                                                     ◄──  succès (réponse + webhook)
-                               commande clôturée + ligne de frais + paiement STRIPE + ticket
+                               commande clôturée + ligne de frais + paiement BOOKING + ticket
                                e-mail au client avec le ticket
 ```
 
@@ -402,7 +402,7 @@ Dans **une transaction** `dbutils.RunInTxLocked(ctx, db, "booking-fee-order:" + 
 3. Insérer la commande **par le même chemin que les autres commandes** (`insertOrderBase` de `repository.go` ~l. 2372, avec une `models.RequestObject` minimale ; vérifier qu'il accepte une commande sans ligne d'article, sinon extraire de `insertOrderBase` la partie commune plutôt que d'écrire un `INSERT` parallèle) : `brand = WELLO_RESTO`, `order_type = IN`, `created_by = "RESERVATION"`, `cash_register_id = "RESERVATION"` (11 caractères, tient dans `orders.cash_register_id varchar(11)` ; nouvelle sentinelle `models.ReservationCashRegisterID`, à côté de `ScanNOrderCashRegisterID` et `KioskCashRegisterID` dans `internal/models/users_models.go`), `customer_id`, `price = AmountCents`, `ht = arrondi(Amount / (1 + taux/100))` (`helpers.RoundToNearestInt`), `tva = price − ht`, aucune table, aucun article.
 4. `order_source = 'RESERVATION'` : ajouter `SourceReservation = "RESERVATION"` dans `order_life_cycle/source.go` et le cas `createdBy == "RESERVATION"` dans `resolveOrderSource`.
 5. Ligne de frais : `insertOrderFee(ctx, orderID, merchantID string, fee models.OrderFee) error` (lot C1), appelée avec `Type = no_show`, `Label = FeeLabel`, `Amount`, `TVAID = models.TVACategoryNoShowID` et `TVARate` = le taux lu à l'étape 2 (figé dès la création).
-6. Paiement par la fonction d'insertion scellée existante (`AddPayment` du dépôt, ~l. 215 : chaîne `payments`) : `MOP = models.StripeMOP`, `Amount`, `OperationType = Sale`, `PaymentIntentID`, `CashRegisterID = "RESERVATION"`, `UserID = ActorUserID`, `CustomerEmail`.
+6. Paiement par la fonction d'insertion scellée existante (`AddPayment` du dépôt, ~l. 215 : chaîne `payments`) : `MOP = models.BookingFeeMOP` (`BOOKING`, décision du 2026-12-12, §16.2 ; prévu `STRIPE` à l'origine), `Amount`, `OperationType = Sale`, `PaymentIntentID`, `CashRegisterID = "RESERVATION"`, `UserID = ActorUserID`, `CustomerEmail`.
 7. Clôture par le **même chemin que `DeliverOrder`** : `SetDeliveredLocal` + `HandlerFiscalReceiptGeneration` dans la même transaction (`service.go` ~l. 291). **Ne pas** appeler la suite de `DeliverOrder` (stocks, `AutoCompleteForOrder`, plateformes) : écrire une fonction `closeFeeOnlyOrder` qui ne fait que ces deux étapes.
 8. **Aucune notification de commande** à la caisse (pas d'impression automatique, pas de production). Seule une notification `UpdateBooking` part, après le `COMMIT`.
 
@@ -414,8 +414,8 @@ Après le `COMMIT` : frais Stripe du paiement (`PaymentFees` / `UpdateFees`, com
 
 La commande porte la sentinelle `RESERVATION` comme les commandes ScanNOrder portent `SCANNORDER`. Dans `internal/modules/cash_registers/repository.go` :
 
-- `collectedPaymentsPreviewSQL` (~l. 192) : ajouter `OR (p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION')` ;
-- à la fermeture (~l. 470, « Associer paiements ») : même requalification (`paymentsRequalifySQL`) pour `p.mop = 'STRIPE' AND p.cash_register_id = 'RESERVATION'` ;
+- `collectedPaymentsPreviewSQL` (~l. 192) : ajouter `OR (p.mop = 'BOOKING' AND p.cash_register_id = 'RESERVATION')` ;
+- à la fermeture (~l. 470, « Associer paiements ») : même requalification (`paymentsRequalifySQL`) pour `p.mop = 'BOOKING' AND p.cash_register_id = 'RESERVATION'` ;
 - `register_orders.go` : traiter `RESERVATION` comme `KIOSK` si la liste des commandes d'une caisse en dépend.
 - Ventilation de TVA du rapport : `register_vat.go` n'affiche que les catégories `show_in_report IS TRUE OR tva_id = -1` ; ajouter `OR all_tva.tva_id = -2`, et vérifier qu'une catégorie sans montant n'ajoute pas de ligne vide au rapport.
 
@@ -423,7 +423,7 @@ Le paiement apparaît ainsi dans le Z de la première caisse fermée après le p
 
 ### 8.3 Avoir (remboursement, litige perdu)
 
-Nouvelle fonction `RefundBookingFeeOrder(ctx, orderID string, amountCents int64, stripeRefundID string)` : sur le modèle de `ProcessRefund` (`service.go` ~l. 1108), sans caisse d'appareil : paiement négatif `OperationType = Refund`, `MOP = STRIPE`, `CashRegisterID = "RESERVATION"`, puis `receiptService.GenerateRefundReceipt`. Idempotente par `stripeRefundID` (commentaire du paiement ou colonne dédiée : vérifier ce que `stripe_payments` permet). Le remboursement est **demandé** par l'action du personnel (§7.1, Stripe `refunds` sur le compte connecté, clé d'idempotence `bkg-guarantee-refund-{booking_id}-{n}`) ou fait depuis le tableau de bord Stripe ; **l'avoir est émis au webhook** `charge.refunded` dans les deux cas.
+Nouvelle fonction `RefundBookingFeeOrder(ctx, orderID string, amountCents int64, stripeRefundID string)` : sur le modèle de `ProcessRefund` (`service.go` ~l. 1108), sans caisse d'appareil : paiement négatif `OperationType = Refund`, `MOP = BOOKING`, `CashRegisterID = "RESERVATION"`, puis `receiptService.GenerateRefundReceipt`. Idempotente par `stripeRefundID` (commentaire du paiement ou colonne dédiée : vérifier ce que `stripe_payments` permet). Le remboursement est **demandé** par l'action du personnel (§7.1, Stripe `refunds` sur le compte connecté, clé d'idempotence `bkg-guarantee-refund-{booking_id}-{n}`) ou fait depuis le tableau de bord Stripe ; **l'avoir est émis au webhook** `charge.refunded` dans les deux cas.
 
 ### 8.4 E-mail au client
 
@@ -510,7 +510,7 @@ Nouveaux types : `guarantee_requested`, `guarantee_saved`, `guarantee_unavailabl
   - création avec empreinte → `awaiting_guarantee` occupe le créneau ; deux réservations simultanées sur la dernière place → une seule (verrou du lot A) ;
   - webhook carte enregistrée → `confirmed`, empreinte `active` ; reçu deux fois → un seul effet ;
   - abandon → annulation et créneau libéré ; abandon alors que la session est payée → confirmée ;
-  - prélèvement réussi → une commande close, `order_source = 'RESERVATION'`, une ligne de frais `no_show` au taux de la catégorie choisie, un paiement `STRIPE` sur la sentinelle `RESERVATION`, un ticket, `cmd/verify_fiscal` OK, pas de crédit fidélité ni de statistique client ;
+  - prélèvement réussi → une commande close, `order_source = 'RESERVATION'`, une ligne de frais `no_show` au taux de la catégorie choisie, un paiement `BOOKING` sur la sentinelle `RESERVATION`, un ticket, `cmd/verify_fiscal` OK, pas de crédit fidélité ni de statistique client ;
   - même PaymentIntent finalisé deux fois (réponse + webhook) → une seule commande ;
   - refus, authentification exigée, 3 tentatives max, montant au-delà du maximum refusé ;
   - remboursement partiel puis total → deux avoirs, empreinte `refunded` ;
@@ -568,7 +568,8 @@ Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, l
 | Commande de frais | `order_life_cycle/booking_fee_order.go` : `CreateBookingFeeOrder`, `closeFeeOnlyOrder`, `RefundBookingFeeOrder`. |
 | Sentinelle et canal | `models.ReservationCashRegisterID`, `SourceReservation`, `models.TVACategoryNoShowID`, `models.NotBookingFeeOrderSQL`. |
 | Réouverture refusée (Q4 de `docs/lignes-de-frais.md`) | `fiscal/reopen.go` : `ErrReopenBookingFeeOrder` (409, « Cette commande de frais de réservation ne peut pas être rouverte. Pour rendre l'argent au client, faites un remboursement depuis la réservation. ») ; absente de la liste des commandes réouvrables. |
-| Z | `cash_registers` : requalification des paiements `STRIPE` portés par `RESERVATION` ; commandes `RESERVATION` traitées comme `KIOSK` ; catégorie `-2` dans la ventilation, seulement quand elle a un montant. |
+| Z | `cash_registers` : requalification des paiements `BOOKING` portés par `RESERVATION` ; commandes `RESERVATION` traitées comme `KIOSK` ; catégorie `-2` dans la ventilation, seulement quand elle a un montant. |
+| Moyen de paiement `BOOKING` (ajouté le 2026-12-12, §16.2) | `models.BookingFeeMOP`, libellé « Frais de réservation » (`labels`, migration 239 ; facture PDF) : sa propre ligne au Z, dans les rapports, l'export, les analyses (clé `BOOKING`), la caisse (`MethodOfPaymentEnum.bookingFee`) et le back-office (analyses, synchronisation comptable). Synchronisation comptable : compte `BOOKING` s'il est saisi, sinon celui de `STRIPE`. Exclu du rapport comptable « saisie en magasin » comme `STRIPE`. |
 | Exclusions | Statistiques et fidélité client (`ApplyOrderToCustomerStats`, `UpdateLoyaltyFromOrder`, contrôle de dérive, `cmd/backfill_customer_stats`, statistiques de fidélité). Nombre de commandes et panier moyen des analyses. Périmètre « saisie en magasin » des rapports, des annulations, des statistiques et de l'export comptable. |
 | Export comptable | Canal `RESERVATION` libellé « Réservation » (API). |
 | Produits | Une catégorie de frais (`tva_id` négatif) n'est jamais acceptée sur un produit (`AND tva_id > 0`). |
@@ -584,13 +585,35 @@ Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, l
 - `RefundBookingFeeOrder(ctx, merchantID, orderID, amountCents, stripeRefundRef, userID)` n'est pas idempotente à elle seule : elle s'exécute dans la transaction du module d'empreinte, qui n'émet que la différence avec `refunded_amount_cents`, sous verrou (§6.3). Elle refuse un montant supérieur au ticket de vente. Le paiement négatif n'a pas de PaymentIntent, pour que les webhooks de remboursement ne le confondent pas avec la vente.
 - Exclusions écrites `COALESCE(order_source, '') <> 'RESERVATION'` : une ancienne commande sans canal reste comptée. Les périmètres « saisie en magasin » excluent `RESERVATION` comme ils excluent déjà `SCANNORDER`.
 - Une réservation `awaiting_guarantee` est masquée des listes parce que le client n'a pas encore donné sa carte et qu'elle peut disparaître dans les minutes qui suivent ; elle occupe quand même le créneau, pour qu'aucune autre réservation ne le prenne.
+- **Moyen de paiement propre `BOOKING`** (demande d'Ilies du 2026-12-12 : « un label séparé des autres, avec sa propre ligne »). Avec `STRIPE`, les frais tombaient dans la ligne « ScanNOrder » du Z. Même schéma que `KIOSK` pour la borne (`docs/KIOSK_DECISIONS.md`, « Distinction MOP borne (KIOSK) vs carte bancaire (CB) ») : la ligne `stripe_payments` est écrite parce que le paiement porte un PaymentIntent, pas à cause du code. Code de 10 caractères au plus : `cash_registers_items.mop` est en `varchar(10)` (`RESERVATION`, 11 caractères, aurait fait échouer la fermeture de caisse). Sans ce code dans la caisse, `fromServerMop` l'aurait affiché comme des espèces.
 
 ### 16.3 Tests
 
 - Unitaires : `TestApplyDeliveryRules_VATFromDeliveryCategory` (catégorie `-1` à 10 % sur un panier à 20 % → HT 1273 / TVA 227 ; sans catégorie → 1250 / 250) ; tests d'export par canal passés à 6 canaux ; `go test ./...` vert.
-- Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement Stripe scellé sur la sentinelle et marqué `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Sauté tant que la migration 239 n'est pas jouée sur staging** ; à relancer ensuite.
+- Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement `BOOKING` scellé sur la sentinelle et sa ligne Stripe marquée `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Sauté tant que la migration 239 n'est pas jouée sur staging** ; à relancer ensuite.
 
 ### 16.4 Points ouverts
 
-- Le moyen de paiement `STRIPE` est libellé « ScanNOrder » dans les rapports (table des libellés) : un prélèvement de non-présentation apparaîtra sous ce libellé dans le Z. À trancher par Ilies : libellé neutre pour `STRIPE` (« Paiement en ligne ») ou libellé distinct pour les paiements portés par `RESERVATION`.
+- ~~Libellé « ScanNOrder » des frais au Z~~ : tranché le 2026-12-12, moyen de paiement propre `BOOKING` (§16.2).
+- **TVA des frais de livraison** : la vérification réglementaire du 2026-12-12 (§16.5) ne confirme pas un taux fixe de catégorie `-1` à 20 %. Décision d'Ilies attendue ; le changement de `applyDeliveryRules` (§16.1) sera ajusté en conséquence.
 - Les listes de canaux du back-office sont écrites en dur (export comptable, assistant, synchronisation comptable, rapports financiers, TVA, filtres de commandes) : `RESERVATION` y sera ajouté en partie 3.
+
+### 16.5 TVA des frais de livraison : vérification réglementaire (2026-12-12)
+
+Demandée par Ilies pour confirmer la règle « catégorie `-1` ». Lecture de la doctrine fiscale (BOFiP), pas un avis d'expert-comptable.
+
+- **Base** : les frais de transport réclamés au client font partie de la base d'imposition (BOI-TVA-BASE-10-10-10 § 1, art. 267 CGI).
+- **Taux** : des frais accessoires sont taxés au même taux que l'opération à laquelle ils se rattachent, même facturés à part. « Les frais de transport inclus dans la base d'imposition sont taxés au taux du produit livré » (BOI-TVA-LIQ-10-20140919 § 50 et § 70 ; version archivée, le principe est repris par BOI-TVA-CHAMP-60-30-20250514 § 90 : un élément accessoire suit l'opération dont il fait partie).
+- **Transport à son propre taux (20 %)** seulement s'il est une prestation distincte de la vente : vente « départ », marchandise transportée aux risques de l'acheteur, rémunération particulière (BOI-TVA-BASE-10-20-10 § 140 à 160). Quand le vendeur répond de la marchandise jusqu'à la livraison, le transport est un élément du prix de vente (§ 170). C'est le cas d'un restaurant qui livre ses plats.
+- **Repas livrés** : 10 % pour la nourriture préparée en vue d'une consommation immédiate livrée au client, alcool exclu (20 %) (BOI-TVA-LIQ-30-10-10 § 300 et § 320).
+- **Commande à plusieurs taux** (plats à 10 % et alcool à 20 %) : aucun texte ne traite les frais de livraison. Deux méthodes défendables :
+  - ventilation au prorata des montants de chaque taux : celui qui réalise des opérations à des taux différents doit « ventiler les recettes » (BOI-TVA-BASE-10-10-10 § 470 ; BOI-TVA-CHAMP-60-30 § 160, répartition « à proportion ») ;
+  - taux le plus élevé de la commande sur la totalité des frais : ce que l'administration peut appliquer faute de ventilation (BOI-TVA-BASE-10-10-10 § 470), et la règle d'une opération unique comprenant un élément au taux normal (BOI-TVA-CHAMP-60-30 § 100). Sûr, mais il taxe un peu trop quand il y a de l'alcool.
+- **Livraison faite par Uber Eats ou Deliveroo** : facturée par la plateforme, hors de ces frais.
+
+**Conséquence** : une commande livrée sans alcool doit porter des frais de livraison à 10 %. Le système les taxe depuis le 2026-10-04 au taux de la catégorie `-1` (20 % sur staging, libellé « TVA Delivery fees 20% » ; `docs/TVA_FIGEE_LIGNES_COMMANDE.md`) : TVA trop élevée. Ce n'est pas un risque de redressement, mais l'établissement reverse plus que dû : la TVA portée sur un ticket est due même si elle est trop élevée (art. 283-3 CGI).
+
+**Options** (choix d'Ilies attendu) :
+1. **Taux le plus élevé de la commande** (recommandé) : `applyDeliveryRules` revient au taux le plus élevé du panier, et la clôture fige ce taux dans `orders.delivery_fees_tva_rate` au lieu de celui de `-1`. Un seul taux par commande : aucun lecteur ne change.
+2. **Prorata** : le plus juste, mais les frais d'une commande se répartissent sur plusieurs taux, ce que les lecteurs actuels (un seul taux de frais par commande) ne savent pas faire. Naturel avec les lignes de frais de C2 (reporté).
+3. Garder `-1` en le passant à 10 % : juste sans alcool, trop bas sur la part alcool d'une commande mixte. Non recommandé.

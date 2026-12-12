@@ -17,7 +17,7 @@ import (
 // Commande de frais d'une réservation (docs/reservation-empreinte.md §8) : un
 // prélèvement réussi sur une empreinte bancaire devient une commande close,
 // sans article, portant une ligne de frais no_show (lot C1) et un paiement
-// Stripe. Elle suit le chemin des autres commandes (création, paiement scellé,
+// Stripe de moyen models.BookingFeeMOP (sa propre ligne au Z). Elle suit le chemin des autres commandes (création, paiement scellé,
 // clôture avec ticket) mais ni stock, ni fidélité, ni production, ni
 // notification de commande. Jamais rouverte (fiscal.ReopenOrder).
 
@@ -143,7 +143,7 @@ func (s *OrdersLifeCycleService) insertBookingFeeOrder(ctx context.Context, in B
 		MerchantID:      in.MerchantID,
 		UserID:          in.ActorUserID,
 		CashRegisterID:  models.ReservationCashRegisterID,
-		MOP:             models.StripeMOP,
+		MOP:             models.BookingFeeMOP,
 		Amount:          int(in.AmountCents),
 		OperationType:   models.OperationTypeSale,
 		PaymentIntentID: &pi,
@@ -181,8 +181,9 @@ func bookingFeeHTVA(amount int64, rate float64) (ht, tva int64) {
 }
 
 // RefundBookingFeeOrder émet l'avoir d'un remboursement (ou d'un litige perdu)
-// d'une commande de frais : paiement négatif Stripe sur la sentinelle
-// RESERVATION, puis ticket d'avoir. Dans la transaction de l'appelant, qui
+// d'une commande de frais : paiement négatif models.BookingFeeMOP sur la
+// sentinelle RESERVATION, sans PaymentIntent (les webhooks de remboursement ne
+// le confondent pas avec la vente), puis ticket d'avoir. Dans la transaction de l'appelant, qui
 // garantit qu'un même remboursement Stripe n'est enregistré qu'une fois (le
 // module d'empreinte tient le cumul remboursé sous verrou).
 func (s *OrdersLifeCycleService) RefundBookingFeeOrder(ctx context.Context, merchantID, orderID string, amountCents int64, stripeRefundRef, userID string) error {
@@ -203,14 +204,14 @@ func (s *OrdersLifeCycleService) RefundBookingFeeOrder(ctx context.Context, merc
 			MerchantID:     merchantID,
 			UserID:         userID,
 			CashRegisterID: models.ReservationCashRegisterID,
-			MOP:            models.StripeMOP,
+			MOP:            models.BookingFeeMOP,
 			Amount:         -int(amountCents),
 			OperationType:  models.OperationTypeRefund,
 			Comment:        &comment,
 		}); err != nil {
 			return fmt.Errorf("booking fee refund: paiement: %w", err)
 		}
-		if err := s.receiptService.GenerateRefundReceipt(txCtx, merchantID, orderID, original, -int(amountCents), models.StripeMOP); err != nil {
+		if err := s.receiptService.GenerateRefundReceipt(txCtx, merchantID, orderID, original, -int(amountCents), models.BookingFeeMOP); err != nil {
 			return fmt.Errorf("booking fee refund: avoir: %w", err)
 		}
 		return nil

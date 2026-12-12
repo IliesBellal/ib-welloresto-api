@@ -259,7 +259,7 @@ func (s *AccountingService) generateAccountingExport(ctx context.Context, mercha
 // S'y ajoutent les remises accordées en caisse (models.IsDiscountPaymentLabel) :
 // ce n'est pas de l'argent encaissé, et elles sont déjà déduites de la base
 // TVA (buildManualVAT).
-var accountingExcludedPaymentLabels = []string{"UBER EATS", "DELIVEROO", "SCANNORDER"}
+var accountingExcludedPaymentLabels = []string{"UBER EATS", "DELIVEROO", "SCANNORDER", "FRAIS DE RÉSERVATION"}
 
 // filterExcludedPaymentLabels retire du "réel" les encaissements dont le
 // libellé correspond (en majuscule) à un canal externe hors périmètre TVA de

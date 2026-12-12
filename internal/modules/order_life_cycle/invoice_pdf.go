@@ -54,6 +54,10 @@ func invoicePaymentLabel(mop string) string {
 		// Réglée sur le compte du client (avance ou ardoise,
 		// docs/customer-accounts.md).
 		return "Compte client"
+	case models.BookingFeeMOP:
+		// Frais prélevés sur l'empreinte bancaire d'une réservation
+		// (docs/reservation-empreinte.md §8), même libellé que labels.
+		return "Frais de réservation"
 	}
 	return mop
 }

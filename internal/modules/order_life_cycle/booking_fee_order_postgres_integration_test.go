@@ -62,9 +62,9 @@ func TestCreateBookingFeeOrder_Postgres(t *testing.T) {
 		AND amount = 4000 AND tva_id = -2 AND tva_rate = 10 AND label = 'Frais de non-présentation'`, orderID); n != 1 {
 		t.Fatalf("%d ligne(s) de frais, want 1", n)
 	}
-	if n := e.count(t, `SELECT COUNT(*) FROM payments WHERE order_id = $1::int AND enabled AND mop = 'STRIPE'
+	if n := e.count(t, `SELECT COUNT(*) FROM payments WHERE order_id = $1::int AND enabled AND mop = 'BOOKING'
 		AND amount = 4000 AND operation_type = 'SALE' AND cash_register_id = 'RESERVATION' AND hash IS NOT NULL`, orderID); n != 1 {
-		t.Fatalf("%d paiement(s) Stripe scellé(s), want 1", n)
+		t.Fatalf("%d paiement(s) BOOKING scellé(s), want 1", n)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM receipts WHERE order_id = $1::int`, orderID); n != 1 {
 		t.Fatalf("%d ticket(s), want 1", n)
@@ -100,7 +100,7 @@ func TestCreateBookingFeeOrder_Postgres(t *testing.T) {
 		t.Fatalf("payé net %d, want 2500", n)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM payments WHERE order_id = $1::int AND operation_type = 'REFUND'
-		AND cash_register_id = 'RESERVATION' AND mop = 'STRIPE'`, orderID); n != 1 {
+		AND cash_register_id = 'RESERVATION' AND mop = 'BOOKING'`, orderID); n != 1 {
 		t.Fatalf("%d remboursement(s) sur la sentinelle, want 1", n)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM receipts WHERE order_id = $1::int`, orderID); n != 2 {

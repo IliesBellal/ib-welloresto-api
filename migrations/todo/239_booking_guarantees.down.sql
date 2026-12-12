@@ -4,6 +4,7 @@ ALTER TABLE orders DROP CONSTRAINT IF EXISTS chk_orders_order_source;
 ALTER TABLE orders ADD CONSTRAINT chk_orders_order_source
     CHECK (order_source IS NULL OR order_source IN ('WELLO_RESTO_POS', 'KIOSK', 'SCANNORDER', 'UBER_EATS', 'DELIVEROO'));
 DELETE FROM tva_categories WHERE tva_id = -2 AND delivery_type = 'NO_SHOW';
+DELETE FROM labels WHERE label_value = 'BOOKING' AND label_type = 'mop';
 DROP TABLE IF EXISTS booking_guarantee_attempts;
 DROP TABLE IF EXISTS booking_guarantees;
 ALTER TABLE bookings DROP COLUMN IF EXISTS late_cancellation;
