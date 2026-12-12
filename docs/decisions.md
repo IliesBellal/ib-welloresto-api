@@ -1,12 +1,14 @@
-### Lot D du plan réservation, partie 3 — site de réservation (2026-12-12)
+### Lot D du plan réservation, partie 3 — écrans (2026-12-12)
 
-Écrans du site `luxury-table-booking` pour l'empreinte bancaire (`docs/reservation-empreinte.md` §18.1).
+Écrans de l'empreinte bancaire : site `luxury-table-booking` (§18.1), back-office (§18.2) et caisse (§18.3) de `docs/reservation-empreinte.md`.
 - **La carte s'enregistre sur la page de la réservation**, pas dans une 4ᵉ étape du formulaire : la page survit à un rechargement et sert aussi au client qui revient plus tard (« Enregistrer ma carte »).
 - **Stripe.js gardé en v8** (`@stripe/stripe-js`, version « clover ») : même version d'API que les sessions créées par l'API (stripe-go v84). Monter l'un sans l'autre peut casser le formulaire.
 - **« Modifier » masqué** tant que la carte n'est pas enregistrée : le montant de la session Stripe est figé.
 - **Back-office** (§18.2) : canal `RESERVATION` ajouté à la déclaration de TVA, sinon les frais en étaient exclus dès que tous les canaux visibles étaient cochés ; pas aux filtres d'analyse, que l'API refuserait.
+- **Caisse** (§18.3) : le statut d'empreinte de chaque réservation arrive dans la liste `GET /bookings` (`guarantee_status`), lu par une requête à part qui ne peut pas faire tomber la liste ; pas un appel par ligne depuis la tablette.
+- **« Annulation tardive ? » décidée par l'API** (`cancel_would_be_late` dans la fiche) plutôt que recalculée sur la tablette : même règle que l'annulation en ligne et fuseau de l'établissement côté API. Sans fiche lisible, annulation simple (la carte est libérée), comme avant le lot D.
 
-Statut : commité et poussé sur la branche `staging` du site et du back-office. Parcours du site vérifié dans un navigateur contre un faux `/rsv` et un faux Stripe.js. Le vrai formulaire Stripe attend la clé `VITE_STRIPE_PUBLISHABLE_KEY` sur le déploiement staging du site (rappel dans `docs/REMINDERS.md`).
+Statut : commité et poussé sur la branche `staging` de l'API, du site et du back-office ; caisse non commitée (livrée par Ilies). Parcours du site vérifié dans un navigateur contre un faux `/rsv` et un faux Stripe.js. Le vrai formulaire Stripe attend la clé `VITE_STRIPE_PUBLISHABLE_KEY` sur le déploiement staging du site (rappel dans `docs/REMINDERS.md`).
 
 ### Lot D du plan réservation, partie 2 — empreinte bancaire dans l'API (2026-12-12)
 

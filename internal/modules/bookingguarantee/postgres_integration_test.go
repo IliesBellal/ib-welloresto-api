@@ -451,6 +451,32 @@ func TestGuaranteeChargeSucceeded_Postgres(t *testing.T) {
 	}
 }
 
+// Annulation tardive vue de la caisse (§7.5) : la fiche dit si annuler
+// maintenant serait tardif (carte enregistrée, délai gratuit de 24 h dépassé).
+func TestGuaranteeCancelWouldBeLate_Postgres(t *testing.T) {
+	e := newItestEnv(t)
+	cases := []struct {
+		name            string
+		bookingStatus   string
+		guaranteeStatus string
+		start           time.Time
+		want            bool
+	}{
+		{"dans le délai gratuit", "confirmed", StatusActive, time.Now().Add(72 * time.Hour), false},
+		{"délai gratuit dépassé", "confirmed", StatusActive, time.Now().Add(5 * time.Hour), true},
+		{"en attente d'acceptation", "pending", StatusActive, time.Now().Add(5 * time.Hour), true},
+		{"carte libérée", "confirmed", StatusReleased, time.Now().Add(5 * time.Hour), false},
+		{"déjà absent", "no_show", StatusActive, time.Now().Add(-1 * time.Hour), false},
+	}
+	for _, c := range cases {
+		bookingID, _ := e.newBooking(c.bookingStatus, c.guaranteeStatus, c.start)
+		d, err := e.svc.Detail(e.ctx, e.merchantID, bookingID)
+		if err != nil || d.CancelWouldBeLate != c.want {
+			t.Fatalf("%s : cancel_would_be_late = %v (%v), want %v", c.name, d != nil && d.CancelWouldBeLate, err, c.want)
+		}
+	}
+}
+
 // Refus, validation demandée, trois tentatives au plus, conditions (§7.2).
 func TestGuaranteeChargeRefusals_Postgres(t *testing.T) {
 	e := newItestEnv(t)

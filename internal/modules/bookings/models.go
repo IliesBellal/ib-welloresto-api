@@ -114,6 +114,10 @@ type BookingListItem struct {
 	CustomerName    string   `json:"customer_name"`
 	CustomerTel     string   `json:"customer_tel"`
 	AssignedTables  []string `json:"assigned_tables"`
+	// GuaranteeStatus : statut de l'empreinte bancaire (bookingguarantee),
+	// vide sans empreinte ou si la lecture a échoué (pastilles de la caisse,
+	// docs/reservation-empreinte.md §18.3).
+	GuaranteeStatus string `json:"guarantee_status,omitempty"`
 }
 
 type BookingListResponse struct {

@@ -2,6 +2,8 @@ package bookings
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"time"
 
 	"welloresto-api/internal/database/dbx"
@@ -43,6 +45,64 @@ func (s *BookingsService) syncGuarantee(merchantID, bookingID, actor string) {
 		defer cancel()
 		g.SyncBooking(ctx, merchantID, bookingID, bookingevents.SourcePOS, actor)
 	})
+}
+
+// attachGuaranteeStatuses ajoute aux réservations listées le statut de leur
+// empreinte. Requête à part : un échec laisse la liste sans pastilles, il ne
+// la fait jamais échouer.
+func (s *BookingsService) attachGuaranteeStatuses(ctx context.Context, merchantID string, items []BookingListItem) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.BookingID)
+	}
+	statuses, err := s.repo.GuaranteeStatuses(ctx, merchantID, ids)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("booking list guarantee statuses failed", zap.String("merchant_id", merchantID), zap.Error(err))
+		}
+		return
+	}
+	for i := range items {
+		items[i].GuaranteeStatus = statuses[items[i].BookingID]
+	}
+}
+
+// GuaranteeStatuses : statut de l'empreinte de chaque réservation, par
+// identifiant de réservation (absente = pas d'empreinte).
+func (r *BookingsRepository) GuaranteeStatuses(ctx context.Context, merchantID string, bookingIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	args := []interface{}{merchantID}
+	placeholders := make([]string, 0, len(bookingIDs))
+	for _, id := range bookingIDs {
+		n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+		if err != nil {
+			continue
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, n)
+	}
+	if len(placeholders) == 0 {
+		return out, nil
+	}
+	rows, err := dbx.GetDB(ctx, r.database).QueryContext(ctx, `
+		SELECT CAST(booking_id AS TEXT), status
+		FROM booking_guarantees
+		WHERE merchant_id = ? AND booking_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			return nil, err
+		}
+		out[id] = status
+	}
+	return out, rows.Err()
 }
 
 // ResolveAwaitingGuarantee : la réservation qui attendait la carte de son

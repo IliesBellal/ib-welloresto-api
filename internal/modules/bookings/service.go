@@ -734,6 +734,7 @@ func (s *BookingsService) ListBookingsBackOffice(ctx context.Context, token stri
 	if err != nil {
 		return nil, err
 	}
+	s.attachGuaranteeStatuses(ctx, user.MerchantID, items)
 
 	totalPages := 0
 	if totalItems > 0 {

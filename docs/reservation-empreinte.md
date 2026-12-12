@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Demander une carte bancaire à la réservation en ligne, et permettre au restaurant de prélever des frais en cas d'absence ou d'annulation tardive, ou de libérer la carte |
-| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15). **Partie 1 (fondations dans l'API) codée le 2026-12-12 (§16)** ; partie 2 (Stripe, routes, webhooks, tâches) et partie 3 (site, back-office, caisse) à faire |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15). Partie 1 (fondations dans l'API, §16), partie 2 (Stripe, routes, webhooks, tâches, §17) et partie 3 (écrans, §18) codées le 2026-12-12 : API, site et back-office sur `staging` ; caisse non commitée (livrée par Ilies). Recette de bout en bout à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot D, §4) |
 | **Dépôts touchés** | `ib-welloresto-api`, `luxury-table-booking` (site de réservation), `wello_resto_flutter` (caisse), `wello-back-office` |
 | **Prérequis** | Lot A (robustesse, alertes). **Lot C1 (lignes de frais : table et lecteurs) codé et recetté** avant de recetter le prélèvement (§14) ; le reste du lot peut être codé en parallèle |
@@ -335,7 +335,7 @@ Sous `r.Route("/bookings", …)` (`cmd/api/routes.go` ~l. 2305), authentificatio
 
 | Méthode et chemin | Corps | Réponse |
 |---|---|---|
-| `GET /bookings/{booking_id}/guarantee` | — | Empreinte, tentatives, historique (événements `guarantee_*`), actions possibles (`can_charge`, `max_amount_cents`, `can_release`, `can_send_link`, `can_refund`) |
+| `GET /bookings/{booking_id}/guarantee` | — | Empreinte, tentatives, historique (événements `guarantee_*`), actions possibles (`can_charge`, `max_amount_cents`, `can_release`, `can_send_link`, `can_refund`), `cancel_would_be_late` (annuler maintenant serait tardif, §7.5) |
 | `POST /bookings/{booking_id}/guarantee/charge` | `{ "amount_cents": 8000, "source": "pos" \| "backoffice" }` | `{ "status": "charged" \| "charge_pending" \| "charge_failed" \| "requires_action", "message": "…", "fee_order_id": "…" }` |
 | `POST /bookings/{booking_id}/guarantee/payment-link` | `{ "amount_cents": 8000, "channel": "email" \| "sms", "source": … }` | `{ "status": "sent", "expires_at": "…" }` |
 | `POST /bookings/{booking_id}/guarantee/release` | `{ "reason": "…" (facultatif), "source": … }` | empreinte |
@@ -343,6 +343,8 @@ Sous `r.Route("/bookings", …)` (`cmd/api/routes.go` ~l. 2305), authentificatio
 | `GET /bookings/guarantees?filter=to_process` | — | Réservations `no_show` ou annulées tardivement avec une empreinte `active`, `charge_failed` ou `requires_action`, avant leur échéance |
 
 L'auteur (`user_id`) vient du jeton ; `source` vient du corps (`pos` ou `backoffice`, défaut `pos`).
+
+La liste du personnel `GET /bookings` renvoie aussi `guarantee_status` (absent sans empreinte) pour les pastilles de la caisse. Il est lu par une requête à part (`GuaranteeStatuses`) : si elle échoue, la liste part sans pastilles et l'échec est journalisé (`warn`), la liste ne tombe jamais pour l'empreinte.
 
 ### 7.2 Prélever
 
@@ -373,6 +375,8 @@ Conditions : empreinte `active`, `charge_failed` ou `requires_action`. Supprimer
 ### 7.5 Annulation par le personnel
 
 `PATCH /bookings/{booking_id}/cancel` accepte un champ facultatif `late` (booléen). La caisse et le back-office, quand l'annulation intervient après le délai gratuit et qu'une empreinte est active, demandent : « Annulation tardive (frais prélevables) ? » — **non** par défaut. `late = true` → `late_cancellation = true`, empreinte gardée ; sinon empreinte libérée.
+
+Le « délai gratuit dépassé » est calculé par l'API, pas par l'écran : `cancel_would_be_late` dans la fiche de l'empreinte (même règle que l'annulation en ligne, `isLate` : carte `active`, réservation `pending` ou `confirmed`, début dans moins de `free_cancellation_hours`). Le fuseau de l'établissement reste ainsi côté API. Le back-office n'a pas d'action d'annulation : la question n'existe qu'à la caisse.
 
 ---
 
@@ -549,7 +553,7 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [x] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export. (API ; listes de canaux du back-office en partie 3.)
 - [x] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
 - [x] Gabarits e-mail : bloc politique dans la confirmation, `booking_guarantee_charged.html`, `booking_guarantee_payment_link.html` + tests de rendu.
-- [ ] Caisse, back-office, site. (Partie 3 : site §18.1 et back-office §18.2 faits ; caisse à faire.)
+- [x] Caisse, back-office, site. (Partie 3 : site §18.1, back-office §18.2, caisse §18.3 ; caisse non commitée.)
 - [x] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13. (API : Postgres et mode test Stripe passés, §17.3 ; site et chaîne complète à la recette.)
 - [x] ~~Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.~~ Remplacé le 2026-12-12 (§16.5) : le prix garde le taux le plus élevé du panier et `freezeOrderVAT` fige ce même taux.
@@ -727,3 +731,17 @@ Vérifié le 2026-12-12 : tests unitaires (`src/lib/guarantee.test.ts`, 7) ; par
 | Canal `RESERVATION` | Ajouté à la déclaration de TVA (`vatChannels`) : sans lui, la page envoyait les 5 autres canaux et l'API **excluait** les frais de réservation de la déclaration. Libellé « Réservation » pour l'export comptable (`AccountingExportDialog`). **Pas** ajouté aux filtres d'analyse (`orderFilters.ts`, assistant) : l'API d'analyse (`analytics.OrderSources`) ne le connaît pas et refuserait le filtre ; sans filtre, les frais restent comptés dans le chiffre d'affaires (§8). |
 
 Vérifié le 2026-12-12 : 10 tests de rendu (`src/components/reservations/BookingGuarantee.test.tsx`), suites `src/components/reservations` et `src/services` (143 tests), lint des fichiers ajoutés, `npm run build`. **Non vérifié** dans un navigateur contre l'API (connexion requise) : à la recette.
+
+### 18.3 Caisse (`wello_resto_flutter`, non commitée)
+
+Comme convenu, rien n'est commité ni poussé dans la caisse : Ilies la livre par la mise à jour automatique.
+
+| Élément | Fait |
+|---|---|
+| Architecture | `BookingGuaranteeApi` (`lib/data/api/booking_guarantee_api.dart`) → `BookingGuaranteeService` → `BookingGuaranteeController` (`lib/controllers/bookings/`), enregistrés dans `lib/main.dart`. Modèles dans `lib/models/bookings/booking_guarantee_dto.dart` (statut inconnu → `unknown`, pas de plantage). Chaque action part avec `source = "pos"`. Les refus de l'API (message français dans `data.message`) sont remontés tels quels dans la fenêtre d'erreur habituelle (`runApiAction`). |
+| Pastilles du carnet | `BookingGuaranteePill` dans `booking_list_item_tile.dart` (les deux dispositions), d'après `guarantee_status` de `GET /bookings` (§7.1) : « Empreinte » (`active`, `charge_pending`), « Sans empreinte » (`unavailable`), « Prélèvement refusé » (`charge_failed`, `requires_action`), « Prélevé » (`charged`). Rien pour les autres statuts (carte libérée, délai dépassé, remboursé…). |
+| Détail | Bloc « Empreinte bancaire » (`booking_guarantee_section.dart`) dans `booking_detail_sheet.dart`, pour tous les statuts (le prélèvement se fait après l'absence) : statut, carte, « Frais prévus : 20,00 € × 4 = 80,00 € », prélevé, remboursé, échéance, annulation tardive, historique en français (mêmes libellés que le back-office). Rien sans empreinte ; « L'empreinte bancaire n'a pas pu être chargée » + « Réessayer » si la lecture échoue (le reste du détail reste utilisable). Relu après chaque changement de statut de la réservation, puis 4 s plus tard (la libération de la carte par l'API suit sa réponse). |
+| Actions | Selon `can_*` : **Prélever** et **Rembourser** (fenêtre de montant, proposé au maximum, modifiable à la baisse seulement, bouton désactivé hors bornes), **Envoyer un lien de paiement** (montant + « Par e-mail » / « Par SMS » selon les coordonnées du client), **Libérer la carte** (confirmation). Résultat affiché dans une fenêtre après la fin de l'action (message de l'API pour un prélèvement). Fiche relue après chaque action, réussie ou non. |
+| Annulation tardive | `booking_action_buttons.dart` : « Annuler la résa » pose « Annulation tardive ? » (Oui / Non, montant maximum rappelé) seulement si la fiche chargée dit `cancel_would_be_late` ; fermer la question abandonne l'annulation. Sans empreinte ou si elle n'a pas pu être lue : annulation simple, comme avant. `PATCH …/cancel` reçoit `late: true` seulement quand c'est oui. |
+
+Vérifié le 2026-12-12 : `flutter analyze` des fichiers touchés sans remarque ; 9 tests de modèle et de contrôleur (`test/models/booking_guarantee_test.dart` : lecture de la fiche, statut inconnu, historique, pastilles, `guarantee_status` absent, saisie des montants, réponse périmée ignorée, échec de lecture, relecture après action) ; 6 tests d'écran (`test/ui/booking_guarantee_section_test.dart` : bloc et actions permises, sans empreinte, échec de lecture, prélèvement avec montant borné, question d'annulation tardive posée ou non). Côté API, `guarantee_status` et `cancel_would_be_late` sont couverts par des tests Postgres (`TestBookingsRepository_Postgres`, `TestGuaranteeCancelWouldBeLate_Postgres`) passés sur staging. **Non vérifié** sur une tablette contre l'API : à la recette.

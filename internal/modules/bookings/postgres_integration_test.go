@@ -31,6 +31,7 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 		for _, q := range []string{
 			`DELETE FROM booking_waitlist WHERE merchant_id = $1`,
 			`DELETE FROM booked_location WHERE booking_id IN (SELECT booking_id FROM bookings WHERE merchant_id = $1)`,
+			`DELETE FROM booking_guarantees WHERE merchant_id = $1`,
 			`DELETE FROM bookings WHERE merchant_id = $1`,
 			`DELETE FROM booking_duration_rules WHERE merchant_id = $1`,
 			`DELETE FROM hours_of_operation WHERE merchant_id = $1`,
@@ -207,6 +208,28 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 	}
 	if len(items[0].AssignedTables) != 1 || items[0].AssignedTables[0] != "T1" {
 		t.Fatalf("assigned_tables = %+v", items[0].AssignedTables)
+	}
+
+	// --- statut d'empreinte des réservations listées (pastilles caisse) ---
+	statuses, err := repo.GuaranteeStatuses(ctx, merchantID, []string{bookingID, "pas-un-id"})
+	if err != nil || len(statuses) != 0 {
+		t.Fatalf("GuaranteeStatuses(sans empreinte) = (%+v, %v)", statuses, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO booking_guarantees (booking_id, merchant_id, status, amount_per_person_cents, party_size,
+		                                free_cancellation_hours, policy_text, charge_deadline)
+		VALUES ($1, $2, 'active', 2000, 2, 24, 'itest', now() + interval '7 days')`, bookingID, merchantID); err != nil {
+		t.Fatalf("seed booking_guarantees: %v", err)
+	}
+	statuses, err = repo.GuaranteeStatuses(ctx, merchantID, []string{bookingID})
+	if err != nil || statuses[bookingID] != "active" {
+		t.Fatalf("GuaranteeStatuses = (%+v, %v), want active", statuses, err)
+	}
+	if other, err := repo.GuaranteeStatuses(ctx, "999999999", []string{bookingID}); err != nil || len(other) != 0 {
+		t.Fatalf("GuaranteeStatuses(autre établissement) = (%+v, %v)", other, err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM booking_guarantees WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("cleanup booking_guarantees: %v", err)
 	}
 
 	// --- conflits de tables (IN + FOR UPDATE + fin effective de résa) ---

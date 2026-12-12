@@ -881,19 +881,23 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*RefundResult, er
 
 // Detail : réponse de GET /bookings/{id}/guarantee.
 type Detail struct {
-	Guarantee        *Guarantee    `json:"guarantee"`
-	Card             string        `json:"card,omitempty"`
-	BookingStatus    string        `json:"booking_status"`
-	LateCancellation bool          `json:"late_cancellation"`
-	FeeLabel         string        `json:"fee_label,omitempty"`
-	MaxAmountCents   int           `json:"max_amount_cents"`
-	RefundableCents  int           `json:"refundable_cents"`
-	CanCharge        bool          `json:"can_charge"`
-	CanSendLink      bool          `json:"can_send_link"`
-	CanRelease       bool          `json:"can_release"`
-	CanRefund        bool          `json:"can_refund"`
-	Attempts         []Attempt     `json:"attempts"`
-	History          []HistoryItem `json:"history"`
+	Guarantee        *Guarantee `json:"guarantee"`
+	Card             string     `json:"card,omitempty"`
+	BookingStatus    string     `json:"booking_status"`
+	LateCancellation bool       `json:"late_cancellation"`
+	// CancelWouldBeLate : annuler maintenant serait une annulation tardive
+	// (carte enregistrée, délai gratuit dépassé) ; la caisse pose alors la
+	// question « Annulation tardive ? » (§7.5).
+	CancelWouldBeLate bool          `json:"cancel_would_be_late"`
+	FeeLabel          string        `json:"fee_label,omitempty"`
+	MaxAmountCents    int           `json:"max_amount_cents"`
+	RefundableCents   int           `json:"refundable_cents"`
+	CanCharge         bool          `json:"can_charge"`
+	CanSendLink       bool          `json:"can_send_link"`
+	CanRelease        bool          `json:"can_release"`
+	CanRefund         bool          `json:"can_refund"`
+	Attempts          []Attempt     `json:"attempts"`
+	History           []HistoryItem `json:"history"`
 }
 
 // Detail : empreinte d'une réservation, ses tentatives, son historique et les
@@ -943,6 +947,7 @@ func (s *Service) Detail(ctx context.Context, merchantID, bookingID string) (*De
 			links++
 		}
 	}
+	d.CancelWouldBeLate = s.isLate(g, b, s.now())
 	label, chargeable := chargeableBooking(b)
 	inTime := !s.now().After(g.ChargeDeadline)
 	if chargeable {
