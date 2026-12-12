@@ -56,6 +56,7 @@ import (
 	billingModule "welloresto-api/internal/modules/billing"
 	bookingcommModule "welloresto-api/internal/modules/bookingcomm"
 	bookingEventsModule "welloresto-api/internal/modules/bookingevents"
+	bookingGuaranteeModule "welloresto-api/internal/modules/bookingguarantee"
 	bookingsModule "welloresto-api/internal/modules/bookings"
 	cashregisterModule "welloresto-api/internal/modules/cash_registers"
 	companiesModule "welloresto-api/internal/modules/companies"
@@ -406,6 +407,10 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	bookingsRepo := bookingsModule.NewBookingsRepository(selectedDB, log)
 	bookingCommService.SetEmailChannelGate(bookingsRepo)
 	bookingsService := bookingsModule.NewBookingsService(bookingsRepo, selectedDB, mailService, smsService, bookingEventsRepo, notificationService, bookingCommService, log)
+
+	// Empreinte bancaire des réservations (docs/reservation-empreinte.md) :
+	// désactivée tant que l'établissement ne l'a pas activée.
+	bookingGuaranteeService := bookingGuaranteeModule.NewService(selectedDB, bookingGuaranteeModule.NewRepository(selectedDB), stripeManager, bookingEventsRepo, log.Named("booking-guarantee"))
 
 	// ---- Orders Lifecycle ----
 	ordersLifeCycleRepo := ordersLCModule.NewOrdersLifeCycleRepository(selectedDB, customersRepo)
@@ -833,6 +838,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	locationsH := locModule.NewLocationsHandler(locationsService)
 	cashRegisterH := cashregisterModule.NewCashRegisterHandler(cashRegisterService)
 	bookingsH := bookingsModule.NewBookingsHandler(bookingsService)
+	bookingGuaranteeH := bookingGuaranteeModule.NewHandler(bookingGuaranteeService)
 	customersH := customersModule.NewCustomersHandler(customersService)
 	// Compte client (avance et ardoise, docs/customer-accounts.md) : le
 	// registre ouvert de l'appareil est trouvé comme pour un paiement.
@@ -2324,6 +2330,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/settings", bookingsH.GetBookingSettings)
 		r.Get("/settings/duration-rules", bookingsH.ListBookingDurationRules)
 		r.Get("/settings/hours", bookingsH.GetBookingSettingsHours)
+		r.Get("/settings/guarantee", bookingGuaranteeH.GetSettings)
 
 		// RBAC lot 10 : bookings.manage — CONFIGURATION des paramètres de
 		// réservation (pas la prise/gestion courante des réservations,
@@ -2336,6 +2343,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Patch("/settings/duration-rules/{rule_id}", bookingsH.PatchBookingDurationRule)
 			r.Delete("/settings/duration-rules/{rule_id}", bookingsH.DeleteBookingDurationRule)
 			r.Put("/settings/hours", bookingsH.PutBookingSettingsHours)
+			r.Put("/settings/guarantee", bookingGuaranteeH.PutSettings)
 		})
 
 		r.Post("/create", bookingsH.CreateBooking)

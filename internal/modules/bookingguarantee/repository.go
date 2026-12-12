@@ -1,0 +1,664 @@
+package bookingguarantee
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"welloresto-api/internal/database/dbx"
+	"welloresto-api/internal/models"
+)
+
+// ErrAttemptInProgress : une tentative est déjà en cours pour cette empreinte
+// (index unique uq_bga_one_pending).
+var ErrAttemptInProgress = errors.New("booking guarantee: attempt in progress")
+
+// Repository : accès à booking_guarantees, booking_guarantee_attempts et aux
+// réglages de l'empreinte (bookings_settings).
+type Repository struct {
+	db *sql.DB
+}
+
+func NewRepository(db *sql.DB) *Repository {
+	return &Repository{db: db}
+}
+
+func (r *Repository) conn(ctx context.Context) *dbx.DB {
+	return dbx.GetDB(ctx, r.db)
+}
+
+// --- Réglages ---------------------------------------------------------------
+
+// errNoBookingSettings : l'établissement n'a jamais enregistré ses réglages
+// de réservation (ligne bookings_settings absente).
+var errNoBookingSettings = errors.New("booking guarantee: no bookings_settings row")
+
+// GetSettings lit les réglages de l'empreinte. Sans ligne de réglages : valeurs
+// par défaut (désactivée). Colonnes absentes (migration 239 non jouée) :
+// erreur, que l'appelant traite comme « désactivée ».
+func (r *Repository) GetSettings(ctx context.Context, merchantID string) (Settings, error) {
+	s := defaultSettings()
+	var amount sql.NullInt64
+	err := r.conn(ctx).QueryRowContext(ctx, `
+		SELECT guarantee_enabled, guarantee_amount_per_person_cents,
+		       guarantee_min_party_size, guarantee_free_cancellation_hours
+		FROM bookings_settings
+		WHERE merchant_id = ?
+		ORDER BY id
+		LIMIT 1`, merchantID).Scan(&s.Enabled, &amount, &s.MinPartySize, &s.FreeCancellationHours)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, nil
+	}
+	if err != nil {
+		return s, fmt.Errorf("booking guarantee: read settings: %w", err)
+	}
+	if amount.Valid {
+		v := int(amount.Int64)
+		s.AmountPerPersonCents = &v
+	}
+	return s, nil
+}
+
+// SaveSettings écrit les réglages sur la ligne de réglages lue par les autres
+// lecteurs (la plus ancienne, cf. bookings.UpsertBookingSettings).
+func (r *Repository) SaveSettings(ctx context.Context, merchantID string, s Settings) error {
+	var amount any
+	if s.AmountPerPersonCents != nil {
+		amount = *s.AmountPerPersonCents
+	}
+	res, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE bookings_settings
+		SET guarantee_enabled = ?, guarantee_amount_per_person_cents = ?,
+		    guarantee_min_party_size = ?, guarantee_free_cancellation_hours = ?
+		WHERE id = (SELECT id FROM bookings_settings WHERE merchant_id = ? ORDER BY id LIMIT 1)`,
+		s.Enabled, amount, s.MinPartySize, s.FreeCancellationHours, merchantID)
+	if err != nil {
+		return fmt.Errorf("booking guarantee: save settings: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errNoBookingSettings
+	}
+	return nil
+}
+
+// StripeAccountID : compte Stripe Connect enregistré de l'établissement (""
+// sans compte).
+func (r *Repository) StripeAccountID(ctx context.Context, merchantID string) (string, error) {
+	var id sql.NullString
+	err := r.conn(ctx).QueryRowContext(ctx, `
+		SELECT account_id FROM stripe_accounts
+		WHERE merchant_id = ? AND COALESCE(TRIM(account_id), '') <> ''
+		LIMIT 1`, merchantID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("booking guarantee: stripe account: %w", err)
+	}
+	return strings.TrimSpace(id.String), nil
+}
+
+// NoShowVAT : taux de la catégorie de TVA des frais (-2, D15) et si elle est
+// active. ok=false si la catégorie n'existe pas.
+func (r *Repository) NoShowVAT(ctx context.Context) (rate float64, enabled, ok bool, err error) {
+	err = r.conn(ctx).QueryRowContext(ctx,
+		`SELECT tva_rate, enabled FROM tva_categories WHERE tva_id = ?`, models.TVACategoryNoShowID).Scan(&rate, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, nil
+	}
+	if err != nil {
+		return 0, false, false, fmt.Errorf("booking guarantee: no-show vat: %w", err)
+	}
+	return rate, enabled, true, nil
+}
+
+// --- Réservation ------------------------------------------------------------
+
+// BookingInfo : ce que le module lit d'une réservation et de son client.
+type BookingInfo struct {
+	BookingID        string
+	BookingNumber    string
+	MerchantID       string
+	MerchantName     string
+	Timezone         string
+	Status           string
+	LateCancellation bool
+	PartySize        int
+	StartAt          time.Time
+	CustomerID       string
+	CustomerName     string
+	CustomerEmail    string
+	CustomerPhone    string
+}
+
+// Booking lit une réservation de l'établissement (models.ErrNotFound sinon).
+func (r *Repository) Booking(ctx context.Context, merchantID, bookingID string) (BookingInfo, error) {
+	var b BookingInfo
+	id, err := strconv.ParseInt(strings.TrimSpace(bookingID), 10, 64)
+	if err != nil {
+		return b, models.ErrNotFound
+	}
+	var name, email, phone, tz sql.NullString
+	err = r.conn(ctx).QueryRowContext(ctx, `
+		SELECT CAST(b.booking_id AS TEXT), b.booking_number, b.merchant_id, COALESCE(m.fullname, ''),
+		       m.timezone, b.status, b.late_cancellation, b.party_size, b.booking_date_from,
+		       CAST(b.customer_id AS TEXT), c.customer_name, c.customer_email, c.customer_tel
+		FROM bookings b
+		LEFT JOIN merchant m ON CAST(m.id AS TEXT) = b.merchant_id
+		LEFT JOIN customer c ON c.customer_id = b.customer_id
+		WHERE b.booking_id = ? AND b.merchant_id = ?`, id, merchantID).Scan(
+		&b.BookingID, &b.BookingNumber, &b.MerchantID, &b.MerchantName,
+		&tz, &b.Status, &b.LateCancellation, &b.PartySize, &b.StartAt,
+		&b.CustomerID, &name, &email, &phone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, models.ErrNotFound
+	}
+	if err != nil {
+		return b, fmt.Errorf("booking guarantee: read booking: %w", err)
+	}
+	b.Timezone = tz.String
+	b.CustomerName, b.CustomerEmail, b.CustomerPhone = name.String, email.String, phone.String
+	return b, nil
+}
+
+// SetLateCancellation marque (ou non) une réservation comme annulée tardivement.
+func (r *Repository) SetLateCancellation(ctx context.Context, merchantID, bookingID string, late bool) error {
+	_, err := r.conn(ctx).ExecContext(ctx,
+		`UPDATE bookings SET late_cancellation = ? WHERE booking_id = ? AND merchant_id = ?`,
+		late, bookingID, merchantID)
+	return err
+}
+
+// --- Empreintes ---------------------------------------------------------------
+
+const guaranteeColumns = `id, CAST(booking_id AS TEXT), merchant_id, status, amount_per_person_cents, party_size,
+	free_cancellation_hours, policy_text, policy_accepted_at, COALESCE(stripe_account_id, ''),
+	COALESCE(stripe_customer_id, ''), COALESCE(checkout_session_id, ''), COALESCE(setup_intent_id, ''),
+	COALESCE(payment_method_id, ''), COALESCE(card_brand, ''), COALESCE(card_last4, ''),
+	charged_amount_cents, refunded_amount_cents, COALESCE(CAST(fee_order_id AS TEXT), ''),
+	charge_deadline, released_at, COALESCE(released_reason, ''), created_at, updated_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanGuarantee(s rowScanner) (*Guarantee, error) {
+	var g Guarantee
+	var accepted, released sql.NullTime
+	var charged sql.NullInt64
+	err := s.Scan(&g.ID, &g.BookingID, &g.MerchantID, &g.Status, &g.AmountPerPersonCents, &g.PartySize,
+		&g.FreeCancellationHours, &g.PolicyText, &accepted, &g.StripeAccountID,
+		&g.StripeCustomerID, &g.CheckoutSessionID, &g.SetupIntentID,
+		&g.PaymentMethodID, &g.CardBrand, &g.CardLast4,
+		&charged, &g.RefundedAmountCents, &g.FeeOrderID,
+		&g.ChargeDeadline, &released, &g.ReleasedReason, &g.CreatedAt, &g.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	g.CardLast4 = strings.TrimSpace(g.CardLast4)
+	if accepted.Valid {
+		t := accepted.Time
+		g.PolicyAcceptedAt = &t
+	}
+	if released.Valid {
+		t := released.Time
+		g.ReleasedAt = &t
+	}
+	if charged.Valid {
+		v := int(charged.Int64)
+		g.ChargedAmountCents = &v
+	}
+	return &g, nil
+}
+
+// InsertAwaiting crée l'empreinte d'une réservation qui attend la carte, dans
+// la transaction de création de la réservation.
+func (r *Repository) InsertAwaiting(ctx context.Context, g Guarantee) (int64, error) {
+	bookingID, err := strconv.ParseInt(strings.TrimSpace(g.BookingID), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("booking guarantee: booking id %q: %w", g.BookingID, err)
+	}
+	var id int64
+	err = r.conn(ctx).QueryRowContext(ctx, `
+		INSERT INTO booking_guarantees (
+			booking_id, merchant_id, status, amount_per_person_cents, party_size,
+			free_cancellation_hours, policy_text, policy_accepted_at, stripe_account_id, charge_deadline
+		) VALUES (?, ?, ?, ?, ?, ?, ?, now(), ?, ?)
+		RETURNING id`,
+		bookingID, g.MerchantID, StatusAwaiting, g.AmountPerPersonCents, g.PartySize,
+		g.FreeCancellationHours, g.PolicyText, nullIfEmpty(g.StripeAccountID), g.ChargeDeadline).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("booking guarantee: insert: %w", err)
+	}
+	return id, nil
+}
+
+// ByBooking : empreinte d'une réservation de l'établissement (nil si aucune).
+func (r *Repository) ByBooking(ctx context.Context, merchantID, bookingID string) (*Guarantee, error) {
+	id, err := strconv.ParseInt(strings.TrimSpace(bookingID), 10, 64)
+	if err != nil {
+		return nil, nil
+	}
+	g, err := scanGuarantee(r.conn(ctx).QueryRowContext(ctx,
+		`SELECT `+guaranteeColumns+` FROM booking_guarantees WHERE booking_id = ? AND merchant_id = ?`, id, merchantID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: read: %w", err)
+	}
+	return g, nil
+}
+
+// ByID : empreinte par identifiant (nil si aucune).
+func (r *Repository) ByID(ctx context.Context, id int64) (*Guarantee, error) {
+	g, err := scanGuarantee(r.conn(ctx).QueryRowContext(ctx,
+		`SELECT `+guaranteeColumns+` FROM booking_guarantees WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: read %d: %w", id, err)
+	}
+	return g, nil
+}
+
+// LockByBooking relit l'empreinte en la verrouillant (FOR UPDATE), dans la
+// transaction de l'appelant.
+func (r *Repository) LockByBooking(ctx context.Context, merchantID, bookingID string) (*Guarantee, error) {
+	id, err := strconv.ParseInt(strings.TrimSpace(bookingID), 10, 64)
+	if err != nil {
+		return nil, nil
+	}
+	g, err := scanGuarantee(r.conn(ctx).QueryRowContext(ctx,
+		`SELECT `+guaranteeColumns+` FROM booking_guarantees WHERE booking_id = ? AND merchant_id = ? FOR UPDATE`, id, merchantID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: lock: %w", err)
+	}
+	return g, nil
+}
+
+// set : une colonne modifiée par une transition (nom écrit dans le code,
+// jamais venu d'une requête).
+type set struct {
+	col string
+	val any
+}
+
+// Transition fait passer l'empreinte id d'un des statuts from à to, avec les
+// colonnes données. Faux si l'empreinte n'était dans aucun de ces statuts :
+// la transition a déjà eu lieu (webhook reçu deux fois, double clic) ou
+// n'est plus permise ; l'appelant ne fait alors rien d'autre.
+func (r *Repository) Transition(ctx context.Context, id int64, from []string, to string, sets ...set) (bool, error) {
+	if len(from) == 0 {
+		return false, errors.New("booking guarantee: transition without origin")
+	}
+	var b strings.Builder
+	args := make([]any, 0, len(sets)+len(from)+2)
+	b.WriteString(`UPDATE booking_guarantees SET status = ?, updated_at = now()`)
+	args = append(args, to)
+	for _, s := range sets {
+		b.WriteString(", " + s.col + " = ?")
+		args = append(args, s.val)
+	}
+	b.WriteString(` WHERE id = ? AND status IN (` + placeholders(len(from)) + `)`)
+	args = append(args, id)
+	for _, f := range from {
+		args = append(args, f)
+	}
+	res, err := r.conn(ctx).ExecContext(ctx, b.String(), args...)
+	if err != nil {
+		return false, fmt.Errorf("booking guarantee: transition %d -> %s: %w", id, to, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// SetCheckout enregistre le client Stripe et la session d'enregistrement de
+// carte d'une empreinte qui attend sa carte.
+func (r *Repository) SetCheckout(ctx context.Context, id int64, customerID, sessionID string) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees
+		SET stripe_customer_id = ?, checkout_session_id = ?, updated_at = now()
+		WHERE id = ? AND status = ?`, customerID, sessionID, id, StatusAwaiting)
+	return err
+}
+
+// SetPartySize met à jour le nombre de couverts d'une empreinte encore
+// prélevable (modification de la réservation).
+func (r *Repository) SetPartySize(ctx context.Context, id int64, partySize int) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees SET party_size = ?, updated_at = now()
+		WHERE id = ? AND status IN (?, ?, ?)`, partySize, id, StatusAwaiting, StatusActive, StatusChargeFailed)
+	return err
+}
+
+// SetChargeDeadline : nouvelle échéance (réservation déplacée).
+func (r *Repository) SetChargeDeadline(ctx context.Context, id int64, deadline time.Time) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees SET charge_deadline = ?, updated_at = now()
+		WHERE id = ? AND status IN (?, ?, ?, ?)`, deadline, id, StatusAwaiting, StatusActive, StatusChargeFailed, StatusRequiresAction)
+	return err
+}
+
+// AddRefunded porte le cumul remboursé à total s'il est plus grand que celui
+// enregistré, et renvoie l'écart (0 = déjà enregistré). Dans la transaction
+// de l'appelant, qui tient le verrou de l'empreinte.
+func (r *Repository) AddRefunded(ctx context.Context, id int64, total int) (int, error) {
+	var before int
+	if err := r.conn(ctx).QueryRowContext(ctx,
+		`SELECT refunded_amount_cents FROM booking_guarantees WHERE id = ? FOR UPDATE`, id).Scan(&before); err != nil {
+		return 0, fmt.Errorf("booking guarantee: refunded: %w", err)
+	}
+	if total <= before {
+		return 0, nil
+	}
+	if _, err := r.conn(ctx).ExecContext(ctx,
+		`UPDATE booking_guarantees SET refunded_amount_cents = ?, updated_at = now() WHERE id = ?`, total, id); err != nil {
+		return 0, fmt.Errorf("booking guarantee: refunded: %w", err)
+	}
+	return total - before, nil
+}
+
+// --- Tentatives ---------------------------------------------------------------
+
+const attemptColumns = `id, guarantee_id, attempt_no, kind, amount_cents, fee_label,
+	COALESCE(payment_intent_id, ''), COALESCE(checkout_session_id, ''), status,
+	COALESCE(decline_code, ''), COALESCE(error_message, ''), COALESCE(actor_user_id, ''),
+	actor_source, COALESCE(CAST(fee_order_id AS TEXT), ''), created_at, updated_at`
+
+func scanAttempt(s rowScanner) (*Attempt, error) {
+	var a Attempt
+	err := s.Scan(&a.ID, &a.GuaranteeID, &a.AttemptNo, &a.Kind, &a.AmountCents, &a.FeeLabel,
+		&a.PaymentIntentID, &a.CheckoutSessionID, &a.Status,
+		&a.DeclineCode, &a.ErrorMessage, &a.ActorUserID,
+		&a.ActorSource, &a.FeeOrderID, &a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// InsertAttempt crée une tentative au numéro suivant. ErrAttemptInProgress si
+// une tentative est déjà en cours.
+func (r *Repository) InsertAttempt(ctx context.Context, a Attempt) (*Attempt, error) {
+	db := r.conn(ctx)
+	var next int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM booking_guarantee_attempts WHERE guarantee_id = ?`,
+		a.GuaranteeID).Scan(&next); err != nil {
+		return nil, fmt.Errorf("booking guarantee: attempt number: %w", err)
+	}
+	a.AttemptNo = next
+	a.Status = AttemptPending
+	err := db.QueryRowContext(ctx, `
+		INSERT INTO booking_guarantee_attempts (
+			guarantee_id, attempt_no, kind, amount_cents, fee_label, status, actor_user_id, actor_source
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id, created_at, updated_at`,
+		a.GuaranteeID, a.AttemptNo, a.Kind, a.AmountCents, a.FeeLabel, a.Status,
+		nullIfEmpty(a.ActorUserID), a.ActorSource).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	if dbx.IsDuplicateEntry(err) {
+		return nil, ErrAttemptInProgress
+	}
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: insert attempt: %w", err)
+	}
+	return &a, nil
+}
+
+// CountAttempts : nombre de tentatives d'un type pour une empreinte.
+func (r *Repository) CountAttempts(ctx context.Context, guaranteeID int64, kind string) (int, error) {
+	var n int
+	err := r.conn(ctx).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM booking_guarantee_attempts WHERE guarantee_id = ? AND kind = ?`,
+		guaranteeID, kind).Scan(&n)
+	return n, err
+}
+
+// SetAttemptStripeRefs enregistre le PaymentIntent et/ou la session d'une
+// tentative (valeurs vides ignorées).
+func (r *Repository) SetAttemptStripeRefs(ctx context.Context, attemptID int64, paymentIntentID, sessionID string) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantee_attempts
+		SET payment_intent_id = COALESCE(?, payment_intent_id),
+		    checkout_session_id = COALESCE(?, checkout_session_id),
+		    updated_at = now()
+		WHERE id = ?`, nullIfEmpty(paymentIntentID), nullIfEmpty(sessionID), attemptID)
+	return err
+}
+
+// FinishAttempt fait passer une tentative d'un des statuts from à to. Faux si
+// elle n'y était plus (déjà conclue).
+func (r *Repository) FinishAttempt(ctx context.Context, attemptID int64, from []string, to, declineCode, message string) (bool, error) {
+	args := []any{to, nullIfEmpty(declineCode), nullIfEmpty(truncate(message, 500)), attemptID}
+	for _, f := range from {
+		args = append(args, f)
+	}
+	res, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantee_attempts
+		SET status = ?, decline_code = ?, error_message = ?, updated_at = now()
+		WHERE id = ? AND status IN (`+placeholders(len(from))+`)`, args...)
+	if err != nil {
+		return false, fmt.Errorf("booking guarantee: finish attempt %d: %w", attemptID, err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// SetAttemptFeeOrder rattache la commande de frais à la tentative et à son
+// empreinte.
+func (r *Repository) SetAttemptFeeOrder(ctx context.Context, attemptID, guaranteeID int64, orderID string) error {
+	db := r.conn(ctx)
+	if _, err := db.ExecContext(ctx,
+		`UPDATE booking_guarantee_attempts SET fee_order_id = ?, updated_at = now() WHERE id = ?`, orderID, attemptID); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx,
+		`UPDATE booking_guarantees SET fee_order_id = ?, updated_at = now() WHERE id = ?`, orderID, guaranteeID)
+	return err
+}
+
+// AttemptByID, AttemptByIntent, AttemptBySession : nil si aucune.
+func (r *Repository) AttemptByID(ctx context.Context, id int64) (*Attempt, error) {
+	return r.oneAttempt(ctx, `id = ?`, id)
+}
+
+func (r *Repository) AttemptByIntent(ctx context.Context, paymentIntentID string) (*Attempt, error) {
+	if strings.TrimSpace(paymentIntentID) == "" {
+		return nil, nil
+	}
+	return r.oneAttempt(ctx, `payment_intent_id = ?`, paymentIntentID)
+}
+
+func (r *Repository) AttemptBySession(ctx context.Context, sessionID string) (*Attempt, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	return r.oneAttempt(ctx, `checkout_session_id = ?`, sessionID)
+}
+
+func (r *Repository) oneAttempt(ctx context.Context, where string, arg any) (*Attempt, error) {
+	a, err := scanAttempt(r.conn(ctx).QueryRowContext(ctx,
+		`SELECT `+attemptColumns+` FROM booking_guarantee_attempts WHERE `+where+` ORDER BY id LIMIT 1`, arg))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: read attempt: %w", err)
+	}
+	return a, nil
+}
+
+// Attempts : tentatives d'une empreinte, de la plus ancienne à la plus récente.
+func (r *Repository) Attempts(ctx context.Context, guaranteeID int64) ([]Attempt, error) {
+	rows, err := r.conn(ctx).QueryContext(ctx,
+		`SELECT `+attemptColumns+` FROM booking_guarantee_attempts WHERE guarantee_id = ? ORDER BY attempt_no`, guaranteeID)
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: attempts: %w", err)
+	}
+	defer rows.Close()
+	out := []Attempt{}
+	for rows.Next() {
+		a, err := scanAttempt(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// --- Listes des tâches --------------------------------------------------------
+
+// AwaitingBefore : empreintes qui attendent leur carte, créées avant before.
+func (r *Repository) AwaitingBefore(ctx context.Context, before time.Time, limit int) ([]Guarantee, error) {
+	return r.listGuarantees(ctx, `status = ? AND created_at < ? ORDER BY id LIMIT ?`, StatusAwaiting, before, limit)
+}
+
+// ToRelease : empreintes encore prélevables dont la carte doit être libérée :
+// échéance passée, ou réservation venue, refusée ou annulée à temps (§9.1).
+func (r *Repository) ToRelease(ctx context.Context, now time.Time, limit int) ([]Guarantee, error) {
+	return r.listGuarantees(ctx, `status IN (?, ?, ?) AND (
+			charge_deadline < ?
+			OR EXISTS (SELECT 1 FROM bookings b WHERE b.booking_id = booking_guarantees.booking_id
+			           AND (b.status IN ('completed', 'denied', 'DENIED')
+			                OR (b.status IN ('cancelled', 'CANCELED') AND b.late_cancellation = FALSE))))
+		ORDER BY id LIMIT ?`,
+		StatusActive, StatusChargeFailed, StatusRequiresAction, now, limit)
+}
+
+// ChargePendingBefore : empreintes en cours de prélèvement depuis avant before
+// sans tentative en cours (tentative perdue : réponse jamais enregistrée).
+func (r *Repository) ChargePendingBefore(ctx context.Context, before time.Time, limit int) ([]Guarantee, error) {
+	return r.listGuarantees(ctx, `status = ? AND updated_at < ?
+		AND NOT EXISTS (SELECT 1 FROM booking_guarantee_attempts a WHERE a.guarantee_id = booking_guarantees.id AND a.status = ?)
+		ORDER BY id LIMIT ?`, StatusChargePending, before, AttemptPending, limit)
+}
+
+func (r *Repository) listGuarantees(ctx context.Context, where string, args ...any) ([]Guarantee, error) {
+	rows, err := r.conn(ctx).QueryContext(ctx, `SELECT `+guaranteeColumns+` FROM booking_guarantees WHERE `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: list: %w", err)
+	}
+	defer rows.Close()
+	out := []Guarantee{}
+	for rows.Next() {
+		g, err := scanGuarantee(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *g)
+	}
+	return out, rows.Err()
+}
+
+// PendingAttemptsBefore : tentatives en cours créées avant before.
+func (r *Repository) PendingAttemptsBefore(ctx context.Context, before time.Time, limit int) ([]Attempt, error) {
+	return r.listAttempts(ctx, `status = ? AND created_at < ? ORDER BY id LIMIT ?`, AttemptPending, before, limit)
+}
+
+// SucceededWithoutOrder : prélèvements réussis dont la commande de frais n'a
+// pas été créée (§8.1).
+func (r *Repository) SucceededWithoutOrder(ctx context.Context, limit int) ([]Attempt, error) {
+	return r.listAttempts(ctx, `status = ? AND fee_order_id IS NULL AND payment_intent_id IS NOT NULL ORDER BY id LIMIT ?`, AttemptSucceeded, limit)
+}
+
+func (r *Repository) listAttempts(ctx context.Context, where string, args ...any) ([]Attempt, error) {
+	rows, err := r.conn(ctx).QueryContext(ctx, `SELECT `+attemptColumns+` FROM booking_guarantee_attempts WHERE `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: list attempts: %w", err)
+	}
+	defer rows.Close()
+	out := []Attempt{}
+	for rows.Next() {
+		a, err := scanAttempt(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// ToProcessItem : réservation absente ou annulée tardivement dont la carte
+// peut encore être prélevée (liste « Empreintes à traiter »).
+type ToProcessItem struct {
+	BookingID        string    `json:"booking_id"`
+	BookingNumber    string    `json:"booking_number"`
+	BookingStatus    string    `json:"booking_status"`
+	LateCancellation bool      `json:"late_cancellation"`
+	StartAt          time.Time `json:"start_at"`
+	PartySize        int       `json:"party_size"`
+	CustomerName     string    `json:"customer_name"`
+	GuaranteeStatus  string    `json:"guarantee_status"`
+	MaxAmountCents   int       `json:"max_amount_cents"`
+	ChargeDeadline   time.Time `json:"charge_deadline"`
+	CardBrand        string    `json:"card_brand,omitempty"`
+	CardLast4        string    `json:"card_last4,omitempty"`
+}
+
+// ToProcess : liste « Empreintes à traiter » d'un établissement (§7.1).
+func (r *Repository) ToProcess(ctx context.Context, merchantID string, now time.Time) ([]ToProcessItem, error) {
+	rows, err := r.conn(ctx).QueryContext(ctx, `
+		SELECT CAST(b.booking_id AS TEXT), b.booking_number, b.status, b.late_cancellation, b.booking_date_from,
+		       g.party_size, COALESCE(c.customer_name, ''), g.status,
+		       g.amount_per_person_cents * g.party_size, g.charge_deadline,
+		       COALESCE(g.card_brand, ''), COALESCE(g.card_last4, '')
+		FROM booking_guarantees g
+		INNER JOIN bookings b ON b.booking_id = g.booking_id
+		LEFT JOIN customer c ON c.customer_id = b.customer_id
+		WHERE g.merchant_id = ?
+		  AND g.status IN (?, ?, ?)
+		  AND g.charge_deadline >= ?
+		  AND (b.status = 'no_show' OR (b.status IN ('cancelled', 'CANCELED') AND b.late_cancellation = TRUE))
+		ORDER BY b.booking_date_from DESC`,
+		merchantID, StatusActive, StatusChargeFailed, StatusRequiresAction, now)
+	if err != nil {
+		return nil, fmt.Errorf("booking guarantee: to process: %w", err)
+	}
+	defer rows.Close()
+	out := []ToProcessItem{}
+	for rows.Next() {
+		var it ToProcessItem
+		if err := rows.Scan(&it.BookingID, &it.BookingNumber, &it.BookingStatus, &it.LateCancellation, &it.StartAt,
+			&it.PartySize, &it.CustomerName, &it.GuaranteeStatus,
+			&it.MaxAmountCents, &it.ChargeDeadline, &it.CardBrand, &it.CardLast4); err != nil {
+			return nil, err
+		}
+		it.CardLast4 = strings.TrimSpace(it.CardLast4)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// --- Utilitaires ----------------------------------------------------------------
+
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
+}
+
+func nullIfEmpty(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func truncate(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
