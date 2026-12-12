@@ -549,7 +549,7 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [x] Exclusions fidélité, statistiques, avis, analyses ; libellé d'export. (API ; listes de canaux du back-office en partie 3.)
 - [x] Tâches `ExpireAwaitingGuarantees` (5 min), `ReconcileBookingGuarantees` (10 min), `ExpireBookingGuarantees` (quotidienne).
 - [x] Gabarits e-mail : bloc politique dans la confirmation, `booking_guarantee_charged.html`, `booking_guarantee_payment_link.html` + tests de rendu.
-- [ ] Caisse, back-office, site. (Partie 3.)
+- [ ] Caisse, back-office, site. (Partie 3 : site fait, §18.1 ; back-office et caisse à faire.)
 - [x] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13. (API : Postgres et mode test Stripe passés, §17.3 ; site et chaîne complète à la recette.)
 - [x] ~~Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.~~ Remplacé le 2026-12-12 (§16.5) : le prix garde le taux le plus élevé du panier et `freezeOrderVAT` fige ce même taux.
@@ -693,3 +693,25 @@ Codée sur `staging` en quatre commits (`4c7ce57` module et réglages, `9a36234`
 - **Partie 3** : site de réservation (formulaire Stripe intégré, `VITE_STRIPE_PUBLISHABLE_KEY` — pas encore posée sur le déploiement staging du site, Ilies la pose ; attente de validation, « Réessayer », « Régler les frais »), back-office (réglages, liste « Empreintes à traiter », actions, canal `RESERVATION` dans les listes en dur), caisse (non commitée).
 - **Chaîne complète** (vraie commande de frais, Z, `cmd/verify_fiscal`) : critère de §13, à faire à la recette sur l'établissement de démonstration.
 - **Alertes** : une tentative sans réponse depuis plus d'1 h écrit `guarantee_charge_pending_too_long` toutes les 10 min ; l'alerte e-mail regroupe par type et par établissement (pas de renvoi avant 6 h).
+
+---
+
+## 18. Mise en œuvre — partie 3 : écrans (2026-12-12)
+
+### 18.1 Site de réservation (`luxury-table-booking`, branche `staging`)
+
+| Élément | Fait |
+|---|---|
+| Configuration | `open-hours` lu avec `guarantee` (`RestaurantInfo.guarantee`). |
+| Coordonnées | Si l'empreinte s'applique au nombre de convives : encadré « Empreinte bancaire », texte de la politique (aperçu calculé comme `PolicyText`, vérifié par un test), **case obligatoire**, bouton « Continuer vers le paiement sécurisé ». Texte changé (autre nombre de convives) : case à recocher. `guarantee_acceptance_required` de l'API (réglages changés depuis le chargement) : encadré affiché avec le texte de l'API, configuration rechargée, rien n'est créé. |
+| Carte | **Sur la page de la réservation**, pas dans une 4ᵉ étape du formulaire : la page survit à un rechargement et sert aussi au retour du client. La session de la création y est passée par l'état de navigation ; sans elle (rechargement, retour plus tard) : « Votre réservation n'est pas encore confirmée… gardée 15 minutes » + « Enregistrer ma carte » (`guarantee/retry`). Formulaire Stripe intégré (`initEmbeddedCheckout`, `stripeAccount` = compte du restaurant), un seul à la fois (ouvertures enchaînées, destruction au démontage). Formulaire qui ne s'affiche pas : « Réessayer » (nouvelle session). |
+| Validation | `onComplete` ou retour `?guarantee=return` : « Validation de votre carte… », `guarantee-status` toutes les 2 s pendant 60 s. Confirmée → page relue (« Carte Visa •••• 4242 enregistrée » + politique). Délai dépassé → « Vérifier à nouveau » / « Réessayer ». Réservation annulée entre-temps → page relue (écran « annulée »). |
+| Pendant l'attente | Statut `awaiting_guarantee` : écran « Dernière étape : votre carte », badge « Carte à enregistrer » ; « Modifier » masqué (le montant de la session est figé), « Annuler » gardé. |
+| Annulation | `late_cancellation_fee_cents > 0` : bandeau « Annulation tardive : 40,00 € pourront être prélevés. Annuler quand même ? ». |
+| Frais à régler | `payment_due` : encadré (libellé, montant, « Lien valable jusqu'au… »), bouton « Régler les frais » → `GET …/guarantee/payment` → page Stripe. Retour `?guarantee=paid` : « Paiement reçu », encadré masqué. Déjà payé : message, page relue. Paramètres `guarantee`/`session_id` retirés de l'adresse après lecture. |
+| Erreurs | `request()` garde le code de l'API quand un refus arrive avec un code HTTP (routes de l'empreinte) ; messages client en français dans `STATUS_MESSAGES`. |
+| Stripe.js | `@stripe/stripe-js` **v8** (Stripe.js « clover »), même version d'API que les sessions créées par l'API (stripe-go v84, `2025-12-15.clover`) ; ne pas passer en v9+ sans monter stripe-go. Clé `VITE_STRIPE_PUBLISHABLE_KEY` (ajoutée à `.env.example`) ; absente → formulaire indisponible, message au client, erreur en console. |
+
+Fichiers : `src/lib/guarantee.ts` (textes, regroupés pour une future traduction), `src/lib/stripe.ts`, `src/components/GuaranteeCheckout.tsx`, `src/components/BookingGuarantee.tsx`, `src/lib/api.ts`, `src/pages/Index.tsx`, `src/pages/Reservation.tsx`, `src/components/BookingForm.tsx`, `src/components/StatusBadge.tsx`.
+
+Vérifié le 2026-12-12 : tests unitaires (`src/lib/guarantee.test.ts`, 7) ; parcours dans un navigateur (iPhone 13) contre un faux `/rsv` et un faux Stripe.js, 23 contrôles passés, aucune erreur JavaScript (recette décrite dans `.claude/skills/verify/SKILL.md` du site) ; `npm run build`. **Non vérifié** : le vrai formulaire Stripe (clé publique absente en local) — à la recette, avec `VITE_STRIPE_PUBLISHABLE_KEY` posée sur le déploiement staging du site.

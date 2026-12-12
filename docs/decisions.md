@@ -1,3 +1,12 @@
+### Lot D du plan réservation, partie 3 — site de réservation (2026-12-12)
+
+Écrans du site `luxury-table-booking` pour l'empreinte bancaire (`docs/reservation-empreinte.md` §18.1).
+- **La carte s'enregistre sur la page de la réservation**, pas dans une 4ᵉ étape du formulaire : la page survit à un rechargement et sert aussi au client qui revient plus tard (« Enregistrer ma carte »).
+- **Stripe.js gardé en v8** (`@stripe/stripe-js`, version « clover ») : même version d'API que les sessions créées par l'API (stripe-go v84). Monter l'un sans l'autre peut casser le formulaire.
+- **« Modifier » masqué** tant que la carte n'est pas enregistrée : le montant de la session Stripe est figé.
+
+Statut : commité et poussé sur la branche `staging` du site. Parcours vérifié dans un navigateur contre un faux `/rsv` et un faux Stripe.js. Le vrai formulaire Stripe attend la clé `VITE_STRIPE_PUBLISHABLE_KEY` sur le déploiement staging du site (rappel dans `docs/REMINDERS.md`).
+
 ### Lot D du plan réservation, partie 2 — empreinte bancaire dans l'API (2026-12-12)
 
 Partie 2 de `docs/reservation-empreinte.md` (§17) : Stripe, réglages, parcours en ligne, actions du personnel, webhooks, tâches. Désactivée par défaut, rien de visible avant la partie 3 (site, back-office, caisse).
