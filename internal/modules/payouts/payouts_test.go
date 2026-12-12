@@ -34,12 +34,13 @@ func TestAggregate_SplitsSalesByChannelAndReconciles(t *testing.T) {
 		sale("txn_2", "pi_online", day.AddDate(0, 0, -10)),
 		sale("txn_3", "pi_kiosk", day.AddDate(0, 0, -5)),
 		sale("txn_4", "pi_unknown", day.AddDate(0, 0, -3)),
+		sale("txn_5", "pi_noshow", day.AddDate(0, 0, -3)),
 		{ID: "txn_r", Type: "refund", ReportingCategory: "refund", Amount: -300, CommissionFee: -6, StripeFee: 0, Net: -294, Created: day.AddDate(0, 0, -2), PaymentIntentID: "pi_online"},
 		{ID: "txn_p", Type: "payout", Amount: -3000, Net: -3000}, // la ligne du payout lui-même est ignorée
 	}
-	channels := map[string]Channel{"pi_online": ChannelScanNOrder, "pi_kiosk": ChannelKiosk}
-	// 4 ventes nettes 949 chacune + remboursement net -294
-	const payout = 4*949 - 294
+	channels := map[string]Channel{"pi_online": ChannelScanNOrder, "pi_kiosk": ChannelKiosk, "pi_noshow": ChannelReservation}
+	// 5 ventes nettes 949 chacune + remboursement net -294
+	const payout = 5*949 - 294
 
 	s := Aggregate(txs, channels, payout)
 	if !s.Reconciled() {
@@ -59,11 +60,14 @@ func TestAggregate_SplitsSalesByChannelAndReconciles(t *testing.T) {
 	if got := byChannel[ChannelOther]; got.Count != 1 || got.Amount != 1000 {
 		t.Errorf("Autres = %+v, want 1 vente / 1000 (PaymentIntent inconnu)", got)
 	}
-	if s.Sales != 4000 || s.Refunds != -300 || s.RefundCount != 1 {
-		t.Errorf("ventes %d / remboursements %d (%d), want 4000 / -300 (1)", s.Sales, s.Refunds, s.RefundCount)
+	if got := byChannel[ChannelReservation]; got.Count != 1 || got.Amount != 1000 {
+		t.Errorf("Frais de réservation = %+v, want 1 vente / 1000", got)
 	}
-	if s.Commission != 4*20-6 || s.StripeFees != 4*31 {
-		t.Errorf("commission %d / frais %d, want %d / %d", s.Commission, s.StripeFees, 4*20-6, 4*31)
+	if s.Sales != 5000 || s.Refunds != -300 || s.RefundCount != 1 {
+		t.Errorf("ventes %d / remboursements %d (%d), want 5000 / -300 (1)", s.Sales, s.Refunds, s.RefundCount)
+	}
+	if s.Commission != 5*20-6 || s.StripeFees != 5*31 {
+		t.Errorf("commission %d / frais %d, want %d / %d", s.Commission, s.StripeFees, 5*20-6, 5*31)
 	}
 	if s.Net != payout {
 		t.Errorf("net = %d, want %d", s.Net, payout)
@@ -146,6 +150,7 @@ func TestChannelOf(t *testing.T) {
 		{"SCANNORDER", false, ChannelScanNOrder},
 		{"KIOSK", false, ChannelKiosk},
 		{"SCANNORDER", true, ChannelKiosk},
+		{"RESERVATION", false, ChannelReservation},
 		{"WELLO_RESTO_POS", false, ChannelOther},
 		{"", false, ChannelOther},
 	} {

@@ -8,7 +8,12 @@ type Channel string
 const (
 	ChannelScanNOrder Channel = "scannorder"
 	ChannelKiosk      Channel = "kiosk"
-	ChannelOther      Channel = "other" // caisse, paiement non rattaché à une commande, ...
+	// ChannelReservation : frais d'une réservation prélevés sur l'empreinte
+	// bancaire (commandes order_source RESERVATION, docs/reservation-empreinte.md).
+	// Stocké avec ChannelOther dans payout_documents.other_amount : le détail
+	// par canal ne sert qu'au relevé du virement.
+	ChannelReservation Channel = "reservation"
+	ChannelOther       Channel = "other" // caisse, paiement non rattaché à une commande, ...
 )
 
 // Label est le libellé du canal sur le relevé.
@@ -18,6 +23,8 @@ func (c Channel) Label() string {
 		return "Commandes en ligne (ScanNOrder)"
 	case ChannelKiosk:
 		return "Borne de commande"
+	case ChannelReservation:
+		return "Frais de réservation (empreinte bancaire)"
 	default:
 		return "Autres encaissements"
 	}

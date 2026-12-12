@@ -6,6 +6,8 @@
 - **« Modifier » masqué** tant que la carte n'est pas enregistrée : le montant de la session Stripe est figé.
 - **Back-office** (§18.2) : canal `RESERVATION` ajouté à la déclaration de TVA, sinon les frais en étaient exclus dès que tous les canaux visibles étaient cochés ; pas aux filtres d'analyse, que l'API refuserait.
 - **Caisse** (§18.3) : le statut d'empreinte de chaque réservation arrive dans la liste `GET /bookings` (`guarantee_status`), lu par une requête à part qui ne peut pas faire tomber la liste ; pas un appel par ligne depuis la tablette.
+- **Pastille d'empreinte dans les listes** (demande d'Ilies, 2026-12-12) : caisse et back-office, dans la colonne Statut au back-office, jamais de colonne vide ; sans empreinte activée, les listes restent comme avant.
+- **Relevé de virement** : ligne « Frais de réservation (empreinte bancaire) » (canal `RESERVATION`), pour ne plus mêler ces frais à la carte en caisse dans « Autres encaissements ». Stockés avec les autres dans `payout_documents.other_amount`, sans migration.
 - **« Annulation tardive ? » décidée par l'API** (`cancel_would_be_late` dans la fiche) plutôt que recalculée sur la tablette : même règle que l'annulation en ligne et fuseau de l'établissement côté API. Sans fiche lisible, annulation simple (la carte est libérée), comme avant le lot D.
 
 Statut : commité et poussé sur la branche `staging` de l'API, du site et du back-office ; caisse non commitée (livrée par Ilies). Parcours du site vérifié dans un navigateur contre un faux `/rsv` et un faux Stripe.js. Le vrai formulaire Stripe attend la clé `VITE_STRIPE_PUBLISHABLE_KEY` sur le déploiement staging du site (rappel dans `docs/REMINDERS.md`).

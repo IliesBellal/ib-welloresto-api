@@ -142,7 +142,7 @@ func buildStatementPDF(m *Merchant, ref Ref, s *Summary) ([]byte, error) {
 
 	d.section("Encaissements")
 	for _, c := range s.Channels {
-		if c.Channel == ChannelOther && c.Count == 0 {
+		if (c.Channel == ChannelOther || c.Channel == ChannelReservation) && c.Count == 0 {
 			continue
 		}
 		d.row(false, fmt.Sprintf("%s — %d %s", c.Channel.Label(), c.Count, plural(c.Count, "paiement", "paiements")), formatEUR(c.Amount))

@@ -66,9 +66,10 @@ func (s *span) add(t time.Time) {
 // payoutAmount, l'écart est dans Summary.Discrepancy (à signaler, jamais caché).
 func Aggregate(txs []stripeclient.PayoutTransaction, channels map[string]Channel, payoutAmount int64) *Summary {
 	totals := map[Channel]*ChannelTotal{
-		ChannelScanNOrder: {Channel: ChannelScanNOrder},
-		ChannelKiosk:      {Channel: ChannelKiosk},
-		ChannelOther:      {Channel: ChannelOther},
+		ChannelScanNOrder:  {Channel: ChannelScanNOrder},
+		ChannelKiosk:       {Channel: ChannelKiosk},
+		ChannelReservation: {Channel: ChannelReservation},
+		ChannelOther:       {Channel: ChannelOther},
 	}
 
 	s := &Summary{Net: payoutAmount}
@@ -108,7 +109,7 @@ func Aggregate(txs []stripeclient.PayoutTransaction, channels map[string]Channel
 	}
 	s.PeriodStart, s.PeriodEnd = period.first, period.last
 
-	for _, c := range []Channel{ChannelScanNOrder, ChannelKiosk, ChannelOther} {
+	for _, c := range []Channel{ChannelScanNOrder, ChannelKiosk, ChannelReservation, ChannelOther} {
 		s.Channels = append(s.Channels, *totals[c])
 	}
 	return s

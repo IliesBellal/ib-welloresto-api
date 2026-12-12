@@ -181,9 +181,12 @@ func (s *Service) Process(ctx context.Context, p Pending) error {
 		Recipient:    recipient,
 		StatementKey: s.archive(ctx, merchant.ID, p.PayoutID, statementName, statementPDF),
 		Totals: Line{
-			ScanNOrder:  summary.channelAmount(ChannelScanNOrder),
-			Kiosk:       summary.channelAmount(ChannelKiosk),
-			Other:       summary.channelAmount(ChannelOther),
+			ScanNOrder: summary.channelAmount(ChannelScanNOrder),
+			Kiosk:      summary.channelAmount(ChannelKiosk),
+			// Frais de réservation comptés avec les autres encaissements : pas
+			// de colonne à part dans payout_documents (seul le total sert au
+			// récapitulatif mensuel).
+			Other:       summary.channelAmount(ChannelOther) + summary.channelAmount(ChannelReservation),
 			Refunds:     summary.Refunds,
 			Adjustments: summary.Adjustments,
 			Commission:  summary.Commission,

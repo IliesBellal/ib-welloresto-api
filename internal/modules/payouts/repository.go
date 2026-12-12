@@ -191,6 +191,8 @@ func channelOf(orderSource string, hasKiosk bool) Channel {
 		return ChannelKiosk
 	case orderSource == "SCANNORDER":
 		return ChannelScanNOrder
+	case orderSource == "RESERVATION":
+		return ChannelReservation
 	default:
 		return ChannelOther
 	}

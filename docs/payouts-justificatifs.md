@@ -34,7 +34,11 @@ Stripe ── payout.paid ──► webhook ──► payout_documents (pending)
    - lignes du payout : `GET /v1/balance_transactions?payout=po_…&expand[]=data.source`
      sur le compte connecté ([internal/infrastructure/stripe/payouts.go](../internal/infrastructure/stripe/payouts.go)) ;
    - rattachement des paiements aux commandes par `stripe_payments.payment_intent_id`,
-     canal tiré de `orders.order_source` (`SCANNORDER`, `KIOSK`, le reste = « autres ») ;
+     canal tiré de `orders.order_source` (`SCANNORDER`, `KIOSK`, `RESERVATION` =
+     « Frais de réservation (empreinte bancaire) », ligne masquée quand il n'y en a
+     pas, depuis le 2026-12-12 ; le reste = « autres »). Les frais de réservation
+     sont stockés avec les autres dans `payout_documents.other_amount` (seul le
+     total sert au récapitulatif mensuel) ;
    - **contrôle** : la somme des lignes doit égaler le montant du payout. Sinon
      Stripe n'a peut-être pas fini de rapprocher : le payout est retenté 3 fois
      (une par heure) puis **envoyé quand même**, avec une ligne « Écart non
