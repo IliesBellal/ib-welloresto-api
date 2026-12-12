@@ -3549,8 +3549,8 @@ func (r *OrdersLifeCycleRepository) insertPayments(ctx context.Context, req *mod
 
 // freezeOrderVAT fige sur chaque ligne de la commande la catégorie et le taux
 // de TVA du produit pour le type de commande en cours, et sur la commande le
-// taux des frais de livraison (catégorie -1) — cf.
-// docs/TVA_FIGEE_LIGNES_COMMANDE.md. Appelée après toute écriture des lignes
+// taux des frais de livraison (le plus élevé des lignes, à défaut celui de la
+// catégorie -1) — cf. docs/TVA_FIGEE_LIGNES_COMMANDE.md. Appelée après toute écriture des lignes
 // (CreateOrder, UpdateOrder) : recalcule toutes les lignes d'un coup, ce qui
 // couvre un changement de type de commande (le taux en dépend).
 //
@@ -3583,12 +3583,24 @@ func (r *OrdersLifeCycleRepository) freezeOrderVAT(ctx context.Context, orderID 
 		return fmt.Errorf("freeze order items VAT: %w", err)
 	}
 
+	// Frais de livraison : les frais d'un restaurant qui livre ses plats suivent
+	// le taux de ce qui est livré ; commande à plusieurs taux, le plus élevé
+	// (décision d'Ilies du 2026-12-12, docs/reservation-empreinte.md §16.5),
+	// comme applyDeliveryRules au calcul du prix. Sans ligne au taux connu, la
+	// catégorie -1. Mêmes taux de ligne que le ticket (receipt.GetOrderSaleLines).
 	if _, err := db.ExecContext(ctx, `
 		UPDATE orders
-		SET delivery_fees_tva_rate = (SELECT tva_rate FROM tva_categories WHERE tva_id = -1),
+		SET delivery_fees_tva_rate = COALESCE(
+		        (SELECT MAX(`+models.OrderItemTVARateSQL("oi", "tva")+`)
+		         FROM orderitems oi
+		         INNER JOIN orders o ON o.order_id = oi.order_id
+		         LEFT JOIN products p ON p.product_id = oi.product_id
+		         LEFT JOIN tva_categories tva ON tva.tva_id = `+models.OrderItemTVAIDSQL("oi", "o", "p")+`
+		         WHERE oi.order_id = ?),
+		        (SELECT tva_rate FROM tva_categories WHERE tva_id = -1)),
 		    delivery_fees_tva_reconstructed = FALSE
 		WHERE order_id = ?
-		  AND (COALESCE(state, '') <> 'CLOSED' OR delivery_fees_tva_rate IS NULL)`, orderID); err != nil {
+		  AND (COALESCE(state, '') <> 'CLOSED' OR delivery_fees_tva_rate IS NULL)`, orderID, orderID); err != nil {
 		return fmt.Errorf("freeze delivery fees VAT: %w", err)
 	}
 	return nil

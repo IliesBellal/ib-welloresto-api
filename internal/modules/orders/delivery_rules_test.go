@@ -50,24 +50,22 @@ func TestApplyDeliveryRules_MinimumCart(t *testing.T) {
 	}
 }
 
-// Test 9 de docs/lignes-de-frais.md (repris au lot D) : HT/TVA des frais de
-// livraison au taux de la catégorie -1, celui du ticket ; TTC inchangé. Sans
-// la catégorie, ancien calcul au taux le plus élevé du panier.
-func TestApplyDeliveryRules_VATFromDeliveryCategory(t *testing.T) {
-	ten := 10.0
+// TVA des frais de livraison (docs/reservation-empreinte.md §16.5) : taux le
+// plus élevé du panier, TTC inchangé. Plats seuls à 10 % : frais à 10 % ;
+// avec de l'alcool à 20 % : frais à 20 %.
+func TestApplyDeliveryRules_VATAtHighestBasketRate(t *testing.T) {
 	cases := []struct {
 		name      string
-		rate      *float64
+		maxBasket float64
 		wantHT    int
 		wantTVA   int
-		maxBasket float64
 	}{
-		{"catégorie -1 à 10 %, panier à 20 %", &ten, 1000 + 273, 200 + 27, 20},
-		{"catégorie -1 absente : taux du panier", nil, 1000 + 250, 200 + 50, 20},
+		{"plats seuls à 10 %", 10, 1000 + 273, 200 + 27},
+		{"plats et alcool à 20 %", 20, 1000 + 250, 200 + 50},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			merchant := &models.MerchantPricingInfo{DeliveryFees: 300, DeliveryFeesLimit: 5000, DeliveryFeesTVARate: tc.rate}
+			merchant := &models.MerchantPricingInfo{DeliveryFees: 300, DeliveryFeesLimit: 5000}
 			req := &models.PricingRequest{Order: &models.OrderRequest{OrderType: "DELIVERY", TTC: 1200, HT: 1000, TVA: 200}}
 			(&OrdersService{}).applyDeliveryRules(req, merchant, tc.maxBasket)
 			if req.Order.TTC != 1500 || req.Order.DeliveryFees != 300 {

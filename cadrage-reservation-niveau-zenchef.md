@@ -380,7 +380,7 @@ Types (DDL du 2026-12-11, identiques en production et en staging) : `orders.orde
 | # | Question | Pour |
 |---|---|---|
 | Q1 | ~~Délai maximum de prélèvement~~ : **7 jours** (Ilies, 2026-12-11), D4. | — |
-| Q2 | Taux de TVA des frais de livraison : le calcul du prix prend le taux le plus élevé du panier, le ticket et les rapports la catégorie -1. **Catégorie -1** (Ilies, 2026-12-11 ; décision « TVA figée » du 2026-10-04, `docs/TVA_FIGEE_LIGNES_COMMANDE.md`) : le lot D aligne le calcul du prix dessus (prévu en C2, repris par D quand C2 a été reporté le 2026-12-12). | — |
+| Q2 | Taux de TVA des frais de livraison : le calcul du prix prend le taux le plus élevé du panier, le ticket et les rapports la catégorie -1. **Catégorie -1** (Ilies, 2026-12-11 ; décision « TVA figée » du 2026-10-04, `docs/TVA_FIGEE_LIGNES_COMMANDE.md`) : le lot D aligne le calcul du prix dessus (prévu en C2, repris par D quand C2 a été reporté le 2026-12-12). **Remplacé le 2026-12-12** après vérification réglementaire : taux le plus élevé des lignes de la commande (décision d'Ilies du 2026-12-12, `docs/reservation-empreinte.md` §16.5), au prix comme au ticket. | — |
 | Q3 | Mention de la politique d'empreinte dans les CGV de WelloResto (le restaurant fixe sa politique, WelloResto l'exécute) : **en dernier**, avant la mise en production (Ilies, 2026-12-11). | — |
 | Q4 | ~~Autres types de frais~~ : pas besoin pour l'instant (Ilies, 2026-12-11). | — |
 

@@ -24,6 +24,12 @@ montants (exigence d'inaltérabilité, loi anti-fraude 2018).
   change le libellé d'un ancien rapport, jamais ses montants.
 - **Frais de livraison** : la catégorie est toujours `-1`, on ne fige que le
   taux, sur la commande (`orders.delivery_fees_tva_rate`).
+  **Modifié le 2026-12-12** (décision d'Ilies après vérification
+  réglementaire, `docs/reservation-empreinte.md` §16.5) : le taux figé est le
+  plus élevé des lignes de la commande (les frais d'un restaurant qui livre
+  ses plats suivent le taux de ce qui est livré), la catégorie `-1` seulement
+  pour une commande sans ligne au taux connu. Les commandes closes gardent
+  leur taux figé.
 - **Rattrapage de l'historique intégré à la migration**, par lots. Il ne peut
   se faire qu'à partir de la configuration *actuelle* des produits : c'est une
   reconstruction, signalée par `tva_reconstructed = true` (même principe que

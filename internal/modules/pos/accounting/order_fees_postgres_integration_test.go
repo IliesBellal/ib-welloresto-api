@@ -78,14 +78,22 @@ func TestOrderVATLinesOrderFees_Postgres(t *testing.T) {
 		VALUES ($1, $2, 'no_show', 'Frais de non-présentation', 3000, 10)`, orderID, merchantID); err != nil {
 		t.Fatalf("seed fee: %v", err)
 	}
-	for _, scope := range []orderScope{{}, {manual: true}} {
-		lines, err := repo.GetOrderVATLines(ctx, merchantID, from, to, scope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(lines) != 1 || lines[0].OrderID != orderID || lines[0].TTC != 3000 || lines[0].Rate != 10 ||
-			!lines[0].Reported || lines[0].Title != "Frais de non-présentation" {
-			t.Fatalf("scope %+v : lines = %+v", scope, lines)
-		}
+	lines, err := repo.GetOrderVATLines(ctx, merchantID, from, to, orderScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0].OrderID != orderID || lines[0].TTC != 3000 || lines[0].Rate != 10 ||
+		!lines[0].Reported || lines[0].Title != "Frais de non-présentation" {
+		t.Fatalf("lines = %+v", lines)
+	}
+	// Clôture manuelle : périmètre « saisie en magasin », commandes RESERVATION
+	// exclues comme ScanNOrder (leurs paiements BOOKING le sont du réel, la
+	// TVA doit égaler les encaissements ; docs/reservation-empreinte.md §16.2).
+	lines, err = repo.GetOrderVATLines(ctx, merchantID, from, to, orderScope{manual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("clôture manuelle : lines = %+v, want aucune (commande RESERVATION hors périmètre)", lines)
 	}
 }

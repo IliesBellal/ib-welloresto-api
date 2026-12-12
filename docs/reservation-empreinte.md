@@ -551,7 +551,7 @@ Tout le plan part en production ensemble (D16 de la vue d'ensemble).
 - [ ] Caisse, back-office, site.
 - [ ] Événements `guarantee_*`, source `backoffice`.
 - [ ] Tests §13.
-- [x] Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.
+- [x] ~~Repris de C2 (reporté le 2026-12-12, `docs/lignes-de-frais.md` §13) : `applyDeliveryRules` ventile les frais de livraison au taux de la catégorie -1 au lieu du taux le plus élevé du panier ; test 9 de `docs/lignes-de-frais.md` §8.~~ Remplacé le 2026-12-12 (§16.5) : le prix garde le taux le plus élevé du panier et `freezeOrderVAT` fige ce même taux.
 - [ ] `docs/decisions.md` : entrée datée ; `CLAUDE.md` si une variable ou une tâche est ajoutée.
 
 ---
@@ -574,7 +574,7 @@ Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, l
 | Export comptable | Canal `RESERVATION` libellé « Réservation » (API). |
 | Produits | Une catégorie de frais (`tva_id` négatif) n'est jamais acceptée sur un produit (`AND tva_id > 0`). |
 | Statut `awaiting_guarantee` | `bookingcore` : occupe le créneau ; transitions vers `confirmed`, `pending` ou `cancelled`. Masqué des listes du personnel (caisse, plan de salle, back-office sans filtre de statut) ; lisible quand on demande la réservation par son identifiant ou son numéro. |
-| TVA de la livraison (repris de C2) | `applyDeliveryRules` : taux de la catégorie `-1` (`GetMerchantPricingInfo`) ; repli sur le taux le plus élevé du panier si la catégorie est introuvable. |
+| TVA de la livraison (§16.5) | Taux le plus élevé de la commande, au prix (`applyDeliveryRules`, comme avant le lot) et figé sur la commande (`freezeOrderVAT`, à chaque écriture tant qu'elle est ouverte) ; catégorie `-1` seulement pour une commande sans ligne au taux connu. Le premier essai (prix au taux de `-1`) a été retiré. |
 
 ### 16.2 Choix faits en codant
 
@@ -589,13 +589,14 @@ Codée sur `staging` avant le module d'empreinte. La partie 2 ajoutera Stripe, l
 
 ### 16.3 Tests
 
-- Unitaires : `TestApplyDeliveryRules_VATFromDeliveryCategory` (catégorie `-1` à 10 % sur un panier à 20 % → HT 1273 / TVA 227 ; sans catégorie → 1250 / 250) ; tests d'export par canal passés à 6 canaux ; `go test ./...` vert.
+- Unitaires : `TestApplyDeliveryRules_VATAtHighestBasketRate` (frais de 3 € : panier à 10 % → HT 273 / TVA 27 ; à 20 % → 250 / 50) ; tests d'export par canal passés à 6 canaux ; `go test ./...` vert.
+- Postgres (staging) : `TestOrderLifeCycleRepository_FreezeOrderVAT_Postgres` (taux figé = le plus élevé des lignes ; commande mixte 10 % + 20 % → 20 % ; sans ligne → catégorie `-1`). Attentes mises à jour pour le lot D : 6 canaux (`TestAccountingAutoMode_Postgres`) ; commande `RESERVATION` hors du périmètre « saisie en magasin » (`TestOrderVATLinesOrderFees_Postgres`, `TestOrderFeesReaders_Postgres`, écrits au lot C1 avant cette décision). `TestOrderFeesReaders_Postgres` peut échouer s'il tourne en même temps que `pos/accounting` (données partagées) ; seul, il passe.
 - Postgres : `TestCreateBookingFeeOrder_Postgres` vérifie la commande close `RESERVATION`, la ligne `no_show` à 10 %, le paiement `BOOKING` scellé sur la sentinelle et sa ligne Stripe marquée `CAPTURED`, le ticket, le client non crédité, le second appel sans doublon, la réouverture refusée, le remboursement partiel avec avoir et le refus d'un remboursement au-delà du ticket. **Sauté tant que la migration 239 n'est pas jouée sur staging** ; à relancer ensuite.
 
 ### 16.4 Points ouverts
 
 - ~~Libellé « ScanNOrder » des frais au Z~~ : tranché le 2026-12-12, moyen de paiement propre `BOOKING` (§16.2).
-- **TVA des frais de livraison** : la vérification réglementaire du 2026-12-12 (§16.5) ne confirme pas un taux fixe de catégorie `-1` à 20 %. Décision d'Ilies attendue ; le changement de `applyDeliveryRules` (§16.1) sera ajusté en conséquence.
+- ~~TVA des frais de livraison~~ : tranché le 2026-12-12, option 1 de §16.5.
 - Les listes de canaux du back-office sont écrites en dur (export comptable, assistant, synchronisation comptable, rapports financiers, TVA, filtres de commandes) : `RESERVATION` y sera ajouté en partie 3.
 
 ### 16.5 TVA des frais de livraison : vérification réglementaire (2026-12-12)
@@ -617,3 +618,11 @@ Demandée par Ilies pour confirmer la règle « catégorie `-1` ». Lecture de l
 1. **Taux le plus élevé de la commande** (recommandé) : `applyDeliveryRules` revient au taux le plus élevé du panier, et la clôture fige ce taux dans `orders.delivery_fees_tva_rate` au lieu de celui de `-1`. Un seul taux par commande : aucun lecteur ne change.
 2. **Prorata** : le plus juste, mais les frais d'une commande se répartissent sur plusieurs taux, ce que les lecteurs actuels (un seul taux de frais par commande) ne savent pas faire. Naturel avec les lignes de frais de C2 (reporté).
 3. Garder `-1` en le passant à 10 % : juste sans alcool, trop bas sur la part alcool d'une commande mixte. Non recommandé.
+
+**Décision d'Ilies (2026-12-12) : option 1.** Taux de la catégorie `-1` en production : 20 %.
+
+Mise en œuvre :
+- `applyDeliveryRules` revient au taux le plus élevé du panier (le changement de la partie 1 est retiré).
+- `freezeOrderVAT` fige sur la commande le taux le plus élevé de ses lignes, lu comme le ticket (taux figé de la ligne, à défaut sa catégorie). Il le fait à chaque écriture tant que la commande est ouverte. Repli sur la catégorie `-1` seulement pour une commande sans ligne au taux connu.
+- Les lecteurs (ticket, Z, rapports, export, analyses) lisent déjà le taux figé : ils ne changent pas.
+- Les commandes closes gardent leur taux. Pas de reprise de l'historique : un ticket émis ne change pas.

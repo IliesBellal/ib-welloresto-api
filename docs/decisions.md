@@ -1,3 +1,14 @@
+### TVA des frais de livraison : taux le plus élevé de la commande (2026-12-12)
+
+Décision d'Ilies après la vérification réglementaire (`docs/reservation-empreinte.md` §16.5). Les frais d'un restaurant qui livre ses plats suivent le taux de ce qui est livré ; pour une commande à plusieurs taux, on prend le taux le plus élevé de la commande. Cette règle remplace la catégorie `-1` à 20 % (décision « TVA figée » du 2026-10-04 et Q1 de `docs/lignes-de-frais.md`).
+- **Prix** : `applyDeliveryRules` garde le taux le plus élevé du panier ; l'essai de la partie 1, au taux de `-1`, est retiré.
+- **Figeage** : `freezeOrderVAT` fige le même taux sur la commande. Repli sur `-1` (20 % en production) pour une commande sans ligne.
+- **Lecteurs** : inchangés.
+- **Historique** : pas de reprise, les commandes closes gardent leur taux.
+- **Effet** : une livraison sans alcool porte ses frais à 10 % au lieu de 20 %.
+
+Statut : commité et poussé sur staging ; test Postgres du figeage passé sur staging. Mêmes échecs connus qu'avant dans les autres suites. Trois attentes de tests Postgres mises à jour pour le lot D : 6 canaux, et commandes `RESERVATION` hors du périmètre « saisie en magasin ».
+
 ### Frais de réservation sur leur propre ligne (moyen de paiement BOOKING) ; fermeture de caisse bloquée par les lignes de compte client (2026-12-12)
 
 Demande d'Ilies : les frais prélevés sur une empreinte bancaire doivent avoir « un label séparé des autres, avec sa propre ligne ». Avec le moyen `STRIPE`, ils tombaient dans la ligne « ScanNOrder » du Z.

@@ -232,8 +232,10 @@ func TestOrderFeesReaders_Postgres(t *testing.T) {
 	if ttcAt(s.VATByRate, 10) != ttcAt(before.VATByRate, 10)+3000 || ttcAt(s.VATByRate, 20) != ttcAt(before.VATByRate, 20) {
 		t.Fatalf("vat by rate %+v, before %+v", s.VATByRate, before.VATByRate)
 	}
-	// Rapport TVA : +30,00 sur la journée.
-	if len(s.Report) != 1 || len(before.Report) != 1 || s.Report[0].TTCSum != before.Report[0].TTCSum+3000 {
+	// Rapport TVA de la caisse : périmètre « saisie en magasin », la commande
+	// RESERVATION en est exclue comme ScanNOrder (docs/reservation-empreinte.md
+	// §16.2) : inchangé.
+	if !reflect.DeepEqual(s.Report, before.Report) {
 		t.Fatalf("tva report %+v, before %+v", s.Report, before.Report)
 	}
 	// Commande renvoyée par l'API : la ligne, avec son taux.

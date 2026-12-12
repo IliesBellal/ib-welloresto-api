@@ -777,8 +777,8 @@ func pricingMock(t *testing.T) (*OrdersService, sqlmock.Sqlmock, func()) {
 		t.Fatalf("sqlmock.New: %v", err)
 	}
 	mock.ExpectQuery(`FROM merchant m`).
-		WillReturnRows(sqlmock.NewRows([]string{"timezone", "currency", "delivery_fees", "delivery_fees_limit", "minimum_cart_for_delivery_order", "delivery_fees_tva_rate"}).
-			AddRow("Europe/Paris", "EUR", 300, 2000, 0, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"timezone", "currency", "delivery_fees", "delivery_fees_limit", "minimum_cart_for_delivery_order"}).
+			AddRow("Europe/Paris", "EUR", 300, 2000, 0))
 	mock.ExpectQuery(`WHERE status NOT IN`).
 		WillReturnRows(sqlmock.NewRows([]string{"product_id", "name", "status"}))
 	mock.ExpectQuery(`FROM products p\s+INNER JOIN tva_categories`).

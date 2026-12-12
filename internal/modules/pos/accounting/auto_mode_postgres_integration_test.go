@@ -143,8 +143,10 @@ func TestAccountingAutoMode_Postgres(t *testing.T) {
 	}
 	authedCtx := middleware.WithUser(ctx, &auth.UserLoginRow{UserID: "itest-auto", MerchantID: merchantID})
 	options, err := svc.ExportOptions(authedCtx, "2025-07-01")
-	if err != nil || options.ClosingMode != cash_registers.ClosingModeAuto || len(options.Channels) != 5 {
-		t.Fatalf("ExportOptions (AUTO) = (%+v, %v), want AUTO et 5 canaux", options, err)
+	// 6 canaux depuis le lot D : RESERVATION (commandes de frais d'une
+	// réservation, docs/reservation-empreinte.md §16).
+	if err != nil || options.ClosingMode != cash_registers.ClosingModeAuto || len(options.Channels) != 6 {
+		t.Fatalf("ExportOptions (AUTO) = (%+v, %v), want AUTO et 6 canaux", options, err)
 	}
 
 	sum := func(rows []TVARow, payments []PaymentRow) (int64, int64, map[float64]int64) {
@@ -198,8 +200,8 @@ func TestAccountingAutoMode_Postgres(t *testing.T) {
 		declaration.MonthlyBreakdown[0].RevenueTTC != 3200 {
 		t.Fatalf("CalculateVAT (AUTO) = %+v, want TVA 359, juillet AUTO, TTC 3200", declaration)
 	}
-	if declaration.ByChannel["WELLO_RESTO_POS"].VAT != 314 || declaration.ByChannel["KIOSK"].VAT != 45 || len(declaration.ByChannel) != 5 {
-		t.Fatalf("CalculateVAT (AUTO) par canal = %+v, want caisse 314, borne 45, 5 canaux", declaration.ByChannel)
+	if declaration.ByChannel["WELLO_RESTO_POS"].VAT != 314 || declaration.ByChannel["KIOSK"].VAT != 45 || len(declaration.ByChannel) != 6 {
+		t.Fatalf("CalculateVAT (AUTO) par canal = %+v, want caisse 314, borne 45, 6 canaux", declaration.ByChannel)
 	}
 	// Anciennes valeurs de canal acceptées : « restaurant » = caisse + borne.
 	if legacy, err := svc.CalculateVAT(authedCtx, VATCalculateRequest{StartDate: "2025-07-01", EndDate: "2025-07-31", Channels: []string{"restaurant"}}); err != nil || legacy.TotalVAT != 359 {
@@ -253,8 +255,8 @@ func TestAccountingAutoMode_Postgres(t *testing.T) {
 	if options, err := svc.ExportOptions(authedCtx, "2025-07-01"); err != nil || options.ClosingMode != cash_registers.ClosingModeManual || len(options.Channels) != 0 {
 		t.Fatalf("ExportOptions (avant changement) = (%+v, %v), want MANUAL sans canal", options, err)
 	}
-	if options, err := svc.ExportOptions(authedCtx, "2025-07-20"); err != nil || options.ClosingMode != cash_registers.ClosingModeAuto || len(options.Channels) != 5 {
-		t.Fatalf("ExportOptions (après changement) = (%+v, %v), want AUTO et 5 canaux", options, err)
+	if options, err := svc.ExportOptions(authedCtx, "2025-07-20"); err != nil || options.ClosingMode != cash_registers.ClosingModeAuto || len(options.Channels) != 6 {
+		t.Fatalf("ExportOptions (après changement) = (%+v, %v), want AUTO et 6 canaux", options, err)
 	}
 	if _, err := svc.ExportOptions(authedCtx, "20/07/2025"); err == nil {
 		t.Fatal("ExportOptions (date invalide) : erreur attendue")

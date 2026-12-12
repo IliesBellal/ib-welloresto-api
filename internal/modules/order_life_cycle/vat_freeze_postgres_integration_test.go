@@ -196,25 +196,73 @@ func TestOrderLifeCycleRepository_FreezeOrderVAT_Postgres(t *testing.T) {
 		t.Fatalf("ligne figée touchée par le remplissage d'une autre : %+v", f)
 	}
 
-	// 5. Frais de livraison : taux de la catégorie -1 figé sur la commande, et
-	// relu par GetDeliveryFeesVATRate (facture).
-	var feesCategoryRate sql.NullFloat64
-	if err := db.QueryRowContext(ctx, `SELECT tva_rate FROM tva_categories WHERE tva_id = -1`).Scan(&feesCategoryRate); err != nil && err != sql.ErrNoRows {
-		t.Fatalf("read category -1: %v", err)
-	}
+	// 5. Frais de livraison : taux le plus élevé des lignes, figé tant que la
+	// commande est ouverte (dernier figeage ouvert : la ligne à 5,5 % à
+	// emporter), gardé une fois close, relu par GetDeliveryFeesVATRate
+	// (facture). Décision du 2026-12-12, docs/reservation-empreinte.md §16.5.
 	var feesRate sql.NullFloat64
 	if err := db.QueryRowContext(ctx, `SELECT delivery_fees_tva_rate FROM orders WHERE order_id = $1`, orderID).Scan(&feesRate); err != nil {
 		t.Fatalf("read delivery_fees_tva_rate: %v", err)
 	}
-	if feesRate != feesCategoryRate {
-		t.Fatalf("delivery_fees_tva_rate = %v, want taux de la catégorie -1 (%v)", feesRate, feesCategoryRate)
+	if !feesRate.Valid || feesRate.Float64 != 5.5 {
+		t.Fatalf("delivery_fees_tva_rate = %v, want 5.5 (taux le plus élevé des lignes au dernier figeage ouvert)", feesRate)
 	}
-	if feesCategoryRate.Valid {
-		// Un taux figé différent de la catégorie doit primer pour la facture.
-		mustExec("force frozen fees rate", `UPDATE orders SET delivery_fees_tva_rate = 2.1 WHERE order_id = $1`, orderID)
-		rate, found, err := repo.GetDeliveryFeesVATRate(ctx, orderIDStr)
-		if err != nil || !found || rate != float64(float32(2.1)) {
-			t.Fatalf("GetDeliveryFeesVATRate = (%v, %v, %v), want le taux figé 2.1", rate, found, err)
+	// Un taux figé doit primer pour la facture.
+	mustExec("force frozen fees rate", `UPDATE orders SET delivery_fees_tva_rate = 2.1 WHERE order_id = $1`, orderID)
+	rate, found, err := repo.GetDeliveryFeesVATRate(ctx, orderIDStr)
+	if err != nil || !found || rate != float64(float32(2.1)) {
+		t.Fatalf("GetDeliveryFeesVATRate = (%v, %v, %v), want le taux figé 2.1", rate, found, err)
+	}
+
+	// 6. Commande livrée à plusieurs taux (plat à 10 %, alcool à 20 %) : les
+	// frais au taux le plus élevé. Sans ligne : taux de la catégorie -1.
+	catAlcohol := newCategory("itest-olc-vat-20", 20)
+	var alcoholID int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO products (merchant_Id, name, price, category, status, tva_in_id, tva_take_away_id, tva_delivery_id)
+		VALUES ($1, 'itest-olc-vat-alcool', 800, 'c', '1', $2, $2, $2) RETURNING product_id`,
+		merchantID, catAlcohol).Scan(&alcoholID); err != nil {
+		t.Fatalf("seed alcohol product: %v", err)
+	}
+	newDeliveryOrder := func(num int) string {
+		t.Helper()
+		var id int64
+		if err := db.QueryRowContext(ctx, `
+			INSERT INTO orders (merchant_id, order_num, brand, brand_status, state, order_type, price, TVA, HT, created_by, delivery_fees)
+			VALUES ($1, $2, 'WELLO_RESTO', 'PENDING', 'OPEN', 'DELIVERY', 2100, 0, 0, 'itest', 300)
+			RETURNING order_id`, merchantID, num).Scan(&id); err != nil {
+			t.Fatalf("seed delivery order: %v", err)
 		}
+		return strconv.FormatInt(id, 10)
+	}
+	feesRateOf := func(id string) sql.NullFloat64 {
+		t.Helper()
+		if err := repo.freezeOrderVAT(ctx, id); err != nil {
+			t.Fatalf("freezeOrderVAT: %v", err)
+		}
+		var r sql.NullFloat64
+		if err := db.QueryRowContext(ctx, `SELECT delivery_fees_tva_rate FROM orders WHERE order_id = $1::int`, id).Scan(&r); err != nil {
+			t.Fatalf("read delivery_fees_tva_rate: %v", err)
+		}
+		return r
+	}
+	mixed := newDeliveryOrder(2)
+	for _, pid := range []int64{productID, alcoholID} {
+		if _, err := repo.InsertOrderItem(ctx, &models.OrderItemInsert{
+			OrderID: mixed, ProductID: strconv.FormatInt(pid, 10), MerchantID: merchantID,
+			Quantity: 1, Price: 1000, BasePrice: 1000, CreatedBy: "itest",
+		}); err != nil {
+			t.Fatalf("InsertOrderItem: %v", err)
+		}
+	}
+	if r := feesRateOf(mixed); !r.Valid || r.Float64 != 20 {
+		t.Fatalf("commande mixte : delivery_fees_tva_rate = %v, want 20", r)
+	}
+	var category sql.NullFloat64
+	if err := db.QueryRowContext(ctx, `SELECT tva_rate FROM tva_categories WHERE tva_id = -1`).Scan(&category); err != nil && err != sql.ErrNoRows {
+		t.Fatalf("read category -1: %v", err)
+	}
+	if r := feesRateOf(newDeliveryOrder(3)); r != category {
+		t.Fatalf("commande sans ligne : delivery_fees_tva_rate = %v, want catégorie -1 (%v)", r, category)
 	}
 }

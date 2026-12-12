@@ -1003,14 +1003,12 @@ func (s *OrdersService) applyDeliveryRules(req *models.PricingRequest, merchant 
 
 		deliveryTTC := merchant.DeliveryFees
 
-		// HT/TVA de la livraison au taux de la catégorie -1, celui du ticket
-		// et des rapports (docs/lignes-de-frais.md §13, repris au lot D) ; le
-		// taux le plus élevé du panier seulement si la catégorie manque.
-		deliveryRate := maxTVARate
-		if merchant.DeliveryFeesTVARate != nil {
-			deliveryRate = *merchant.DeliveryFeesTVARate
-		}
-		deliveryHT := helpers.RoundToNearestInt(float64(deliveryTTC) / (1 + deliveryRate/100))
+		// HT/TVA de la livraison au taux le plus élevé du panier : les frais
+		// suivent le taux de ce qui est livré, le plus élevé pour une commande
+		// à plusieurs taux (décision d'Ilies du 2026-12-12,
+		// docs/reservation-empreinte.md §16.5). Le même taux est figé sur la
+		// commande (order_life_cycle.freezeOrderVAT) et repris par le ticket.
+		deliveryHT := helpers.RoundToNearestInt(float64(deliveryTTC) / (1 + maxTVARate/100))
 		deliveryTVA := deliveryTTC - deliveryHT
 
 		req.Order.DeliveryFees = deliveryTTC
