@@ -35,7 +35,8 @@ Stripe ── payout.paid ──► webhook ──► payout_documents (pending)
      sur le compte connecté ([internal/infrastructure/stripe/payouts.go](../internal/infrastructure/stripe/payouts.go)) ;
    - rattachement des paiements aux commandes par `stripe_payments.payment_intent_id`,
      canal tiré de `orders.order_source` (`SCANNORDER`, `KIOSK`, `RESERVATION` =
-     « Frais de réservation (empreinte bancaire) », ligne masquée quand il n'y en a
+     « Frais d'absence et d'annulation » (« Frais de réservation (empreinte
+     bancaire) » jusqu'au 2026-12-13), ligne masquée quand il n'y en a
      pas, depuis le 2026-12-12 ; le reste = « autres »). Les frais de réservation
      sont stockés avec les autres dans `payout_documents.other_amount` (seul le
      total sert au récapitulatif mensuel) ;

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Demander une carte bancaire à la réservation en ligne, et permettre au restaurant de prélever des frais en cas d'absence ou d'annulation tardive, ou de libérer la carte |
-| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15). Partie 1 (fondations dans l'API, §16), partie 2 (Stripe, routes, webhooks, tâches, §17) et partie 3 (écrans, §18) codées le 2026-12-12 : API, site et back-office sur `staging` ; caisse non commitée (livrée par Ilies). Recette de bout en bout à faire |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies des 2026-12-10 et 2026-12-11 (D2 à D7, D11 à D15). Partie 1 (fondations dans l'API, §16), partie 2 (Stripe, routes, webhooks, tâches, §17) et partie 3 (écrans, §18) codées le 2026-12-12 : API, site et back-office sur `staging` ; caisse non commitée (livrée par Ilies). Suites du 2026-12-13 (D16 à D25 : prélèvement automatique, transitions, libellé, lien par e-mail seulement, §19) codées le même jour ; migration 241 à appliquer. Recette de bout en bout à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot D, §4) |
 | **Dépôts touchés** | `ib-welloresto-api`, `luxury-table-booking` (site de réservation), `wello_resto_flutter` (caisse), `wello-back-office` |
 | **Prérequis** | Lot A (robustesse, alertes). **Lot C1 (lignes de frais : table et lecteurs) codé et recetté** avant de recetter le prélèvement (§14) ; le reste du lot peut être codé en parallèle |
@@ -24,7 +24,7 @@
 | # | Décision |
 |---|---|
 | D2 | L'empreinte est une **carte enregistrée** (Stripe SetupIntent), pas un montant bloqué. |
-| D3 | Le prélèvement est **manuel**, depuis la caisse ou le back-office, possible **plusieurs jours après** le service. Jamais automatique. |
+| D3 | Le prélèvement est **manuel**, depuis la caisse ou le back-office, possible **plusieurs jours après** le service. Jamais automatique. **Modifié le 2026-12-13** : prélèvement automatique en option par établissement, désactivé par défaut (D18 à D22, §19). |
 | D4 | Délai maximum : **7 jours après l'heure de la réservation** (décision d'Ilies, 2026-12-11). Au-delà, la carte est libérée. Constante dans le code (`GuaranteeChargeWindow = 7 * 24 * time.Hour`), pas un réglage. |
 | D5 | Stripe indisponible à la réservation → réservation **acceptée sans empreinte**, signalée en caisse, alerte à l'équipe. |
 | D6 | **Aucune commission** WelloResto (pas d'`application_fee_amount`). |
@@ -223,6 +223,7 @@ Réservations › Paramètres, bloc « Empreinte bancaire ». Écriture par `PUT
 | `guarantee_amount_per_person_cents` | Obligatoire à l'activation, de 100 (1 €) à 50 000 (500 €). |
 | `guarantee_min_party_size` | ≥ 1 ; empreinte demandée à partir de ce nombre de couverts. |
 | `guarantee_free_cancellation_hours` | 0 à 168. |
+| `guarantee_auto_charge` | Ajouté le 2026-12-13 (§19, migration 241) : prélèvement automatique après une absence ou une annulation tardive par le client. Désactivé par défaut. |
 
 - `GET /bookings/settings/guarantee` renvoie, en plus des réglages, l'état du compte Stripe (`stripe_ready`), l'aperçu du texte de politique (§4.1) et le taux de TVA appliqué (lu dans la catégorie `-2`, affiché pour information, non modifiable).
 - **Interaction avec `cancel_booking_limit_offset_hours`** (réglage existant, délai jusqu'auquel le client peut annuler en ligne, **48 h** par défaut en base, DDL du 2026-12-11) : entre `guarantee_free_cancellation_hours` et ce délai, l'annulation en ligne reste possible mais est **tardive** ; après ce délai, le client ne peut plus annuler en ligne. Avec les valeurs par défaut (48 h pour annuler en ligne, 24 h gratuites), une annulation en ligne n'est donc jamais tardive : l'annulation tardive passe toujours par le personnel (§7.5). Afficher cette explication sous les champs.
@@ -366,7 +367,7 @@ Le bouton de la caisse et du back-office est désactivé tant qu'une tentative e
 
 ### 7.3 Lien de paiement
 
-Quand la banque demande une validation (ou au choix du personnel après un refus) : session **Checkout `mode=payment`** sur le compte connecté (modèle `internal/modules/customer_accounts/payment_link.go`, sans commission), une ligne au libellé du frais, `customer` = le client Stripe, `metadata` = mêmes clés + `attempt_id`, `expires_at` = maintenant + 24 h. Tentative `kind = 'payment_link'`, `pending`. Envoi par e-mail (nouveau gabarit `booking_guarantee_payment_link.html`, bouton vers la page Stripe) ou SMS (compteur `merchantsms`). Le SMS porte un **lien court vers la page de la réservation** (`{site}/restaurant/{slug}/booking/{numéro}?guarantee=pay`), qui affiche les frais dus et un bouton « Régler les frais » ouvrant la page Stripe (`…/guarantee/payment`, §5.1) ; l'adresse Stripe seule ferait compter plusieurs SMS à l'établissement. Sans code de site de réservation, le SMS garde l'adresse Stripe. Au plus 3 liens par empreinte. `booking_events` `guarantee_payment_link_sent`. Le paiement conclut par le webhook (§6.2).
+Quand la banque demande une validation (ou au choix du personnel après un refus) : session **Checkout `mode=payment`** sur le compte connecté (modèle `internal/modules/customer_accounts/payment_link.go`, sans commission), une ligne au libellé du frais, `customer` = le client Stripe, `metadata` = mêmes clés + `attempt_id`, `expires_at` = maintenant + 24 h. Tentative `kind = 'payment_link'`, `pending`. Envoi par e-mail (nouveau gabarit `booking_guarantee_payment_link.html`, bouton vers la page Stripe) ; **le SMS a été retiré le 2026-12-13** (D17, §19) : ce qui suit sur le SMS est l'historique de la partie 2. Avant : ou SMS (compteur `merchantsms`). Le SMS porte un **lien court vers la page de la réservation** (`{site}/restaurant/{slug}/booking/{numéro}?guarantee=pay`), qui affiche les frais dus et un bouton « Régler les frais » ouvrant la page Stripe (`…/guarantee/payment`, §5.1) ; l'adresse Stripe seule ferait compter plusieurs SMS à l'établissement. Sans code de site de réservation, le SMS garde l'adresse Stripe. Au plus 3 liens par empreinte. `booking_events` `guarantee_payment_link_sent`. Le paiement conclut par le webhook (§6.2).
 
 ### 7.4 Libérer
 
@@ -374,7 +375,7 @@ Conditions : empreinte `active`, `charge_failed` ou `requires_action`. Supprimer
 
 ### 7.5 Annulation par le personnel
 
-`PATCH /bookings/{booking_id}/cancel` accepte un champ facultatif `late` (booléen). La caisse et le back-office, quand l'annulation intervient après le délai gratuit et qu'une empreinte est active, demandent : « Annulation tardive (frais prélevables) ? » — **non** par défaut. `late = true` → `late_cancellation = true`, empreinte gardée ; sinon empreinte libérée.
+`PATCH /bookings/{booking_id}/cancel` accepte un champ facultatif `late` (booléen). La caisse et le back-office, quand l'annulation intervient après le délai gratuit et qu'une empreinte est active, demandent : « Annulation tardive (frais prélevables) ? » — **non** par défaut. **Remplacé le 2026-12-13** (D23, §19.3) : la caisse demande « Facturer l'annulation ? » et prélève tout de suite si oui. `late = true` → `late_cancellation = true`, empreinte gardée ; sinon empreinte libérée.
 
 Le « délai gratuit dépassé » est calculé par l'API, pas par l'écran : `cancel_would_be_late` dans la fiche de l'empreinte (même règle que l'annulation en ligne, `isLate` : carte `active`, réservation `pending` ou `confirmed`, début dans moins de `free_cancellation_hours`). Le fuseau de l'établissement reste ainsi côté API. Le back-office n'a pas d'action d'annulation : la question n'existe qu'à la caisse.
 
@@ -453,7 +454,7 @@ Gabarit `booking_guarantee_charged.html` : établissement, date de la réservati
 | Événement | Action |
 |---|---|
 | Réservation `completed` (le client est venu) | Libérer tout de suite (`released_reason = 'completed'`). |
-| Réservation `seated` | Rien (le prélèvement n'est de toute façon pas possible sur une réservation `seated`). |
+| Réservation `seated` | Rien (le prélèvement n'est de toute façon pas possible sur une réservation `seated`). Depuis le 2026-12-13 : un prélèvement automatique prévu est annulé (client arrivé en retard, `no_show → seated`, §19). |
 | `cancelled` sans `late_cancellation`, `denied` | Libérer. |
 | Échéance `charge_deadline` passée, pas prélevée | Tâche quotidienne `ExpireBookingGuarantees` (`30 4 * * *`) : détacher la carte, `expired`, `booking_events` `guarantee_expired`. |
 
@@ -476,7 +477,7 @@ Les libérations sont déclenchées par la fonction de transition de réservatio
 Architecture habituelle : `BookingGuaranteeApi` (`lib/data/api/`) → `BookingGuaranteeService` (`lib/data/services/`) → `BookingGuaranteeController` (`lib/controllers/`), enregistrés dans `lib/main.dart`.
 
 - `booking_list_item_tile.dart` : pastille « Empreinte » (carte enregistrée), « Sans empreinte » (`unavailable`), « Prélèvement refusé », « Prélevé ».
-- `booking_detail_sheet.dart` : bloc « Empreinte bancaire » — « Visa •••• 4242 — active », montant prévu, échéance, historique (« Prélevé 80,00 € par Marie le 14/12 à 10:12 depuis la caisse ») ; boutons selon `can_*` : **Prélever** (fenêtre avec le montant, modifiable à la baisse, confirmation), **Envoyer un lien de paiement** (e-mail / SMS), **Libérer**, **Rembourser** (si prélevé).
+- `booking_detail_sheet.dart` : bloc « Empreinte bancaire » — « Visa •••• 4242 — active », montant prévu, échéance, historique (« Prélevé 80,00 € par Marie le 14/12 à 10:12 depuis la caisse ») ; boutons selon `can_*` : **Prélever** (fenêtre avec le montant, modifiable à la baisse, confirmation), **Envoyer un lien de paiement** (e-mail ; SMS retiré le 2026-12-13), **Libérer**, **Rembourser** (si prélevé).
 - Annulation (`booking_action_buttons.dart`) : la question « Annulation tardive ? » (§7.5).
 - Couleurs via `context.colors` / `context.wello`. Pas de chaîne de prix formatée à la main : `fr_FR` via `intl`.
 
@@ -489,7 +490,7 @@ Architecture habituelle : `BookingGuaranteeApi` (`lib/data/api/`) → `BookingGu
 
 ## 11. Événements (`internal/modules/bookingevents/events.go`)
 
-Nouveaux types : `guarantee_requested`, `guarantee_saved`, `guarantee_unavailable`, `guarantee_charge_attempted`, `guarantee_charged`, `guarantee_charge_failed`, `guarantee_payment_link_sent`, `guarantee_released`, `guarantee_expired`, `guarantee_refund_requested`, `guarantee_refunded`, `guarantee_disputed`, `guarantee_dispute_closed`, `guarantee_receipt_email_failed`. Nouvelle source **`backoffice`** à côté de `pos`, `system`, `sms`, `public`. Chaque événement porte dans ses métadonnées : montant, tentative, code de refus Stripe le cas échéant, identifiant de commande de frais. Jamais de donnée de carte autre que marque et 4 chiffres.
+Nouveaux types : `guarantee_requested`, `guarantee_saved`, `guarantee_unavailable`, `guarantee_charge_attempted`, `guarantee_charged`, `guarantee_charge_failed`, `guarantee_payment_link_sent`, `guarantee_released`, `guarantee_expired`, `guarantee_refund_requested`, `guarantee_refunded`, `guarantee_disputed`, `guarantee_dispute_closed`, `guarantee_receipt_email_failed`, puis (2026-12-13, §19) `guarantee_auto_charge_scheduled` (date, montant) et `guarantee_auto_charge_cancelled` (motif). Nouvelle source **`backoffice`** à côté de `pos`, `system`, `sms`, `public`. Chaque événement porte dans ses métadonnées : montant, tentative, code de refus Stripe le cas échéant, identifiant de commande de frais. Jamais de donnée de carte autre que marque et 4 chiffres.
 
 ---
 
@@ -750,5 +751,77 @@ Vérifié le 2026-12-12 : `flutter analyze` des fichiers touchés sans remarque 
 ### 18.4 Points vérifiés et question ouverte (2026-12-12)
 
 - **Compte Stripe** : l'empreinte et ses prélèvements passent par le compte Stripe Connect de l'établissement (`stripe_accounts`, une ligne par établissement, clé primaire `merchant_id`), le même que ScanNOrder, la borne et le TPE Stripe. Prélèvement direct sur ce compte, sans commission WelloResto (D6).
-- **Différenciation** : moyen de paiement à part `BOOKING` (« Frais de réservation ») sur le Z et dans les exports, distinct de `STRIPE` (ScanNOrder), `KIOSK` (borne) et `CB` (carte en caisse) ; commande de canal `RESERVATION`. Dans le tableau de bord Stripe : description « Frais de non-présentation — {établissement} — réservation {numéro} », métadonnée `channel = booking_guarantee`. Relevé de chaque virement (`docs/payouts-justificatifs.md`) : ligne « Frais de réservation (empreinte bancaire) » ajoutée le 2026-12-12 ; avant, ces frais tombaient dans « Autres encaissements » avec la carte en caisse.
-- **Question ouverte (D3)** : Ilies demande s'il est possible de prélever automatiquement en cas d'absence. D3 dit « jamais automatique ». Aujourd'hui rien ne marque une réservation absente sans le personnel ; une empreinte non prélevée est libérée à son échéance. Proposition en attente de sa décision : réglage par établissement, désactivé par défaut, qui prélève le maximum quelques heures après que le personnel a marqué l'absence (le temps de corriger une erreur), jamais sur une simple réservation restée « confirmée ».
+- **Différenciation** : moyen de paiement à part `BOOKING` (« Frais de réservation », renommé « Frais d'absence et d'annulation » le 2026-12-13, D16) sur le Z et dans les exports, distinct de `STRIPE` (ScanNOrder), `KIOSK` (borne) et `CB` (carte en caisse) ; commande de canal `RESERVATION`. Dans le tableau de bord Stripe : description « Frais de non-présentation — {établissement} — réservation {numéro} », métadonnée `channel = booking_guarantee`. Relevé de chaque virement (`docs/payouts-justificatifs.md`) : ligne « Frais de réservation (empreinte bancaire) » ajoutée le 2026-12-12 ; avant, ces frais tombaient dans « Autres encaissements » avec la carte en caisse.
+- **Question ouverte (D3)** — **tranchée le 2026-12-13** : prélèvement automatique en option, 5 jours après la réservation (D18 à D22, §19). Question d'origine : Ilies demande s'il est possible de prélever automatiquement en cas d'absence. D3 dit « jamais automatique ». Aujourd'hui rien ne marque une réservation absente sans le personnel ; une empreinte non prélevée est libérée à son échéance. Proposition en attente de sa décision : réglage par établissement, désactivé par défaut, qui prélève le maximum quelques heures après que le personnel a marqué l'absence (le temps de corriger une erreur), jamais sur une simple réservation restée « confirmée ».
+
+---
+
+## 19. Suites du lot D : prélèvement automatique, transitions, libellé, lien par e-mail (2026-12-13)
+
+Décisions d'Ilies du 2026-12-13 (réponses aux questions de §18.4), codées le même jour.
+
+### 19.1 Décisions
+
+| # | Décision |
+|---|---|
+| D16 | Le moyen de paiement `BOOKING` s'appelle **« Frais d'absence et d'annulation »** (code inchangé). Libellé de la table `labels` (migration 241), ticket PDF, relevé de virement, caisse, back-office (Z, exports, synchronisation comptable). |
+| D17 | **Plus de lien de paiement par SMS** : e-mail seulement, même pour une réservation prise par téléphone. `channel = "sms"` → `400 guarantee_channel_invalid`. Les liens déjà envoyés par SMS gardent leur ligne « par SMS » dans l'historique. |
+| D18 | **Prélèvement automatique**, réglage par établissement **désactivé par défaut** (`bookings_settings.guarantee_auto_charge`). Il s'applique à l'**absence notée par le personnel** et à l'**annulation tardive faite par le client** en ligne. Jamais à une annulation faite par le personnel, jamais à une réservation restée « confirmée ». Remplace « jamais automatique » de D3 pour les établissements qui l'activent. |
+| D19 | Le prélèvement a lieu **5 jours après la date de la réservation, à 10 h** (heure de l'établissement), au plus tôt 24 h après l'e-mail qui l'annonce au client. S'il tomberait à moins d'1 h de l'échéance de 7 jours (D4), il n'est pas prévu : le personnel garde la main. Constantes `AutoChargeDelayDays`, `AutoChargeHour`, `AutoChargeNotice`, `AutoChargeDeadlineGap`. |
+| D20 | Le client est **prévenu deux fois** : dans le texte qu'il accepte en réservant (phrase ajoutée par `PolicyText` quand le réglage est actif, figée par empreinte dans `booking_guarantees.auto_charge`) et par un **e-mail** quand le prélèvement est prévu. Sans e-mail du client, pas de prélèvement automatique. Une empreinte prise avant l'activation n'est jamais prélevée automatiquement. |
+| D21 | **Annuler le prélèvement prévu = libérer la carte**, depuis la caisse ou le back-office (« Annuler le prélèvement »). Le client qui arrive en retard (`no_show → seated`) l'annule aussi. |
+| D22 | **Prélèvement refusé** par la banque : alerte en caisse (`BOOKING_GUARANTEE_FAILED`) et e-mail à l'établissement. Pas de lien envoyé automatiquement, pas de nouvel essai : l'équipe décide (appeler le client, « Envoyer un lien de paiement », ou laisser). |
+| D23 | **Annulation tardive par le personnel** : la caisse demande tout de suite « Facturer l'annulation ? ». « Facturer » annule (`late = true`) puis prélève le maximum ; « Ne pas facturer » annule et libère la carte. Remplace la question « Annulation tardive ? » de §7.5. |
+| D24 | Transitions ajoutées : **`seated → no_show`** (correction d'une erreur ; la commande ouverte sur la table n'est plus liée à la réservation) et **`no_show → seated`** (client en retard). `no_show → confirmed` et `no_show → cancelled` restent refusées. |
+| D25 | Reportés : régler l'addition avec la carte enregistrée (autre chantier après la mise en service, sans frais WelloResto) ; rattacher à la réservation une commande ouverte sur une autre table (après les tests finaux d'Ilies). |
+
+### 19.2 API
+
+| Élément | Fait |
+|---|---|
+| Migration `241_booking_guarantee_auto_charge` | `bookings_settings.guarantee_auto_charge`, `booking_guarantees.auto_charge` et `auto_charge_at`, index partiel sur les prélèvements prévus, libellé `BOOKING` de `labels`. **À appliquer** (staging, puis prod après 239 et 240). |
+| Sans la migration | Tout marche comme avant : les colonnes sont lues par `to_jsonb(...)->>` (jamais d'erreur si elles manquent), l'option est vue désactivée ; l'activer répond `503 guarantee_auto_charge_unavailable` (« pas encore disponible ») ; la tâche n'écrit qu'un avertissement au premier passage. |
+| Réglage | `guarantee_auto_charge` dans `GET/PUT /bookings/settings/guarantee`, avec `auto_charge_delay_days` (5) ; `policy_preview` contient la phrase. Configuration publique (`open-hours`) : `auto_charge`, `auto_charge_delay_days`, pour l'aperçu du site. |
+| Création de l'empreinte | `CreateAwaiting` pose `auto_charge = true` dans la même transaction que l'empreinte quand le réglage est actif (le texte accepté l'annonce). |
+| Prévoir | `SyncBooking` : absence → `scheduleAutoCharge` ; annulation tardive → idem (le client seulement, `cancelled_by = 'CUSTOMER'`) ; l'annulation en ligne appelle `SyncBookingAsync` après avoir posé le drapeau. `scheduleAutoCharge` réserve d'abord la date (`UPDATE … WHERE auto_charge_at IS NULL`, un seul passage gagne : une seule annonce), puis envoie l'e-mail ; e-mail en échec → date retirée, la tâche réessaie. Pas de date si le personnel a déjà prélevé ou tenté. Événement `guarantee_auto_charge_scheduled` (date, montant). |
+| E-mail au client | `booking_guarantee_auto_charge_notice.html`, aux couleurs de l'établissement : « Prélèvement à venir », montant, date du prélèvement, carte, phrase différente pour l'absence et l'annulation tardive, téléphone du restaurant pour le contester, rappel des conditions acceptées. Sujet : « {frais} : prélèvement le {date} — {établissement} ». |
+| Tâche | `AutoChargeBookingGuarantees`, **toutes les 10 min**, verrou propre (`booking-guarantees-auto-charge`) : prélèvements dus (montant maximum, source `system`, même chemin qu'un prélèvement du personnel : ticket, commande de frais, Z), puis rattrapage des absences et annulations tardives non prévues (synchronisation perdue, annonce en échec). À part de `ReconcileBookingGuarantees` : les tests d'intégration appellent cette dernière sur toute la base de staging, ils ne doivent pas déclencher de prélèvement. |
+| Garde-fous | Avant de prélever : la réservation est toujours absente ou annulée tardivement par le client (sinon annulé, motif `booking_changed`) ; l'annonce est enregistrée (`guarantee_auto_charge_scheduled` à la même date), sinon **plus de prélèvement automatique** pour l'empreinte et diagnostic `guarantee_state_mismatch` (`warn`, étape `auto_charge_unannounced`) — jamais de prélèvement non annoncé. Refus métier (déjà prélevé, tentative en cours, échéance passée) → prélèvement automatique retiré (motif = code). Erreur réseau → nouvel essai au passage suivant. |
+| Annuler | Client installé (`seated`) → `guarantee_auto_charge_cancelled` motif `customer_arrived`. Carte libérée → date retirée, `guarantee_released` porte `auto_charge_cancelled: true`. |
+| Refus | `finalizeRefused`, pour une tentative `off_session` de source `system`, au premier passage seulement : notification caisse `BOOKING_GUARANTEE_FAILED` et e-mail `booking_guarantee_auto_charge_failed.html` à l'établissement (`merchant.email`, à défaut le premier administrateur actif) : client, téléphone, e-mail, numéro de réservation, motif du refus, échéance, bouton « Voir les réservations ». |
+| Fiche | `auto_charge_at` dans la fiche (`GET /bookings/{id}/guarantee`), dans « Empreintes à traiter » et dans la vue publique de la réservation (avec `auto_charge`), seulement si l'empreinte est active et la réservation toujours concernée. |
+| Transitions | `bookingcore.CanTransition` : `seated → no_show`, `no_show → seated`. `NoShowBooking` passe par `SetBookingNoShow` (statut + `order_id = NULL`) et note `previous_status` ; `SeatBooking` depuis `no_show` note `previous_status` et synchronise l'empreinte. |
+| Lien de paiement | `SendPaymentLink` : canal vide ou `email` ; plus d'interface SMS dans le module (`SetMessaging(mailer, brands)`). Texte de l'e-mail : « Le prélèvement sur votre carte n'a pas abouti : utilisez le bouton ci-dessous pour les régler. » |
+
+### 19.3 Caisse (`wello_resto_flutter`, non commitée)
+
+- Détail : « Prélèvement automatique le 19/12 à 10:00 (80,00 €) » ; le bouton « Libérer la carte » devient « Annuler le prélèvement » (confirmation : le prélèvement n'aura pas lieu, la carte est libérée).
+- Lien de paiement : plus de choix SMS ; sans e-mail du client, message « ajoutez l'adresse du client à la réservation ».
+- Annulation après le délai gratuit : « Facturer l'annulation ? » — « Ne pas facturer » / « Facturer 80,00 € » (D23). Le résultat du prélèvement s'affiche après l'annulation (depuis le navigateur : le pied d'actions disparaît avec l'annulation).
+- Réservation absente : pied d'actions avec « Client arrivé » (installe le client) ; réservation installée : « No-show » garde sa confirmation, qui dit que la commande ouverte n'est plus liée.
+- Notification `BOOKING_GUARANTEE_FAILED` : carnet rechargé et message de 30 s « Prélèvement automatique refusé pour {client} : contactez le client ou envoyez-lui un lien de paiement », affiché même si les alertes de réservation sont coupées (il y a une décision à prendre).
+- Historique : « Prélèvement automatique prévu le … », « Prélèvement automatique annulé (client arrivé) », « Carte libérée (prélèvement automatique annulé) », tentative du système « … automatiquement ».
+- Moyen de paiement `BOOKING` : « Frais d'absence et d'annulation ».
+
+### 19.4 Back-office (`wello-back-office-staging`)
+
+- Réglages : interrupteur « Prélever automatiquement » avec son explication (délai, e-mail au client, annulation possible, annulation par l'équipe jamais automatique, empreintes déjà enregistrées inchangées) ; l'aperçu du texte client ajoute la phrase.
+- Détail : ligne « Prélèvement automatique : le … (80,00 €) », bouton « Annuler le prélèvement » (libère la carte) ; « Envoyer un lien de paiement par e-mail », sans choix de canal ; historique comme la caisse (`guaranteeHistory.ts`).
+- « Empreintes à traiter » : « prélevés automatiquement le … » à la place de l'échéance quand c'est prévu.
+- Libellé `BOOKING` : moyens de paiement, synchronisation comptable.
+
+### 19.5 Site de réservation (`luxury-table-booking`)
+
+- Aperçu de la politique avec la phrase du prélèvement automatique (configuration publique).
+- Annulation tardive : « 40,00 € seront prélevés automatiquement 5 jours après la date de la réservation, après un e-mail pour vous prévenir. Annuler quand même ? » quand les conditions acceptées l'annoncent ; sinon la question d'avant.
+- Carte enregistrée : « Les frais seront prélevés sur cette carte le {date}. Pour toute question, contactez le restaurant. » quand un prélèvement est prévu.
+
+### 19.6 Tests
+
+- API, unitaires : `TestAutoChargeTime` (J+5 à 10 h, 24 h après l'annonce, trop près de l'échéance, fuseau), `TestAutoChargeable`, `TestPolicyTextAutoCharge`, transitions (`status_machine_test.go`), libellés (ticket, relevé), gabarits d'e-mail rendus.
+- API, Postgres sur staging : `TestGuaranteeAutoChargeWithoutSchema_Postgres` (sans la 241 : lectures, réglages, liste à traiter, activation refusée) **passé** ; `TestGuaranteeAutoCharge_Postgres` (prévu, annonce unique, fiche et vue publique, pas avant l'heure, prélevé à l'heure, refus → alertes sans nouvel essai, client arrivé, annulation tardive client prévue / personnel jamais, empreinte d'avant l'activation, carte libérée, date sans annonce, rattrapage) **ignoré tant que la 241 n'est pas appliquée** ; toutes les autres suites de l'empreinte passées sans la 241 ; `TestAttachOrderToBooking_Postgres/absence_après_installation` (commande détachée) passé ; `TestPayoutDocuments_Postgres` réécrit et passé.
+- Caisse : 25 tests (modèle, historique, contrôleur, écran : prélèvement prévu, « Client arrivé », « No-show » sur installée, « Facturer l'annulation ? »), `flutter analyze` sans nouvelle remarque.
+- Back-office : 17 tests de rendu (aperçu avec la phrase, interrupteur, prélèvement prévu, historique), suite complète (461), lint, build.
+- Site : 10 tests (texte avec la phrase, question d'annulation), lint, build.
+
+**Non vérifié** : le parcours complet avec la migration 241 (test Postgres ci-dessus, à relancer après l'application), l'e-mail réel et la notification sur une tablette, à la recette.

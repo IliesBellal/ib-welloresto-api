@@ -1,3 +1,18 @@
+### Lot D du plan réservation, suites — prélèvement automatique, transitions, libellé, lien par e-mail (2026-12-13)
+
+Décisions d'Ilies du 2026-12-13, détail dans `docs/reservation-empreinte.md` §19 (D16 à D25).
+- **Prélèvement automatique en option** (désactivé par défaut) : absence notée par le personnel ou annulation tardive faite par le client, 5 jours après la réservation à 10 h, au plus tôt 24 h après un e-mail au client. Figé par empreinte (`booking_guarantees.auto_charge`) parce que le texte accepté par le client doit l'avoir annoncé : une empreinte prise avant l'activation n'est jamais prélevée automatiquement.
+- **Jamais sur une annulation du personnel** : la caisse demande sur le moment « Facturer l'annulation ? » et prélève tout de suite si oui.
+- **Annuler le prélèvement prévu = libérer la carte** (un seul bouton, pas d'état « carte gardée sans prélèvement automatique »). Le client qui arrive en retard (`no_show → seated`) l'annule aussi.
+- **Réserver la date avant d'envoyer l'annonce** (mise à jour conditionnelle) : un seul passage gagne, donc un seul e-mail ; e-mail en échec → date retirée, la tâche réessaie. **Garde-fou** : la tâche ne prélève que si l'annonce est enregistrée ; sinon elle coupe le prélèvement automatique de l'empreinte et le signale (`guarantee_state_mismatch`, `warn`).
+- **Tâche à part** (`AutoChargeBookingGuarantees`, 10 min, verrou propre) plutôt que dans `ReconcileBookingGuarantees` : les tests d'intégration lancent la réconciliation sur toute la base de staging et ne doivent pas prélever d'autres établissements ; un verrou partagé ferait aussi sauter un passage sur deux.
+- **Refus de la banque** : alerte en caisse et e-mail à l'établissement, sans lien automatique ni nouvel essai ; l'équipe décide (bouton « Envoyer un lien de paiement »).
+- **Lien de paiement par e-mail seulement** (SMS retiré) ; `BOOKING` renommé « Frais d'absence et d'annulation » (raccourci pour tenir dans la cellule du relevé de virement).
+- **`seated → no_show`** gardé pour corriger une erreur ; la commande ouverte sur la table est détachée de la réservation (`order_id = NULL`).
+- Reportés : régler l'addition avec la carte enregistrée (autre chantier, sans frais WelloResto) ; rattacher une commande ouverte sur une autre table (après les tests finaux).
+
+Déploiement : migration 241 avant ou avec le code (le code tient sans elle : option vue désactivée, activation refusée). Statut : API, site et back-office poussés sur `staging` ; caisse non commitée.
+
 ### Lot D du plan réservation, partie 3 — écrans (2026-12-12)
 
 Écrans de l'empreinte bancaire : site `luxury-table-booking` (§18.1), back-office (§18.2) et caisse (§18.3) de `docs/reservation-empreinte.md`.
