@@ -56,8 +56,9 @@ func invoicePaymentLabel(mop string) string {
 		return "Compte client"
 	case models.BookingFeeMOP:
 		// Frais prélevés sur l'empreinte bancaire d'une réservation
-		// (docs/reservation-empreinte.md §8), même libellé que labels.
-		return "Frais de réservation"
+		// (docs/reservation-empreinte.md §8), même libellé que labels
+		// (migration 241).
+		return "Frais d'absence et d'annulation"
 	}
 	return mop
 }

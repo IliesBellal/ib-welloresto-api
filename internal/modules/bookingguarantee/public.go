@@ -30,6 +30,7 @@ type Bookings interface {
 	CancelAbandonedGuarantee(ctx context.Context, merchantID, bookingID string) (bool, error)
 	NotifyGuaranteeResolved(ctx context.Context, merchantID, bookingID string, g bookings.GuaranteeConfirmation)
 	NotifyBookingChanged(merchantID, bookingID string)
+	NotifyGuaranteeChargeFailed(merchantID, bookingID string)
 }
 
 // SetBookings branche les réservations (obligatoire en production).
@@ -50,6 +51,10 @@ type PublicConfig struct {
 	AmountPerPersonCents  int  `json:"amount_per_person_cents"`
 	MinPartySize          int  `json:"min_party_size"`
 	FreeCancellationHours int  `json:"free_cancellation_hours"`
+	// AutoCharge : le texte annoncera le prélèvement automatique, AutoChargeDelayDays
+	// jours après la réservation (§19).
+	AutoCharge          bool `json:"auto_charge"`
+	AutoChargeDelayDays int  `json:"auto_charge_delay_days"`
 }
 
 // Requirement : empreinte demandée pour une réservation en ligne.
@@ -58,7 +63,9 @@ type Requirement struct {
 	FreeCancellationHours int
 	PartySize             int
 	StripeAccountID       string
-	PolicyText            string
+	// AutoCharge : prélèvement automatique annoncé dans PolicyText (§19).
+	AutoCharge bool
+	PolicyText string
 }
 
 // activeSettings : réglages si l'empreinte est activée, compte Stripe
@@ -96,6 +103,8 @@ func (s *Service) PublicConfig(ctx context.Context, merchantID string) *PublicCo
 		AmountPerPersonCents:  *st.AmountPerPersonCents,
 		MinPartySize:          st.MinPartySize,
 		FreeCancellationHours: st.FreeCancellationHours,
+		AutoCharge:            st.AutoCharge,
+		AutoChargeDelayDays:   AutoChargeDelayDays,
 	}
 }
 
@@ -110,7 +119,8 @@ func (s *Service) Requirement(ctx context.Context, merchantID string, partySize 
 		FreeCancellationHours: st.FreeCancellationHours,
 		PartySize:             partySize,
 		StripeAccountID:       accountID,
-		PolicyText:            PolicyText(*st.AmountPerPersonCents, st.FreeCancellationHours, partySize),
+		AutoCharge:            st.AutoCharge,
+		PolicyText:            PolicyText(*st.AmountPerPersonCents, st.FreeCancellationHours, partySize, st.AutoCharge),
 	}
 }
 
@@ -132,7 +142,7 @@ type AwaitingInput struct {
 func (s *Service) CreateAwaiting(txCtx context.Context, in AwaitingInput) bool {
 	ctx := dbutils.WithSavepoints(txCtx)
 	err := dbutils.Isolated(ctx, func() error {
-		_, err := s.repo.InsertAwaiting(ctx, Guarantee{
+		id, err := s.repo.InsertAwaiting(ctx, Guarantee{
 			BookingID:             in.BookingID,
 			MerchantID:            in.MerchantID,
 			AmountPerPersonCents:  in.Requirement.AmountPerPersonCents,
@@ -142,7 +152,12 @@ func (s *Service) CreateAwaiting(txCtx context.Context, in AwaitingInput) bool {
 			StripeAccountID:       in.Requirement.StripeAccountID,
 			ChargeDeadline:        in.StartAt.Add(GuaranteeChargeWindow),
 		})
-		return err
+		if err != nil || !in.Requirement.AutoCharge {
+			return err
+		}
+		// Prélèvement automatique annoncé : figé avec le texte. Le réglage
+		// n'est vrai que si la migration 241 est passée.
+		return s.repo.SetAutoChargeFlag(ctx, id)
 	})
 	if err == nil {
 		return true
@@ -182,6 +197,10 @@ type PublicView struct {
 	CardBrand                string `json:"card_brand,omitempty"`
 	CardLast4                string `json:"card_last4,omitempty"`
 	LateCancellationFeeCents int    `json:"late_cancellation_fee_cents"`
+	// AutoCharge : les frais sont prélevés automatiquement (§19) ;
+	// AutoChargeAt : prélèvement prévu (absence notée, annulation tardive).
+	AutoCharge   bool       `json:"auto_charge"`
+	AutoChargeAt *time.Time `json:"auto_charge_at,omitempty"`
 	// PaymentDue : frais à régler par un lien de paiement envoyé par le
 	// restaurant (page de la réservation : bouton « Régler les frais »).
 	PaymentDue *PaymentDue `json:"payment_due,omitempty"`
@@ -508,9 +527,15 @@ func (s *Service) PublicView(ctx context.Context, merchantID, bookingID string) 
 		PolicyText: g.PolicyText,
 		CardBrand:  g.CardBrand,
 		CardLast4:  g.CardLast4,
+		AutoCharge: g.AutoCharge,
 	}
-	if b, err := s.repo.Booking(ctx, merchantID, bookingID); err == nil && s.isLate(g, b, s.now()) {
-		v.LateCancellationFeeCents = g.MaxAmountCents()
+	if b, err := s.repo.Booking(ctx, merchantID, bookingID); err == nil {
+		if s.isLate(g, b, s.now()) {
+			v.LateCancellationFeeCents = g.MaxAmountCents()
+		}
+		if g.Status == StatusActive && g.AutoChargeAt != nil && autoChargeable(b) {
+			v.AutoChargeAt = g.AutoChargeAt
+		}
 	}
 	if a := s.pendingLink(ctx, g); a != nil {
 		v.PaymentDue = &PaymentDue{AmountCents: a.AmountCents, FeeLabel: a.FeeLabel, ExpiresAt: a.CreatedAt.Add(PaymentLinkLifetime)}
@@ -616,7 +641,8 @@ func (s *Service) CancellationIsLate(ctx context.Context, merchantID, bookingID 
 }
 
 // AfterPublicCancel : annulation en ligne faite. Tardive : drapeau sur la
-// réservation, empreinte gardée (prélevable). Sinon : carte libérée.
+// réservation, empreinte gardée (prélevable), prélèvement automatique prévu
+// s'il était annoncé (§19). Sinon : carte libérée.
 func (s *Service) AfterPublicCancel(ctx context.Context, merchantID, bookingID string, late bool) {
 	if !late {
 		s.SyncBookingAsync(merchantID, bookingID, bookingevents.SourcePublic, "")
@@ -629,4 +655,5 @@ func (s *Service) AfterPublicCancel(ctx context.Context, merchantID, bookingID s
 		return
 	}
 	s.logEvent(ctx, merchantID, bookingID, bookingevents.TypeGuaranteeLateCancellation, bookingevents.SourcePublic, "", nil)
+	s.SyncBookingAsync(merchantID, bookingID, bookingevents.SourcePublic, "")
 }

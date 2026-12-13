@@ -52,6 +52,18 @@ func templateFixtures() map[string]interface{} {
 			Amount: "40,00 €", DateLabel: "samedi 7 novembre 2026", TimeLabel: "20:00",
 			PaymentURL: "https://checkout.stripe.com/c/pay/cs_test_abc", ExpiresLabel: "08/11/2026 à 20:00",
 		},
+		"booking_guarantee_auto_charge_notice.html": BookingGuaranteeAutoChargeNoticeData{
+			Brand: brand, MerchantName: brand.Name, MerchantPhone: "03 87 00 00 00", CustomerName: "Camille",
+			FeeLabel: "Frais de non-présentation", Amount: "40,00 €", DateLabel: "samedi 7 novembre 2026", TimeLabel: "20:00",
+			ChargeDateLabel: "jeudi 12 novembre 2026", Card: "Visa •••• 4242",
+			PolicyText: "En cas d'absence ou d'annulation moins de 24 h avant, des frais de 10,00 € par personne pourront être prélevés.",
+		},
+		"booking_guarantee_auto_charge_failed.html": BookingGuaranteeAutoChargeFailedData{
+			Establishment: est, MerchantName: est.Name, CustomerName: "Camille Martin", CustomerPhone: "+33 6 12 34 56 78",
+			CustomerEmail: "camille@example.com", BookingNumber: "R-48213", FeeLabel: "Frais de non-présentation", Amount: "40,00 €",
+			DateLabel: "samedi 7 novembre 2026", TimeLabel: "20:00", Reason: "Fonds insuffisants sur la carte du client.",
+			DeadlineLabel: "samedi 14 novembre 2026", BackOfficeURL: "https://my.welloresto.fr/reservations/list",
+		},
 		"review_request.html": ReviewRequestEmailData{
 			Brand: brand, MerchantName: brand.Name, CustomerName: "Camille",
 			ReviewURL:      "https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4",

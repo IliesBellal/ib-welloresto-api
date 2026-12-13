@@ -13,7 +13,9 @@ import (
 
 // SeatBooking marque une resa confirmed comme installee (transition
 // manuelle depuis le POS — le pont automatique depuis l'ouverture de
-// commande vit dans order_life_cycle, cf. hook auto-seat).
+// commande vit dans order_life_cycle, cf. hook auto-seat). Une resa notee
+// absente peut aussi etre installee (client arrive en retard) : l'empreinte
+// annule alors son prelevement automatique prevu.
 func (s *BookingsService) SeatBooking(ctx context.Context, token, bookingID string) (map[string]interface{}, error) {
 	user, err := middleware.UserFromContext(ctx)
 	if err != nil {
@@ -28,21 +30,30 @@ func (s *BookingsService) SeatBooking(ctx context.Context, token, bookingID stri
 	if err := bookingcore.CanTransition(booking.Status, bookingcore.StatusSeated); err != nil {
 		return nil, models.ErrInvalidInput
 	}
+	wasNoShow := bookingcore.NormalizeLegacyStatus(booking.Status) == bookingcore.StatusNoShow
 
 	if err := s.repo.SetBookingState(ctx, user.MerchantID, bookingID, bookingcore.StatusSeated); err != nil {
 		return nil, err
 	}
 
 	if s.events != nil {
+		var metadata map[string]interface{}
+		if wasNoShow {
+			metadata = map[string]interface{}{"previous_status": bookingcore.StatusNoShow}
+		}
 		if err := s.events.Log(ctx, bookingevents.Event{
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeBookingSeated,
 			Source:     bookingevents.SourcePOS,
 			Actor:      user.UserID,
+			Metadata:   metadata,
 		}); err != nil && s.log != nil {
 			s.log.Warn("booking seat event log failed", zap.Error(err))
 		}
+	}
+	if wasNoShow {
+		s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)

@@ -24,7 +24,8 @@ func (c Channel) Label() string {
 	case ChannelKiosk:
 		return "Borne de commande"
 	case ChannelReservation:
-		return "Frais de réservation (empreinte bancaire)"
+		// Prélevés sur l'empreinte bancaire d'une réservation.
+		return "Frais d'absence et d'annulation"
 	default:
 		return "Autres encaissements"
 	}

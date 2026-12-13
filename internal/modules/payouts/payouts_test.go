@@ -61,7 +61,7 @@ func TestAggregate_SplitsSalesByChannelAndReconciles(t *testing.T) {
 		t.Errorf("Autres = %+v, want 1 vente / 1000 (PaymentIntent inconnu)", got)
 	}
 	if got := byChannel[ChannelReservation]; got.Count != 1 || got.Amount != 1000 {
-		t.Errorf("Frais de réservation = %+v, want 1 vente / 1000", got)
+		t.Errorf("Frais d'absence et d'annulation = %+v, want 1 vente / 1000", got)
 	}
 	if s.Sales != 5000 || s.Refunds != -300 || s.RefundCount != 1 {
 		t.Errorf("ventes %d / remboursements %d (%d), want 5000 / -300 (1)", s.Sales, s.Refunds, s.RefundCount)

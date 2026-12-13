@@ -36,11 +36,11 @@ func TestPolicyText(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := plain(PolicyText(c.amount, c.hours, c.party))
+			got := plain(PolicyText(c.amount, c.hours, c.party, false))
 			if got != c.want {
 				t.Errorf("PolicyText(%d, %d, %d)\n got: %s\nwant: %s", c.amount, c.hours, c.party, got, c.want)
 			}
-			if n := len([]rune(PolicyText(c.amount, c.hours, c.party))); n > 1200 {
+			if n := len([]rune(PolicyText(c.amount, c.hours, c.party, true))); n > 1200 {
 				t.Errorf("texte de %d caractères, Stripe en accepte 1 200", n)
 			}
 		})
@@ -62,5 +62,13 @@ func TestDeclineMessage(t *testing.T) {
 	}
 	if got := DeclineMessage("code_inconnu"); got != "La carte du client a été refusée." {
 		t.Errorf("code inconnu : %q", got)
+	}
+}
+
+func TestPolicyTextAutoCharge(t *testing.T) {
+	got := plain(PolicyText(2000, 24, 4, true))
+	want := "En cas d'absence ou d'annulation moins de 24 h avant votre réservation, des frais de 20,00 € par personne (80,00 € pour 4 personnes) pourront être prélevés sur cette carte, au plus tard 7 jours après la date de la réservation. Sans geste du restaurant, ils le seront automatiquement 5 jours après cette date, après un e-mail pour vous prévenir. Aucun montant n'est prélevé aujourd'hui."
+	if got != want {
+		t.Errorf("PolicyText automatique\n got: %s\nwant: %s", got, want)
 	}
 }

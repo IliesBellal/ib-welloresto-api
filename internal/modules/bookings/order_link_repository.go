@@ -83,6 +83,18 @@ func (r *BookingsRepository) SetBookingOrder(ctx context.Context, merchantID, bo
 	return n > 0, err
 }
 
+// SetBookingNoShow marque la réservation absente et la détache de sa commande :
+// une réservation notée installée à tort (commande d'un autre groupe sur sa
+// table) rend la commande, qui ne la terminera pas à sa clôture.
+func (r *BookingsRepository) SetBookingNoShow(ctx context.Context, merchantID, bookingID string) error {
+	_, err := dbx.GetDB(ctx, r.database).ExecContext(ctx, `
+        UPDATE bookings
+        SET status = ?, order_id = NULL
+        WHERE booking_id = ? AND merchant_id = ?
+    `, bookingcore.StatusNoShow, bookingID, merchantID)
+	return err
+}
+
 // GetOrderCustomerID : client de la commande ("" si aucun).
 func (r *BookingsRepository) GetOrderCustomerID(ctx context.Context, merchantID, orderID string) (string, error) {
 	var customerID sql.NullString

@@ -1,0 +1,20 @@
+{{/* Alerte à l'établissement : le prélèvement automatique des frais d'une
+réservation a été refusé (docs/reservation-empreinte.md §19). Le personnel
+choisit : contacter le client, lui envoyer un lien de paiement, ou laisser. */}}
+{{ template "doc_start" (dict "Title" "Prélèvement refusé" "Pre" (printf "%s de %s refusés par la banque du client" .FeeLabel .Amount)) }}
+{{ template "head_wello" }}
+{{ template "hero" (dict "Tone" "danger" "Pill" "Prélèvement refusé" "Title" .FeeLabel "Sub" (printf "Réservation du %s à %s" .DateLabel .TimeLabel)) }}
+{{ template "figure" (dict "Label" "Montant non prélevé" "Value" .Amount) }}
+{{ template "establishment" .Establishment }}
+{{ template "facts_start" }}
+    {{ template "fact" (dict "K" "Client" "V" .CustomerName "First" true) }}
+    {{ if .CustomerPhone }}{{ template "fact" (dict "K" "Téléphone" "V" .CustomerPhone) }}{{ end }}
+    {{ if .CustomerEmail }}{{ template "fact" (dict "K" "E-mail" "V" .CustomerEmail) }}{{ end }}
+    {{ if .BookingNumber }}{{ template "fact" (dict "K" "Réservation" "V" .BookingNumber) }}{{ end }}
+    {{ template "fact" (dict "K" "Motif" "V" .Reason) }}
+{{ template "facts_end" }}
+{{ template "p_open" }}Le prélèvement automatique des frais de cette réservation a été refusé. À vous de choisir : contacter le client, lui envoyer un lien de paiement par e-mail depuis la fiche de la réservation (caisse, ou back-office › Réservations), ou ne rien faire.{{ template "p_close" }}
+{{ template "p_open" }}Sans action de votre part, la carte du client sera libérée le {{ .DeadlineLabel }} et aucun frais ne sera prélevé.{{ template "p_close" }}
+{{ if .BackOfficeURL }}{{ template "button" (dict "URL" .BackOfficeURL "Label" "Voir les réservations") }}{{ end }}
+{{ template "foot_wello" "" }}
+{{ template "doc_end" }}

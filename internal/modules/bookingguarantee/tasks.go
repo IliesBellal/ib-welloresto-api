@@ -179,6 +179,15 @@ func (s *Service) Reconcile(ctx context.Context) {
 	}
 }
 
+// AutoCharge (toutes les 10 min, §19) : prélèvements automatiques dus, et
+// rattrapage de ceux qui n'ont pas été prévus.
+func (s *Service) AutoCharge(ctx context.Context) {
+	if s.stripe == nil || s.feeOrders == nil {
+		return
+	}
+	s.runAutoCharges(ctx, s.now())
+}
+
 // reconcileAttempt relit une tentative en cours chez Stripe.
 func (s *Service) reconcileAttempt(ctx context.Context, a *Attempt, now time.Time) {
 	g, err := s.repo.ByID(ctx, a.GuaranteeID)

@@ -13,8 +13,12 @@ type policyTexts struct {
 	// lead : début de phrase, selon qu'il existe un délai d'annulation gratuite.
 	leadNoShow, leadLate string
 	// amount : « des frais de %s par personne (%s pour %d personnes) ».
-	amountOne, amountMany          string
-	tail                           string
+	amountOne, amountMany string
+	tail                  string
+	// autoCharge : phrase ajoutée quand le prélèvement est automatique
+	// (§19), « %d » = AutoChargeDelayDays.
+	autoCharge                     string
+	today                          string
 	feeNoShow, feeLateCancellation string
 }
 
@@ -23,15 +27,18 @@ var frTexts = policyTexts{
 	leadLate:            "En cas d'absence ou d'annulation moins de %d h avant votre réservation",
 	amountOne:           "des frais de %s",
 	amountMany:          "des frais de %s par personne (%s pour %d personnes)",
-	tail:                "pourront être prélevés sur cette carte, au plus tard 7 jours après la date de la réservation. Aucun montant n'est prélevé aujourd'hui.",
+	tail:                "pourront être prélevés sur cette carte, au plus tard 7 jours après la date de la réservation.",
+	autoCharge:          " Sans geste du restaurant, ils le seront automatiquement %d jours après cette date, après un e-mail pour vous prévenir.",
+	today:               " Aucun montant n'est prélevé aujourd'hui.",
 	feeNoShow:           "Frais de non-présentation",
 	feeLateCancellation: "Frais d'annulation tardive",
 }
 
 // PolicyText : texte de la politique accepté par le client (§4.1). Généré,
 // jamais saisi : le texte enregistré dans booking_guarantees.policy_text est
-// celui qui a été affiché (D14).
-func PolicyText(amountPerPersonCents, freeCancellationHours, partySize int) string {
+// celui qui a été affiché (D14). autoCharge : il annonce le prélèvement
+// automatique (§19).
+func PolicyText(amountPerPersonCents, freeCancellationHours, partySize int, autoCharge bool) string {
 	t := frTexts
 	lead := t.leadNoShow
 	if freeCancellationHours > 0 {
@@ -43,7 +50,11 @@ func PolicyText(amountPerPersonCents, freeCancellationHours, partySize int) stri
 		total := mailer.FormatEuros(int64(amountPerPersonCents) * int64(partySize))
 		amount = fmt.Sprintf(t.amountMany, perPerson, total, partySize)
 	}
-	return lead + ", " + amount + " " + t.tail
+	text := lead + ", " + amount + " " + t.tail
+	if autoCharge {
+		text += fmt.Sprintf(t.autoCharge, AutoChargeDelayDays)
+	}
+	return text + t.today
 }
 
 // FeeLabel : libellé du frais prélevé, figé dans la tentative et repris sur la

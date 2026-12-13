@@ -46,17 +46,17 @@ type Service struct {
 	// reservationBaseURL : racine du site de réservation (SetReservationBaseURL).
 	reservationBaseURL string
 
-	// feeOrders : commande de frais (SetFeeOrders) ; mailer, brands, sms :
-	// e-mails et SMS au client (SetMessaging).
+	// feeOrders : commande de frais (SetFeeOrders) ; mailer, brands : e-mails
+	// au client et à l'établissement (SetMessaging).
 	feeOrders FeeOrders
 	mailer    Mailer
 	brands    BrandResolver
-	sms       SMSSender
 
 	// now : horloge (remplacée dans les tests).
 	now func() time.Time
 
-	settingsWarnOnce sync.Once
+	settingsWarnOnce   sync.Once
+	autoChargeWarnOnce sync.Once
 }
 
 // NewService : stripe peut être nil (clé Stripe absente) : l'empreinte est
@@ -153,6 +153,9 @@ type SettingsView struct {
 	// annuler en ligne (réglage existant), pour l'explication sous les champs.
 	CancelBookingLimitOffsetHours int `json:"cancel_booking_limit_offset_hours"`
 	ChargeWindowDays              int `json:"charge_window_days"`
+	// AutoChargeDelayDays : prélèvement automatique ce nombre de jours après
+	// la réservation (§19), pour l'explication sous l'option.
+	AutoChargeDelayDays int `json:"auto_charge_delay_days"`
 }
 
 // GetSettings : réglages de l'empreinte et état du compte Stripe.
@@ -162,7 +165,7 @@ func (s *Service) GetSettings(ctx context.Context, merchantID string) (*Settings
 		s.log.Warn("booking guarantee: settings unavailable", zap.Error(err))
 		return nil, ErrUnavailable
 	}
-	v := &SettingsView{Settings: st, ChargeWindowDays: int(GuaranteeChargeWindow / (24 * time.Hour))}
+	v := &SettingsView{Settings: st, ChargeWindowDays: int(GuaranteeChargeWindow / (24 * time.Hour)), AutoChargeDelayDays: AutoChargeDelayDays}
 	v.StripeStatus, _ = s.stripeStatus(ctx, merchantID)
 	v.StripeReady = v.StripeStatus == StripeReady
 	v.PreviewPartySize = st.MinPartySize
@@ -170,7 +173,7 @@ func (s *Service) GetSettings(ctx context.Context, merchantID string) (*Settings
 		v.PreviewPartySize = 2
 	}
 	if st.AmountPerPersonCents != nil {
-		v.PolicyPreview = PolicyText(*st.AmountPerPersonCents, st.FreeCancellationHours, v.PreviewPartySize)
+		v.PolicyPreview = PolicyText(*st.AmountPerPersonCents, st.FreeCancellationHours, v.PreviewPartySize, st.AutoCharge)
 	}
 	if rate, enabled, ok, err := s.repo.NoShowVAT(ctx); err == nil && ok && enabled {
 		v.TVARate, v.TVAAvailable = rate, true
@@ -237,6 +240,9 @@ func (s *Service) PutSettings(ctx context.Context, merchantID string, st Setting
 	if err := s.repo.SaveSettings(ctx, merchantID, st); err != nil {
 		if errors.Is(err, errNoBookingSettings) {
 			return nil, ErrBookingSettingsMissing
+		}
+		if errors.Is(err, errAutoChargeSchemaMissing) {
+			return nil, ErrAutoChargeUnavailable
 		}
 		s.log.Warn("booking guarantee: save settings failed", zap.Error(err))
 		return nil, ErrUnavailable

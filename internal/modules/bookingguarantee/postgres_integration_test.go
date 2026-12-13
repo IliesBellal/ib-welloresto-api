@@ -195,6 +195,21 @@ type fakeMailer struct {
 	mu      sync.Mutex
 	charged []mailer.BookingGuaranteeChargedData
 	links   []mailer.BookingGuaranteePaymentLinkData
+	notices []mailer.BookingGuaranteeAutoChargeNoticeData
+	failed  []string // destinataires des alertes « prélèvement refusé »
+}
+
+func (m *fakeMailer) SendBookingGuaranteeAutoChargeNotice(_ string, d mailer.BookingGuaranteeAutoChargeNoticeData) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.notices = append(m.notices, d)
+	return "msg-notice", nil
+}
+func (m *fakeMailer) SendBookingGuaranteeAutoChargeFailed(to string, _ mailer.BookingGuaranteeAutoChargeFailedData) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failed = append(m.failed, to)
+	return "msg-failed", nil
 }
 
 func (m *fakeMailer) SendBookingGuaranteeCharged(_ string, d mailer.BookingGuaranteeChargedData, a mailer.Attachment) (string, error) {
@@ -216,10 +231,11 @@ func (m *fakeMailer) SendBookingGuaranteePaymentLink(_ string, d mailer.BookingG
 // fakeBookings applique les changements de statut en base, comme le module
 // des réservations, et compte les notifications.
 type fakeBookings struct {
-	db       *sql.DB
-	mu       sync.Mutex
-	resolved []bookings.GuaranteeConfirmation
-	changed  int
+	db           *sql.DB
+	mu           sync.Mutex
+	resolved     []bookings.GuaranteeConfirmation
+	changed      int
+	chargeFailed int
 }
 
 func (b *fakeBookings) ResolveAwaitingGuarantee(ctx context.Context, merchantID, bookingID string) (string, bool, error) {
@@ -247,6 +263,11 @@ func (b *fakeBookings) NotifyBookingChanged(string, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.changed++
+}
+func (b *fakeBookings) NotifyGuaranteeChargeFailed(string, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chargeFailed++
 }
 
 // --- Environnement -------------------------------------------------------------
@@ -317,7 +338,7 @@ func newItestEnv(t *testing.T) *itestEnv {
 	e.svc = NewService(db, NewRepository(db), e.stripe, bookingevents.NewRepository(db), nil)
 	e.svc.SetBookings(e.books)
 	e.svc.SetFeeOrders(e.orders)
-	e.svc.SetMessaging(e.mail, nil, nil)
+	e.svc.SetMessaging(e.mail, nil)
 	return e
 }
 
@@ -353,7 +374,7 @@ func (e *itestEnv) newBooking(bookingStatus, guaranteeStatus string, start time.
 	repo := e.svc.repo
 	id, err := repo.InsertAwaiting(e.ctx, Guarantee{
 		BookingID: bookingID, MerchantID: e.merchantID, AmountPerPersonCents: 2000, PartySize: 2,
-		FreeCancellationHours: 24, PolicyText: PolicyText(2000, 24, 2), StripeAccountID: itestAccount,
+		FreeCancellationHours: 24, PolicyText: PolicyText(2000, 24, 2, false), StripeAccountID: itestAccount,
 		ChargeDeadline: start.Add(GuaranteeChargeWindow),
 	})
 	if err != nil {
@@ -384,18 +405,6 @@ func wantCode(t *testing.T, err error, code string) {
 	if !errors.As(err, &ge) || ge.Code != code {
 		t.Fatalf("erreur = %v, want %s", err, code)
 	}
-}
-
-type fakeSMS struct {
-	mu   sync.Mutex
-	sent []string
-}
-
-func (f *fakeSMS) Send(_ context.Context, _, _, _, msg string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sent = append(f.sent, msg)
-	return "sms-itest", nil
 }
 
 // --- Tests -----------------------------------------------------------------------
@@ -587,8 +596,9 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 	bookingID, g := e.newBooking("no_show", StatusRequiresAction, time.Now().Add(-20*time.Hour))
 	_, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: "fax"})
 	wantCode(t, err, "guarantee_channel_invalid")
-	_, err = e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelSMS})
-	wantCode(t, err, "guarantee_channel_unavailable")
+	// Plus de SMS (2026-12-13) : refusé.
+	_, err = e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: "sms"})
+	wantCode(t, err, "guarantee_channel_invalid")
 
 	res, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelEmail, ActorUserID: "42"})
 	if err != nil || res.Status != "sent" {
@@ -634,26 +644,19 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 	}
 }
 
-// Lien par SMS : lien court vers la page de la réservation, qui affiche les
-// frais dus et ouvre la page de paiement Stripe (§17.4).
-func TestGuaranteePaymentLinkSMS_Postgres(t *testing.T) {
+// Page de la réservation pendant un lien de paiement : frais dus affichés,
+// bouton vers la page de paiement Stripe (§17.4 ; le lien part par e-mail).
+func TestGuaranteePaymentPage_Postgres(t *testing.T) {
 	e := newItestEnv(t)
-	sms := &fakeSMS{}
-	e.svc.SetMessaging(e.mail, nil, sms)
 	bookingID, g := e.newBooking("no_show", StatusChargeFailed, time.Now().Add(-20*time.Hour))
-	var number string
-	if err := e.db.QueryRowContext(e.ctx, `SELECT booking_number FROM bookings WHERE booking_id = $1::int`, bookingID).Scan(&number); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := e.svc.PaymentURL(e.ctx, e.merchantID, bookingID); err == nil {
 		t.Fatal("adresse de paiement sans lien envoyé")
 	}
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelSMS}); err != nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500}); err != nil {
 		t.Fatal(err)
 	}
-	short := "https://reservation.welloresto.fr/restaurant/itest-empreinte/booking/" + number + "?guarantee=pay"
-	if len(sms.sent) != 1 || !strings.HasSuffix(sms.sent[0], short) || strings.Contains(sms.sent[0], "checkout.stripe.com") {
-		t.Fatalf("SMS %q, want lien %s", sms.sent, short)
+	if len(e.mail.links) != 1 {
+		t.Fatalf("e-mails du lien %d, want 1", len(e.mail.links))
 	}
 	v := e.svc.PublicView(e.ctx, e.merchantID, bookingID)
 	if v == nil || v.PaymentDue == nil || v.PaymentDue.AmountCents != 2500 || v.PaymentDue.FeeLabel == "" {
@@ -670,7 +673,7 @@ func TestGuaranteePaymentLinkSMS_Postgres(t *testing.T) {
 		WHERE guarantee_id = $1 AND kind = 'payment_link' AND status = 'pending'`, g.ID).Scan(&sessionID); err != nil {
 		t.Fatal(err)
 	}
-	e.stripe.links[sessionID] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "complete", Paid: true, PaymentIntentID: "pi_itest_sms_" + bookingID}
+	e.stripe.links[sessionID] = stripeclient.GuaranteePaymentLinkState{SessionStatus: "complete", Paid: true, PaymentIntentID: "pi_itest_page_" + bookingID}
 	_, err = e.svc.PaymentURL(e.ctx, e.merchantID, bookingID)
 	wantCode(t, err, "guarantee_already_paid")
 	if g := e.guarantee(bookingID); g.Status != StatusCharged {
@@ -682,7 +685,7 @@ func TestGuaranteePaymentLinkSMS_Postgres(t *testing.T) {
 
 	// Lien expiré chez Stripe : fermé, plus rien à régler.
 	other, og := e.newBooking("no_show", StatusChargeFailed, time.Now().Add(-20*time.Hour))
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: other, AmountCents: 1000, Channel: ChannelSMS}); err != nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: other, AmountCents: 1000, Channel: ChannelEmail}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.db.QueryRowContext(e.ctx, `SELECT checkout_session_id FROM booking_guarantee_attempts

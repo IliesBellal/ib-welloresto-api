@@ -195,3 +195,9 @@ func (s *BookingsService) NotifyGuaranteeResolved(ctx context.Context, merchantI
 func (s *BookingsService) NotifyBookingChanged(merchantID, bookingID string) {
 	s.notifyPOS(merchantID, bookingID, notification.NotificationTypeUpdateBooking)
 }
+
+// NotifyGuaranteeChargeFailed : le prélèvement automatique des frais a été
+// refusé, la caisse affiche une alerte (docs/reservation-empreinte.md §19).
+func (s *BookingsService) NotifyGuaranteeChargeFailed(merchantID, bookingID string) {
+	s.notifyPOS(merchantID, bookingID, notification.NotificationTypeBookingGuaranteeFailed)
+}

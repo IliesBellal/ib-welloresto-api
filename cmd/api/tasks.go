@@ -44,6 +44,7 @@ func SetupTasks(
 	// enregistrée, prélèvements sans réponse, échéances.
 	add("@every 5m", taskManager.ExpireAwaitingGuarantees)
 	add("@every 10m", taskManager.ReconcileBookingGuarantees)
+	add("@every 10m", taskManager.AutoChargeBookingGuarantees)
 	add("30 4 * * *", taskManager.ExpireBookingGuarantees)
 
 	// ── Commandes / paiements ────────────────────────────────────────────────

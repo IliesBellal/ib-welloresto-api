@@ -456,6 +456,43 @@ type BookingGuaranteePaymentLinkData struct {
 	PolicyText   string
 }
 
+// BookingGuaranteeAutoChargeNoticeData : annonce au client du prélèvement
+// automatique des frais d'une réservation, au moins 24 h avant
+// (docs/reservation-empreinte.md §19).
+type BookingGuaranteeAutoChargeNoticeData struct {
+	Brand            MerchantBrand
+	MerchantName     string
+	MerchantPhone    string // vide : pas de numéro dans le texte
+	CustomerName     string
+	FeeLabel         string
+	Amount           string
+	DateLabel        string
+	TimeLabel        string
+	ChargeDateLabel  string // ex « jeudi 18 décembre 2026 »
+	Card             string
+	PolicyText       string
+	LateCancellation bool // annulation tardive (sinon : absence)
+}
+
+// BookingGuaranteeAutoChargeFailedData : alerte à l'établissement, le
+// prélèvement automatique des frais d'une réservation a été refusé
+// (docs/reservation-empreinte.md §19).
+type BookingGuaranteeAutoChargeFailedData struct {
+	Establishment Establishment
+	MerchantName  string
+	CustomerName  string
+	CustomerPhone string
+	CustomerEmail string
+	BookingNumber string
+	FeeLabel      string
+	Amount        string
+	DateLabel     string
+	TimeLabel     string
+	Reason        string // message du refus, en français
+	DeadlineLabel string // carte libérée ce jour-là sans action
+	BackOfficeURL string
+}
+
 // BookingPostVisitData pour le message post-visite (remerciement + demande
 // d'avis — Should du cadrage §6.4, préparé mais non branché dans le cron).
 type BookingPostVisitData struct {

@@ -14,7 +14,9 @@ import (
 )
 
 // NoShowBooking marque une réservation no_show (depuis le POS) puis, si la
-// liste d'attente est active, notifie le premier client en attente.
+// liste d'attente est active, notifie le premier client en attente. Une
+// réservation installée (correction d'une erreur) est détachée de sa
+// commande. L'empreinte suit (prélèvement automatique, §19).
 func (s *BookingsService) NoShowBooking(ctx context.Context, token, bookingID string) (map[string]interface{}, error) {
 	user, err := middleware.UserFromContext(ctx)
 	if err != nil {
@@ -29,22 +31,30 @@ func (s *BookingsService) NoShowBooking(ctx context.Context, token, bookingID st
 	if err := bookingcore.CanTransition(booking.Status, bookingcore.StatusNoShow); err != nil {
 		return nil, models.ErrInvalidInput
 	}
+	previous := bookingcore.NormalizeLegacyStatus(booking.Status)
 
-	if err := s.repo.SetBookingState(ctx, user.MerchantID, bookingID, bookingcore.StatusNoShow); err != nil {
+	if err := s.repo.SetBookingNoShow(ctx, user.MerchantID, bookingID); err != nil {
 		return nil, err
 	}
 
 	if s.events != nil {
+		var metadata map[string]interface{}
+		if previous == bookingcore.StatusSeated {
+			// Correction : la commande éventuelle a été détachée.
+			metadata = map[string]interface{}{"previous_status": previous}
+		}
 		if err := s.events.Log(ctx, bookingevents.Event{
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeNoShow,
 			Source:     bookingevents.SourcePOS,
 			Actor:      user.UserID,
+			Metadata:   metadata,
 		}); err != nil && s.log != nil {
 			s.log.Warn("booking no_show event log failed", zap.Error(err))
 		}
 	}
+	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
 
 	// Notification temps réel POS (WebSocket + FCM).
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeBookingNoShow)

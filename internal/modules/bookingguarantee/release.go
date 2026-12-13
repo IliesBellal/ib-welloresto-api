@@ -35,7 +35,8 @@ func (s *Service) SyncBookingAsync(merchantID, bookingID, source, actor string) 
 // SyncBooking (bookings.GuaranteeSync) : suit un changement de la
 // réservation. Venue, refusée ou annulée à temps : carte libérée. Déplacée :
 // nouvelle échéance. Couverts changés : montant suivi, ou carte libérée sous
-// le minimum de couverts.
+// le minimum de couverts. Absente, ou annulée tardivement par le client :
+// prélèvement automatique prévu s'il était annoncé ; installée : retiré (§19).
 func (s *Service) SyncBooking(ctx context.Context, merchantID, bookingID, source, actor string) {
 	g, err := s.repo.ByBooking(ctx, merchantID, bookingID)
 	if err != nil || g == nil {
@@ -54,6 +55,14 @@ func (s *Service) SyncBooking(ctx context.Context, merchantID, bookingID, source
 	case bookingcore.StatusCancelled:
 		if !b.LateCancellation {
 			reason = ReleasedCancelled
+		} else {
+			s.scheduleAutoCharge(ctx, g, b, source, actor)
+		}
+	case bookingcore.StatusNoShow:
+		s.scheduleAutoCharge(ctx, g, b, source, actor)
+	case bookingcore.StatusSeated:
+		if g.AutoChargeAt != nil {
+			s.cancelAutoCharge(ctx, g, "customer_arrived", source, actor)
 		}
 	case bookingcore.StatusPending, bookingcore.StatusConfirmed, bookingcore.StatusAwaitingGuarantee:
 		reason = s.followBooking(ctx, g, b)
@@ -129,6 +138,13 @@ func (s *Service) release(ctx context.Context, g *Guarantee, reason, source, act
 	md := map[string]any{"reason": reason}
 	if note != "" {
 		md["note"] = note
+	}
+	// Prélèvement automatique prévu : annulé avec la carte (§19).
+	if g.AutoChargeAt != nil {
+		if _, err := s.repo.ClearAutoCharge(ctx, g.ID); err != nil {
+			s.log.Warn("booking guarantee: auto charge not cleared on release", zap.String("booking_id", g.BookingID), zap.Error(err))
+		}
+		md["auto_charge_cancelled"] = true
 	}
 	s.logEvent(ctx, g.MerchantID, g.BookingID, bookingevents.TypeGuaranteeReleased, source, actor, md)
 	if s.bookings != nil {

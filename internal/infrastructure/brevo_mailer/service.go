@@ -560,6 +560,30 @@ func (b *BrevoMailer) SendBookingGuaranteePaymentLink(to string, data mailer.Boo
 	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
 }
 
+// SendBookingGuaranteeAutoChargeNotice annonce au client le prélèvement
+// automatique des frais de sa réservation (docs/reservation-empreinte.md §19),
+// de façon synchrone, et renvoie le messageId Brevo.
+func (b *BrevoMailer) SendBookingGuaranteeAutoChargeNotice(to string, data mailer.BookingGuaranteeAutoChargeNoticeData) (string, error) {
+	html, err := b.renderTemplate("booking_guarantee_auto_charge_notice.html", data)
+	if err != nil {
+		return "", fmt.Errorf("failed to render booking guarantee auto charge notice template: %w", err)
+	}
+	subject := data.FeeLabel + " : prélèvement le " + data.ChargeDateLabel + " — " + data.MerchantName
+	return b.sendEmailViaBrevo(data.MerchantName, mailer.InvoiceEmail, to, subject, html)
+}
+
+// SendBookingGuaranteeAutoChargeFailed prévient l'établissement que le
+// prélèvement automatique des frais d'une réservation a été refusé
+// (docs/reservation-empreinte.md §19), de façon synchrone.
+func (b *BrevoMailer) SendBookingGuaranteeAutoChargeFailed(to string, data mailer.BookingGuaranteeAutoChargeFailedData) (string, error) {
+	html, err := b.renderTemplate("booking_guarantee_auto_charge_failed.html", data)
+	if err != nil {
+		return "", fmt.Errorf("failed to render booking guarantee auto charge failed template: %w", err)
+	}
+	subject := "Prélèvement refusé : " + data.CustomerName + ", réservation du " + data.DateLabel
+	return b.sendEmailViaBrevo("Wello Resto", mailer.InvoiceEmail, to, subject, html)
+}
+
 // renderTemplate parses and executes a template using the mailer package's embedded templates
 func (b *BrevoMailer) renderTemplate(templateName string, data interface{}) (string, error) {
 	// Use the helper function from the mailer package which has access to the embedded FS

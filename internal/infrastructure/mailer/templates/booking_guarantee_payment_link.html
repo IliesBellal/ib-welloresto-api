@@ -9,7 +9,7 @@ demande une validation (docs/reservation-empreinte.md §7.3). Le lien vit 24 h. 
     {{ if .ExpiresLabel }}{{ template "fact" (dict "K" "Lien valable jusqu'au" "V" .ExpiresLabel) }}{{ end }}
 {{ template "facts_end" }}
 {{ template "p_open" }}{{ if .CustomerName }}Bonjour {{ .CustomerName }},{{ else }}Bonjour,{{ end }}<br>
-conformément aux conditions acceptées lors de votre réservation, <strong style="color:#050817;">{{ .MerchantName }}</strong> vous demande de régler ces frais. Votre banque demande une validation : utilisez le bouton ci-dessous.{{ template "p_close" }}
+conformément aux conditions acceptées lors de votre réservation, <strong style="color:#050817;">{{ .MerchantName }}</strong> vous demande de régler ces frais. Le prélèvement sur votre carte n'a pas abouti : utilisez le bouton ci-dessous pour les régler.{{ template "p_close" }}
 {{ template "button" (dict "URL" .PaymentURL "Label" "Régler les frais" "Color" .Brand.Color "TextColor" .Brand.TextColor) }}
 {{ if .PolicyText }}{{ template "note" (printf "Conditions acceptées : %s" .PolicyText) }}{{ end }}
 {{ template "sign" (dict "Hello" "Cordialement," "Name" .Brand.Name) }}

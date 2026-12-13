@@ -546,7 +546,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	if m, ok := mailService.(bookingGuaranteeModule.Mailer); ok {
 		bookingGuaranteeMailer = m
 	}
-	bookingGuaranteeService.SetMessaging(bookingGuaranteeMailer, merchantBrands, merchantSMSService)
+	bookingGuaranteeService.SetMessaging(bookingGuaranteeMailer, merchantBrands)
 	stripeWebhookService.SetBookingGuarantees(bookingGuaranteeService)
 	stripeWebhookService.SetScanNOrderBaseURL(cfg.ScanNOrder.SNORedirectBaseURL)
 	// Paiement par QR code de la caisse : page de retour du client, et client

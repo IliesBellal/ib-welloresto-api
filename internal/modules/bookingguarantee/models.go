@@ -97,6 +97,16 @@ const (
 	MinAmountPerPersonCents  = 100
 	MaxAmountPerPersonCents  = 50000
 	MaxFreeCancellationHours = 168
+
+	// Prélèvement automatique (§19, décision d'Ilies du 2026-12-13) : le
+	// jour de la réservation + 5 jours, à 10 h (heure de l'établissement),
+	// et jamais moins de 24 h après l'annonce faite au client. Trop près de
+	// l'échéance (moins d'une heure), il n'est pas prévu : le personnel garde
+	// la main.
+	AutoChargeDelayDays   = 5
+	AutoChargeHour        = 10
+	AutoChargeNotice      = 24 * time.Hour
+	AutoChargeDeadlineGap = time.Hour
 )
 
 // Settings : réglages de l'empreinte d'un établissement (bookings_settings).
@@ -105,6 +115,9 @@ type Settings struct {
 	AmountPerPersonCents  *int `json:"guarantee_amount_per_person_cents"`
 	MinPartySize          int  `json:"guarantee_min_party_size"`
 	FreeCancellationHours int  `json:"guarantee_free_cancellation_hours"`
+	// AutoCharge : frais prélevés automatiquement après une absence ou une
+	// annulation tardive par le client (§19, migration 241).
+	AutoCharge bool `json:"guarantee_auto_charge"`
 }
 
 // defaultSettings : valeurs par défaut de la migration 239 (désactivée).
@@ -136,8 +149,12 @@ type Guarantee struct {
 	ChargeDeadline        time.Time  `json:"charge_deadline"`
 	ReleasedAt            *time.Time `json:"released_at,omitempty"`
 	ReleasedReason        string     `json:"released_reason,omitempty"`
-	CreatedAt             time.Time  `json:"created_at"`
-	UpdatedAt             time.Time  `json:"updated_at"`
+	// AutoCharge : prélèvement automatique annoncé au client à la
+	// réservation ; AutoChargeAt : prélèvement prévu (nil : aucun), §19.
+	AutoCharge   bool       `json:"auto_charge"`
+	AutoChargeAt *time.Time `json:"auto_charge_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // MaxAmountCents : montant maximum prélevable (montant par personne × couverts).

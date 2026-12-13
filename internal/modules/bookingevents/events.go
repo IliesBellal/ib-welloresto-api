@@ -51,6 +51,9 @@ const (
 	TypeGuaranteeDisputeClosed      = "guarantee_dispute_closed"
 	TypeGuaranteeReceiptEmailFailed = "guarantee_receipt_email_failed"
 	TypeGuaranteeLateCancellation   = "guarantee_late_cancellation"
+	// Prélèvement automatique (§19) : prévu (heure, montant), retiré (motif).
+	TypeGuaranteeAutoChargeScheduled = "guarantee_auto_charge_scheduled"
+	TypeGuaranteeAutoChargeCancelled = "guarantee_auto_charge_cancelled"
 )
 
 // Sources d'un événement.

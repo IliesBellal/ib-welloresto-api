@@ -1,0 +1,19 @@
+{{/* Annonce au client du prélèvement automatique des frais d'une réservation
+(absence notée par le restaurant ou annulation tardive), au moins 24 h avant
+(docs/reservation-empreinte.md §19). */}}
+{{ template "doc_start" (dict "Title" .FeeLabel "Pre" (printf "%s : %s prélevés le %s" .FeeLabel .Amount .ChargeDateLabel)) }}
+{{ template "head_merchant" .Brand }}
+{{ template "hero" (dict "Tone" "warn" "Pill" "Prélèvement à venir" "Title" .FeeLabel "Sub" (printf "Réservation chez %s" .MerchantName)) }}
+{{ template "figure" (dict "Label" "Montant qui sera prélevé" "Value" .Amount "Sub" (printf "le %s" .ChargeDateLabel)) }}
+{{ template "facts_start" }}
+    {{ template "fact" (dict "K" "Réservation" "V" (printf "%s à %s" .DateLabel .TimeLabel) "First" true) }}
+    {{ if .Card }}{{ template "fact" (dict "K" "Carte" "V" .Card) }}{{ end }}
+    {{ template "fact" (dict "K" "Prélèvement prévu" "V" .ChargeDateLabel) }}
+{{ template "facts_end" }}
+{{ template "p_open" }}{{ if .CustomerName }}Bonjour {{ .CustomerName }},{{ else }}Bonjour,{{ end }}<br>
+{{ if .LateCancellation }}vous avez annulé votre réservation chez <strong style="color:#050817;">{{ .MerchantName }}</strong> après le délai d'annulation gratuite.{{ else }}<strong style="color:#050817;">{{ .MerchantName }}</strong> a noté votre absence à cette réservation.{{ end }} Conformément aux conditions acceptées lors de votre réservation, ces frais seront prélevés automatiquement sur la carte enregistrée le {{ .ChargeDateLabel }}.{{ template "p_close" }}
+{{ template "p_open" }}S'il s'agit d'une erreur, contactez directement l'établissement avant cette date{{ if .MerchantPhone }} au {{ .MerchantPhone }}{{ end }}.{{ template "p_close" }}
+{{ if .PolicyText }}{{ template "note" (printf "Conditions acceptées : %s" .PolicyText) }}{{ end }}
+{{ template "sign" (dict "Hello" "Cordialement," "Name" .Brand.Name) }}
+{{ template "foot_merchant" (dict "Brand" .Brand "Mail" "booking_guarantee_auto_charge_notice") }}
+{{ template "doc_end" }}

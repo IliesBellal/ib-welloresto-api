@@ -148,6 +148,24 @@ func TestAttachOrderToBooking_Postgres(t *testing.T) {
 		}
 	})
 
+	// Absence notée sur une réservation installée (correction) : la commande
+	// ouverte sur la table n'est plus celle de la réservation.
+	t.Run("absence après installation", func(t *testing.T) {
+		client := newCustomer("ITest NoShow", "+33611100067")
+		b := newBooking("ITOL07", client, "seated", "-10 minutes", "99995307")
+		order := newOrder(nil)
+		attach(order, "99995307")
+		if _, linked := booking(b); linked != order {
+			t.Fatalf("commande %q, attendu %s", linked, order)
+		}
+		if err := repo.SetBookingNoShow(ctx, merchantID, b); err != nil {
+			t.Fatalf("SetBookingNoShow: %v", err)
+		}
+		if status, linked := booking(b); status != "no_show" || linked != "" {
+			t.Fatalf("réservation = %s / commande %q, attendu no_show / aucune", status, linked)
+		}
+	})
+
 	t.Run("réservation dans 2 h", func(t *testing.T) {
 		client := newCustomer("ITest Later", "+33611100065")
 		b := newBooking("ITOL04", client, "confirmed", "2 hours", "99995304")

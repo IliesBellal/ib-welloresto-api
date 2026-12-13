@@ -12,6 +12,7 @@ import (
 
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/modules/bookingevents"
 )
 
 // ErrAttemptInProgress : une tentative est déjà en cours pour cette empreinte
@@ -44,13 +45,16 @@ var errNoBookingSettings = errors.New("booking guarantee: no bookings_settings r
 func (r *Repository) GetSettings(ctx context.Context, merchantID string) (Settings, error) {
 	s := defaultSettings()
 	var amount sql.NullInt64
+	// guarantee_auto_charge (migration 241) est lu par to_jsonb : sans la
+	// colonne, la requête ne tombe pas et le réglage vaut « désactivé ».
 	err := r.conn(ctx).QueryRowContext(ctx, `
 		SELECT guarantee_enabled, guarantee_amount_per_person_cents,
-		       guarantee_min_party_size, guarantee_free_cancellation_hours
+		       guarantee_min_party_size, guarantee_free_cancellation_hours,
+		       COALESCE((to_jsonb(bookings_settings)->>'guarantee_auto_charge')::boolean, false)
 		FROM bookings_settings
 		WHERE merchant_id = ?
 		ORDER BY id
-		LIMIT 1`, merchantID).Scan(&s.Enabled, &amount, &s.MinPartySize, &s.FreeCancellationHours)
+		LIMIT 1`, merchantID).Scan(&s.Enabled, &amount, &s.MinPartySize, &s.FreeCancellationHours, &s.AutoCharge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -83,8 +87,25 @@ func (r *Repository) SaveSettings(ctx context.Context, merchantID string, s Sett
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errNoBookingSettings
 	}
+	_, err = r.conn(ctx).ExecContext(ctx, `
+		UPDATE bookings_settings SET guarantee_auto_charge = ?
+		WHERE id = (SELECT id FROM bookings_settings WHERE merchant_id = ? ORDER BY id LIMIT 1)`,
+		s.AutoCharge, merchantID)
+	if dbx.IsMissingSchema(err) {
+		if s.AutoCharge {
+			return errAutoChargeSchemaMissing
+		}
+		return nil // migration 241 absente : rien à enregistrer
+	}
+	if err != nil {
+		return fmt.Errorf("booking guarantee: save auto charge: %w", err)
+	}
 	return nil
 }
+
+// errAutoChargeSchemaMissing : activation du prélèvement automatique sans la
+// migration 241.
+var errAutoChargeSchemaMissing = errors.New("booking guarantee: guarantee_auto_charge column missing (migration 241)")
 
 // StripeAccountID : compte Stripe Connect enregistré de l'établissement (""
 // sans compte).
@@ -135,6 +156,10 @@ type BookingInfo struct {
 	CustomerName     string
 	CustomerEmail    string
 	CustomerPhone    string
+	MerchantPhone    string
+	// CancelledBy : bookings.cancelled_by (CUSTOMER pour une annulation par
+	// le client, identifiant de l'utilisateur pour le personnel).
+	CancelledBy string
 }
 
 // Booking lit une réservation de l'établissement (models.ErrNotFound sinon).
@@ -144,19 +169,20 @@ func (r *Repository) Booking(ctx context.Context, merchantID, bookingID string) 
 	if err != nil {
 		return b, models.ErrNotFound
 	}
-	var name, email, phone, tz, slug sql.NullString
+	var name, email, phone, tz, slug, cancelledBy sql.NullString
 	err = r.conn(ctx).QueryRowContext(ctx, `
 		SELECT CAST(b.booking_id AS TEXT), b.booking_number, b.merchant_id, COALESCE(m.fullname, ''),
 		       m.timezone, b.status, b.late_cancellation, b.party_size, b.booking_date_from,
 		       CAST(b.customer_id AS TEXT), c.customer_name, c.customer_email, c.customer_tel,
-		       (SELECT s.code FROM bookings_settings s WHERE s.merchant_id = b.merchant_id ORDER BY s.id LIMIT 1)
+		       (SELECT s.code FROM bookings_settings s WHERE s.merchant_id = b.merchant_id ORDER BY s.id LIMIT 1),
+		       CAST(b.cancelled_by AS TEXT), COALESCE(m.merchanttel, '')
 		FROM bookings b
 		LEFT JOIN merchant m ON CAST(m.id AS TEXT) = b.merchant_id
 		LEFT JOIN customer c ON c.customer_id = b.customer_id
 		WHERE b.booking_id = ? AND b.merchant_id = ?`, id, merchantID).Scan(
 		&b.BookingID, &b.BookingNumber, &b.MerchantID, &b.MerchantName,
 		&tz, &b.Status, &b.LateCancellation, &b.PartySize, &b.StartAt,
-		&b.CustomerID, &name, &email, &phone, &slug)
+		&b.CustomerID, &name, &email, &phone, &slug, &cancelledBy, &b.MerchantPhone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, models.ErrNotFound
 	}
@@ -166,6 +192,8 @@ func (r *Repository) Booking(ctx context.Context, merchantID, bookingID string) 
 	b.Timezone = tz.String
 	b.MerchantSlug = strings.TrimSpace(slug.String)
 	b.CustomerName, b.CustomerEmail, b.CustomerPhone = name.String, email.String, phone.String
+	b.CancelledBy = strings.TrimSpace(cancelledBy.String)
+	b.MerchantPhone = strings.TrimSpace(b.MerchantPhone)
 	return b, nil
 }
 
@@ -184,7 +212,14 @@ const guaranteeColumns = `id, CAST(booking_id AS TEXT), merchant_id, status, amo
 	COALESCE(stripe_customer_id, ''), COALESCE(checkout_session_id, ''), COALESCE(setup_intent_id, ''),
 	COALESCE(payment_method_id, ''), COALESCE(card_brand, ''), COALESCE(card_last4, ''),
 	charged_amount_cents, refunded_amount_cents, COALESCE(CAST(fee_order_id AS TEXT), ''),
-	charge_deadline, released_at, COALESCE(released_reason, ''), created_at, updated_at`
+	charge_deadline, released_at, COALESCE(released_reason, ''), created_at, updated_at,
+	COALESCE((to_jsonb(booking_guarantees)->>'auto_charge')::boolean, false),
+	(to_jsonb(booking_guarantees)->>'auto_charge_at')::timestamptz`
+
+// Les colonnes de la migration 241 (auto_charge, auto_charge_at) sont lues par
+// to_jsonb : sans elles, les lectures ne tombent pas (prélèvement automatique
+// absent). Les requêtes qui utilisent guaranteeColumns lisent donc la table
+// sans alias.
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -192,16 +227,21 @@ type rowScanner interface {
 
 func scanGuarantee(s rowScanner) (*Guarantee, error) {
 	var g Guarantee
-	var accepted, released sql.NullTime
+	var accepted, released, autoAt sql.NullTime
 	var charged sql.NullInt64
 	err := s.Scan(&g.ID, &g.BookingID, &g.MerchantID, &g.Status, &g.AmountPerPersonCents, &g.PartySize,
 		&g.FreeCancellationHours, &g.PolicyText, &accepted, &g.StripeAccountID,
 		&g.StripeCustomerID, &g.CheckoutSessionID, &g.SetupIntentID,
 		&g.PaymentMethodID, &g.CardBrand, &g.CardLast4,
 		&charged, &g.RefundedAmountCents, &g.FeeOrderID,
-		&g.ChargeDeadline, &released, &g.ReleasedReason, &g.CreatedAt, &g.UpdatedAt)
+		&g.ChargeDeadline, &released, &g.ReleasedReason, &g.CreatedAt, &g.UpdatedAt,
+		&g.AutoCharge, &autoAt)
 	if err != nil {
 		return nil, err
+	}
+	if autoAt.Valid {
+		t := autoAt.Time
+		g.AutoChargeAt = &t
 	}
 	g.CardLast4 = strings.TrimSpace(g.CardLast4)
 	if accepted.Valid {
@@ -706,6 +746,8 @@ type ToProcessItem struct {
 	ChargeDeadline   time.Time `json:"charge_deadline"`
 	CardBrand        string    `json:"card_brand,omitempty"`
 	CardLast4        string    `json:"card_last4,omitempty"`
+	// AutoChargeAt : prélèvement automatique prévu (§19), nil sinon.
+	AutoChargeAt *time.Time `json:"auto_charge_at,omitempty"`
 }
 
 // ToProcess : liste « Empreintes à traiter » d'un établissement (§7.1).
@@ -714,7 +756,8 @@ func (r *Repository) ToProcess(ctx context.Context, merchantID string, now time.
 		SELECT CAST(b.booking_id AS TEXT), b.booking_number, b.status, b.late_cancellation, b.booking_date_from,
 		       g.party_size, COALESCE(c.customer_name, ''), g.status,
 		       g.amount_per_person_cents * g.party_size, g.charge_deadline,
-		       COALESCE(g.card_brand, ''), COALESCE(g.card_last4, '')
+		       COALESCE(g.card_brand, ''), COALESCE(g.card_last4, ''),
+		       (to_jsonb(g)->>'auto_charge_at')::timestamptz
 		FROM booking_guarantees g
 		INNER JOIN bookings b ON b.booking_id = g.booking_id
 		LEFT JOIN customer c ON c.customer_id = b.customer_id
@@ -731,12 +774,17 @@ func (r *Repository) ToProcess(ctx context.Context, merchantID string, now time.
 	out := []ToProcessItem{}
 	for rows.Next() {
 		var it ToProcessItem
+		var autoAt sql.NullTime
 		if err := rows.Scan(&it.BookingID, &it.BookingNumber, &it.BookingStatus, &it.LateCancellation, &it.StartAt,
 			&it.PartySize, &it.CustomerName, &it.GuaranteeStatus,
-			&it.MaxAmountCents, &it.ChargeDeadline, &it.CardBrand, &it.CardLast4); err != nil {
+			&it.MaxAmountCents, &it.ChargeDeadline, &it.CardBrand, &it.CardLast4, &autoAt); err != nil {
 			return nil, err
 		}
 		it.CardLast4 = strings.TrimSpace(it.CardLast4)
+		if autoAt.Valid && it.GuaranteeStatus == StatusActive {
+			t := autoAt.Time
+			it.AutoChargeAt = &t
+		}
 		out = append(out, it)
 	}
 	return out, rows.Err()
@@ -801,4 +849,113 @@ func truncate(s string, max int) string {
 		return s
 	}
 	return string(r[:max])
+}
+
+// --- Prélèvement automatique (§19, migration 241) ----------------------------
+
+// SetAutoChargeFlag : le texte accepté par le client annonce le prélèvement
+// automatique (création de l'empreinte).
+func (r *Repository) SetAutoChargeFlag(ctx context.Context, id int64) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `UPDATE booking_guarantees SET auto_charge = TRUE WHERE id = ?`, id)
+	return err
+}
+
+// ScheduleAutoCharge prévoit le prélèvement automatique d'une empreinte active
+// qui l'annonçait. Faux s'il est déjà prévu (ou plus possible) : l'annonce au
+// client ne part qu'une fois.
+func (r *Repository) ScheduleAutoCharge(ctx context.Context, id int64, at time.Time) (bool, error) {
+	res, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees SET auto_charge_at = ?, updated_at = now()
+		WHERE id = ? AND status = ? AND auto_charge = TRUE AND auto_charge_at IS NULL`, at, id, StatusActive)
+	if err != nil {
+		return false, fmt.Errorf("booking guarantee: schedule auto charge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ClearAutoCharge retire le prélèvement automatique prévu. Faux s'il n'y en
+// avait pas.
+func (r *Repository) ClearAutoCharge(ctx context.Context, id int64) (bool, error) {
+	res, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees SET auto_charge_at = NULL, updated_at = now()
+		WHERE id = ? AND auto_charge_at IS NOT NULL`, id)
+	if err != nil {
+		return false, fmt.Errorf("booking guarantee: clear auto charge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// AutoChargeAnnounced : l'annonce au client du prélèvement prévu à at est
+// enregistrée (événement guarantee_auto_charge_scheduled, écrit après l'envoi
+// de l'e-mail). Garde-fou : jamais de prélèvement automatique non annoncé.
+func (r *Repository) AutoChargeAnnounced(ctx context.Context, merchantID, bookingID string, at time.Time) (bool, error) {
+	var ok bool
+	err := r.conn(ctx).QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM booking_events
+			WHERE merchant_id = ? AND booking_id = CAST(? AS INTEGER) AND event_type = ?
+			  AND (metadata->>'auto_charge_at')::timestamptz BETWEEN ? AND ?)`,
+		merchantID, bookingID, bookingevents.TypeGuaranteeAutoChargeScheduled,
+		at.Add(-time.Second), at.Add(time.Second)).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("booking guarantee: auto charge notice lookup: %w", err)
+	}
+	return ok, nil
+}
+
+// DisableAutoCharge : plus de prélèvement automatique pour cette empreinte
+// (annonce introuvable) ; le personnel garde la main.
+func (r *Repository) DisableAutoCharge(ctx context.Context, id int64) error {
+	_, err := r.conn(ctx).ExecContext(ctx, `
+		UPDATE booking_guarantees SET auto_charge = FALSE, auto_charge_at = NULL, updated_at = now() WHERE id = ?`, id)
+	return err
+}
+
+// AutoChargesDue : empreintes actives dont le prélèvement automatique est dû.
+func (r *Repository) AutoChargesDue(ctx context.Context, now time.Time, limit int) ([]Guarantee, error) {
+	return r.listGuarantees(ctx, `status = ? AND auto_charge_at IS NOT NULL AND auto_charge_at <= ?
+		ORDER BY auto_charge_at LIMIT ?`, StatusActive, now, limit)
+}
+
+// AutoChargesToSchedule : empreintes actives qui annonçaient le prélèvement
+// automatique, réservation absente ou annulée tardivement par le client, sans
+// prélèvement prévu ni tentative, encore assez loin de leur échéance
+// (rattrapage d'un changement de réservation non suivi). latestDeadline :
+// échéance minimale pour qu'un prélèvement puisse encore être prévu.
+func (r *Repository) AutoChargesToSchedule(ctx context.Context, latestDeadline time.Time, limit int) ([]Guarantee, error) {
+	return r.listGuarantees(ctx, `status = ? AND auto_charge = TRUE AND auto_charge_at IS NULL AND charge_deadline > ?
+		AND NOT EXISTS (SELECT 1 FROM booking_guarantee_attempts a WHERE a.guarantee_id = booking_guarantees.id)
+		AND EXISTS (SELECT 1 FROM bookings b WHERE b.booking_id = booking_guarantees.booking_id
+		            AND (b.status = 'no_show'
+		                 OR (b.status IN ('cancelled', 'CANCELED') AND b.late_cancellation = TRUE AND b.cancelled_by = ?)))
+		ORDER BY id LIMIT ?`, StatusActive, latestDeadline, cancelledByCustomer, limit)
+}
+
+// cancelledByCustomer : bookings.cancelled_by d'une annulation par le client
+// (bookingcore.ResolveCancellationActor("customer", "")).
+const cancelledByCustomer = "CUSTOMER"
+
+// MerchantAlertEmail : adresse de l'établissement pour les alertes au
+// personnel (merchant.email, à défaut le premier admin actif). "" si aucune.
+func (r *Repository) MerchantAlertEmail(ctx context.Context, merchantID string) (string, error) {
+	var email string
+	err := r.conn(ctx).QueryRowContext(ctx, `
+		SELECT COALESCE(NULLIF(TRIM(m.email), ''), (
+		           SELECT u.email
+		           FROM users_rights ur
+		           JOIN users u ON u.user_id = ur.user_id
+		           WHERE ur.merchant_id = CAST(m.id AS TEXT) AND ur.admin = TRUE AND ur.enabled = TRUE
+		           ORDER BY u.created_at ASC
+		           LIMIT 1), '')
+		FROM merchant m
+		WHERE CAST(m.id AS TEXT) = ?`, merchantID).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("booking guarantee: merchant e-mail: %w", err)
+	}
+	return strings.TrimSpace(email), nil
 }

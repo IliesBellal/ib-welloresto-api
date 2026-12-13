@@ -102,6 +102,15 @@ func CanTransition(from, to string) error {
 		StatusSeated: {
 			StatusCompleted: true,
 			StatusCancelled: true,
+			// Correction : clients notés installés à tort (commande d'un autre
+			// groupe sur leur table…). NoShowBooking détache la commande.
+			StatusNoShow: true,
+		},
+		// Client arrivé après avoir été noté absent : installé. Le
+		// prélèvement automatique prévu est annulé
+		// (docs/reservation-empreinte.md §19).
+		StatusNoShow: {
+			StatusSeated: true,
 		},
 		StatusAwaitingGuarantee: {
 			StatusConfirmed: true,

@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"welloresto-api/internal/diagnostics"
-	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/infrastructure/mailer"
 	stripeclient "welloresto-api/internal/infrastructure/stripe"
 	"welloresto-api/internal/models"
@@ -39,6 +37,8 @@ type FeeOrders interface {
 type Mailer interface {
 	SendBookingGuaranteeCharged(to string, data mailer.BookingGuaranteeChargedData, attachment mailer.Attachment) (string, error)
 	SendBookingGuaranteePaymentLink(to string, data mailer.BookingGuaranteePaymentLinkData) (string, error)
+	SendBookingGuaranteeAutoChargeNotice(to string, data mailer.BookingGuaranteeAutoChargeNoticeData) (string, error)
+	SendBookingGuaranteeAutoChargeFailed(to string, data mailer.BookingGuaranteeAutoChargeFailedData) (string, error)
 }
 
 // BrandResolver : habillage des e-mails aux couleurs de l'établissement
@@ -47,22 +47,15 @@ type BrandResolver interface {
 	Resolve(ctx context.Context, merchantID, name string) mailer.MerchantBrand
 }
 
-// SMSSender : SMS compté pour l'établissement (merchantsms.Service).
-type SMSSender interface {
-	Send(ctx context.Context, merchantID, senderID, phoneNumber, message string) (string, error)
-}
-
 // SetFeeOrders branche la commande de frais (obligatoire pour prélever).
 func (s *Service) SetFeeOrders(f FeeOrders) { s.feeOrders = f }
 
-// SetMessaging branche l'e-mail (ticket, lien de paiement), l'habillage et
-// les SMS. Chacun peut être nil : le canal correspondant est alors refusé
-// (lien) ou sauté (ticket).
-func (s *Service) SetMessaging(m Mailer, brands BrandResolver, sms SMSSender) {
-	s.mailer, s.brands, s.sms = m, brands, sms
+// SetMessaging branche l'e-mail (ticket, lien de paiement, annonce du
+// prélèvement automatique) et l'habillage. Chacun peut être nil : le lien est
+// alors refusé, le ticket et les annonces sautés.
+func (s *Service) SetMessaging(m Mailer, brands BrandResolver) {
+	s.mailer, s.brands = m, brands
 }
-
-const smsSenderName = "Wello Resto"
 
 // Refus des actions du personnel.
 var (
@@ -84,10 +77,8 @@ var (
 		"Le lien de paiement sert quand un prélèvement a été refusé ou que la banque demande une validation.")
 	ErrNoEmail = newError(http.StatusUnprocessableEntity, "guarantee_no_email",
 		"Le client n'a pas d'adresse e-mail.")
-	ErrNoPhone = newError(http.StatusUnprocessableEntity, "guarantee_no_phone",
-		"Le client n'a pas de numéro de téléphone valide.")
 	ErrChannelInvalid = newError(http.StatusUnprocessableEntity, "guarantee_channel_invalid",
-		"Choisissez l'envoi par e-mail ou par SMS.")
+		"Le lien de paiement s'envoie par e-mail.")
 	ErrChannelUnavailable = newError(http.StatusServiceUnavailable, "guarantee_channel_unavailable",
 		"Cet envoi n'est pas disponible pour le moment.")
 	ErrLinkNotSent = newError(http.StatusBadGateway, "guarantee_link_not_sent",
@@ -161,12 +152,17 @@ type ChargeResult struct {
 	FeeOrderID  string `json:"fee_order_id,omitempty"`
 }
 
-// Charge prélève les frais sur la carte enregistrée (§7.2).
+// Charge prélève les frais sur la carte enregistrée à la demande du
+// personnel (§7.2).
 func (s *Service) Charge(ctx context.Context, in ChargeInput) (*ChargeResult, error) {
+	return s.charge(ctx, in, NormalizeSource(in.Source))
+}
+
+// charge : prélèvement du personnel ou automatique (source system, §19).
+func (s *Service) charge(ctx context.Context, in ChargeInput, source string) (*ChargeResult, error) {
 	if s.stripe == nil || s.feeOrders == nil {
 		return nil, ErrUnavailable
 	}
-	source := NormalizeSource(in.Source)
 	var g *Guarantee
 	var a *Attempt
 	var b BookingInfo
@@ -345,6 +341,10 @@ func (s *Service) finalizeRefused(ctx context.Context, g *Guarantee, a *Attempt,
 			map[string]any{"amount_cents": a.AmountCents, "attempt_no": a.AttemptNo, "decline_code": code})
 		if s.bookings != nil {
 			s.bookings.NotifyBookingChanged(g.MerchantID, g.BookingID)
+		}
+		if a.Kind == KindOffSession && a.ActorSource == SourceSystem {
+			// Prélèvement automatique refusé : le personnel est prévenu (§19).
+			s.notifyAutoChargeFailed(ctx, g, a, message)
 		}
 	}
 	return &ChargeResult{Status: guaranteeStatus, Message: message, DeclineCode: code}, nil
@@ -526,6 +526,15 @@ func (s *Service) brand(ctx context.Context, merchantID, name string) mailer.Mer
 
 // localTime : début de la réservation à l'heure de l'établissement.
 func (s *Service) localTime(b BookingInfo) time.Time {
+	if loc := s.location(b); loc != nil {
+		return b.StartAt.In(loc)
+	}
+	return b.StartAt
+}
+
+// location : fuseau de l'établissement (Europe/Paris par défaut ; nil si
+// aucun fuseau n'est chargeable).
+func (s *Service) location(b BookingInfo) *time.Location {
 	tz := strings.TrimSpace(b.Timezone)
 	if tz == "" {
 		tz = "Europe/Paris"
@@ -534,26 +543,21 @@ func (s *Service) localTime(b BookingInfo) time.Time {
 	if err != nil {
 		loc, _ = time.LoadLocation("Europe/Paris")
 	}
-	if loc == nil {
-		return b.StartAt
-	}
-	return b.StartAt.In(loc)
+	return loc
 }
 
 // --- Lien de paiement -----------------------------------------------------------
 
-// Canaux d'envoi du lien de paiement.
-const (
-	ChannelEmail = "email"
-	ChannelSMS   = "sms"
-)
+// ChannelEmail : seul canal d'envoi du lien de paiement (décision d'Ilies du
+// 2026-12-13 : plus de SMS, §19).
+const ChannelEmail = "email"
 
 // PaymentLinkInput : lien demandé par le personnel.
 type PaymentLinkInput struct {
 	MerchantID  string
 	BookingID   string
 	AmountCents int
-	Channel     string
+	Channel     string // "email" ou vide
 	Source      string
 	ActorUserID string
 }
@@ -564,30 +568,23 @@ type PaymentLinkResult struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// SendPaymentLink envoie au client un lien de paiement des frais (§7.3), quand
-// sa banque demande une validation ou après un refus. Le paiement conclut par
-// le webhook.
+// SendPaymentLink envoie au client, par e-mail, un lien de paiement des frais
+// (§7.3), quand sa banque demande une validation ou après un refus. Le
+// paiement conclut par le webhook.
 func (s *Service) SendPaymentLink(ctx context.Context, in PaymentLinkInput) (*PaymentLinkResult, error) {
 	if s.stripe == nil || s.feeOrders == nil {
 		return nil, ErrUnavailable
 	}
 	source := NormalizeSource(in.Source)
-	switch in.Channel {
-	case ChannelEmail:
-		if s.mailer == nil {
-			return nil, ErrChannelUnavailable
-		}
-	case ChannelSMS:
-		if s.sms == nil {
-			return nil, ErrChannelUnavailable
-		}
-	default:
+	if in.Channel != "" && in.Channel != ChannelEmail {
 		return nil, ErrChannelInvalid
+	}
+	if s.mailer == nil {
+		return nil, ErrChannelUnavailable
 	}
 	var g *Guarantee
 	var a *Attempt
 	var b BookingInfo
-	var phone string
 	err := dbutils.RunInTxLocked(ctx, s.db, lockKey(in.BookingID), func(txCtx context.Context) error {
 		var err error
 		if g, err = s.repo.LockByBooking(txCtx, in.MerchantID, in.BookingID); err != nil {
@@ -618,15 +615,8 @@ func (s *Service) SendPaymentLink(ctx context.Context, in PaymentLinkInput) (*Pa
 		if in.AmountCents < MinChargeCents || in.AmountCents > g.MaxAmountCents() {
 			return errAmount(g.MaxAmountCents())
 		}
-		switch in.Channel {
-		case ChannelEmail:
-			if strings.TrimSpace(b.CustomerEmail) == "" {
-				return ErrNoEmail
-			}
-		case ChannelSMS:
-			if phone = normalizePhone(b.CustomerPhone); phone == "" {
-				return ErrNoPhone
-			}
+		if strings.TrimSpace(b.CustomerEmail) == "" {
+			return ErrNoEmail
 		}
 		n, err := s.repo.CountAttempts(txCtx, g.ID, KindPaymentLink)
 		if err != nil {
@@ -677,41 +667,25 @@ func (s *Service) SendPaymentLink(ctx context.Context, in PaymentLinkInput) (*Pa
 	}
 
 	start := s.localTime(b)
-	amount := mailer.FormatEuros(int64(a.AmountCents))
-	switch in.Channel {
-	case ChannelEmail:
-		loc := start.Location()
-		_, err = s.mailer.SendBookingGuaranteePaymentLink(strings.TrimSpace(b.CustomerEmail), mailer.BookingGuaranteePaymentLinkData{
-			Brand:        s.brand(ctx, g.MerchantID, b.MerchantName),
-			MerchantName: b.MerchantName,
-			CustomerName: b.CustomerName,
-			FeeLabel:     a.FeeLabel,
-			Amount:       amount,
-			DateLabel:    bookingcore.FormatDateLabelFR(start),
-			TimeLabel:    start.Format("15:04"),
-			PaymentURL:   url,
-			ExpiresLabel: expiresAt.In(loc).Format("02/01/2006 à 15:04"),
-			PolicyText:   g.PolicyText,
-		})
-	case ChannelSMS:
-		// Lien court : la page de la réservation, qui ouvre la page de
-		// paiement (l'adresse Stripe compterait pour plusieurs SMS).
-		link := url
-		if b.MerchantSlug != "" {
-			link = page + "?guarantee=pay"
-		}
-		text := fmt.Sprintf("%s : %s de %s pour votre réservation du %s. Réglez-les ici (lien valable 24 h) : %s",
-			b.MerchantName, lowerFirst(a.FeeLabel), amount, start.Format("02/01"), link)
-		_, err = s.sms.Send(ctx, g.MerchantID, smsSenderName, phone, text)
-	}
+	_, err = s.mailer.SendBookingGuaranteePaymentLink(strings.TrimSpace(b.CustomerEmail), mailer.BookingGuaranteePaymentLinkData{
+		Brand:        s.brand(ctx, g.MerchantID, b.MerchantName),
+		MerchantName: b.MerchantName,
+		CustomerName: b.CustomerName,
+		FeeLabel:     a.FeeLabel,
+		Amount:       mailer.FormatEuros(int64(a.AmountCents)),
+		DateLabel:    bookingcore.FormatDateLabelFR(start),
+		TimeLabel:    start.Format("15:04"),
+		PaymentURL:   url,
+		ExpiresLabel: expiresAt.In(start.Location()).Format("02/01/2006 à 15:04"),
+		PolicyText:   g.PolicyText,
+	})
 	if err != nil {
 		s.cancelLinkAttempt(ctx, g, a, sessionID, "envoi au client échoué")
-		s.log.Warn("booking guarantee: payment link not sent", zap.String("booking_id", g.BookingID),
-			zap.String("channel", in.Channel), zap.Error(err))
+		s.log.Warn("booking guarantee: payment link not sent", zap.String("booking_id", g.BookingID), zap.Error(err))
 		return nil, ErrLinkNotSent
 	}
 	s.logEvent(ctx, g.MerchantID, g.BookingID, bookingevents.TypeGuaranteePaymentLinkSent, source, in.ActorUserID,
-		map[string]any{"amount_cents": a.AmountCents, "attempt_no": a.AttemptNo, "channel": in.Channel})
+		map[string]any{"amount_cents": a.AmountCents, "attempt_no": a.AttemptNo, "channel": ChannelEmail})
 	if s.bookings != nil {
 		s.bookings.NotifyBookingChanged(g.MerchantID, g.BookingID)
 	}
@@ -729,29 +703,6 @@ func (s *Service) cancelLinkAttempt(ctx context.Context, g *Guarantee, a *Attemp
 	if _, err := s.repo.FinishAttempt(ctx, a.ID, []string{AttemptPending}, AttemptCanceled, "", reason); err != nil {
 		s.log.Warn("booking guarantee: payment link attempt not cancelled", zap.Int64("attempt_id", a.ID), zap.Error(err))
 	}
-}
-
-// lowerFirst : « Frais de… » → « frais de… » au milieu d'une phrase.
-func lowerFirst(s string) string {
-	r := []rune(s)
-	if len(r) == 0 {
-		return s
-	}
-	return strings.ToLower(string(r[0])) + string(r[1:])
-}
-
-var internationalPhone = regexp.MustCompile(`^\+[0-9]{8,15}$`)
-
-// normalizePhone : numéro au format international, "" s'il n'est pas valide.
-func normalizePhone(phone string) string {
-	if strings.TrimSpace(phone) == "" {
-		return ""
-	}
-	n := helpers.NormalizePhoneNumber(phone, "FR")
-	if !internationalPhone.MatchString(n) {
-		return ""
-	}
-	return n
 }
 
 // bookingPageURL : page publique de la réservation.
@@ -888,16 +839,19 @@ type Detail struct {
 	// CancelWouldBeLate : annuler maintenant serait une annulation tardive
 	// (carte enregistrée, délai gratuit dépassé) ; la caisse pose alors la
 	// question « Annulation tardive ? » (§7.5).
-	CancelWouldBeLate bool          `json:"cancel_would_be_late"`
-	FeeLabel          string        `json:"fee_label,omitempty"`
-	MaxAmountCents    int           `json:"max_amount_cents"`
-	RefundableCents   int           `json:"refundable_cents"`
-	CanCharge         bool          `json:"can_charge"`
-	CanSendLink       bool          `json:"can_send_link"`
-	CanRelease        bool          `json:"can_release"`
-	CanRefund         bool          `json:"can_refund"`
-	Attempts          []Attempt     `json:"attempts"`
-	History           []HistoryItem `json:"history"`
+	CancelWouldBeLate bool `json:"cancel_would_be_late"`
+	// AutoChargeAt : prélèvement automatique prévu (§19) ; la caisse et le
+	// back-office proposent de l'annuler (libérer la carte).
+	AutoChargeAt    *time.Time    `json:"auto_charge_at,omitempty"`
+	FeeLabel        string        `json:"fee_label,omitempty"`
+	MaxAmountCents  int           `json:"max_amount_cents"`
+	RefundableCents int           `json:"refundable_cents"`
+	CanCharge       bool          `json:"can_charge"`
+	CanSendLink     bool          `json:"can_send_link"`
+	CanRelease      bool          `json:"can_release"`
+	CanRefund       bool          `json:"can_refund"`
+	Attempts        []Attempt     `json:"attempts"`
+	History         []HistoryItem `json:"history"`
 }
 
 // Detail : empreinte d'une réservation, ses tentatives, son historique et les
@@ -948,6 +902,9 @@ func (s *Service) Detail(ctx context.Context, merchantID, bookingID string) (*De
 		}
 	}
 	d.CancelWouldBeLate = s.isLate(g, b, s.now())
+	if g.Status == StatusActive && g.AutoChargeAt != nil && autoChargeable(b) {
+		d.AutoChargeAt = g.AutoChargeAt
+	}
 	label, chargeable := chargeableBooking(b)
 	inTime := !s.now().After(g.ChargeDeadline)
 	if chargeable {
