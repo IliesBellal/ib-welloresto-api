@@ -417,12 +417,12 @@ func TestGuaranteeChargeSucceeded_Postgres(t *testing.T) {
 	pi := "pi_itest_ok_" + bookingID
 	e.stripe.onCharge = e.stripe.succeedWith(pi)
 
-	res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 3000, Source: "backoffice", ActorUserID: "42"})
+	res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, Source: "backoffice", ActorUserID: "42"})
 	if err != nil || res.Status != StatusCharged || res.FeeOrderID == "" {
 		t.Fatalf("Charge = %+v, %v", res, err)
 	}
 	g := e.guarantee(bookingID)
-	if g.Status != StatusCharged || g.ChargedAmountCents == nil || *g.ChargedAmountCents != 3000 || g.FeeOrderID != res.FeeOrderID {
+	if g.Status != StatusCharged || g.ChargedAmountCents == nil || *g.ChargedAmountCents != 4000 || g.FeeOrderID != res.FeeOrderID {
 		t.Fatalf("empreinte %+v", g)
 	}
 	if n := e.count(`SELECT COUNT(*) FROM booking_guarantee_attempts WHERE guarantee_id = $1 AND status = 'succeeded'
@@ -431,7 +431,7 @@ func TestGuaranteeChargeSucceeded_Postgres(t *testing.T) {
 		t.Fatalf("%d tentative(s) réussie(s), want 1", n)
 	}
 	p := e.stripe.charges[0]
-	if p.IdempotencyKey != "bkg-guarantee-"+bookingID+"-1" || p.AmountCents != 3000 || p.Metadata["attempt_id"] == "" || p.Metadata["channel"] != stripeclient.BookingGuaranteeChannel {
+	if p.IdempotencyKey != "bkg-guarantee-"+bookingID+"-1" || p.AmountCents != 4000 || p.Metadata["attempt_id"] == "" || p.Metadata["channel"] != stripeclient.BookingGuaranteeChannel {
 		t.Fatalf("paramètres Stripe %+v", p)
 	}
 
@@ -443,7 +443,7 @@ func TestGuaranteeChargeSucceeded_Postgres(t *testing.T) {
 		t.Fatalf("commandes %d, e-mails %d, journal %d ; want 1, 1, 1", e.orders.created, len(e.mail.charged), e.orders.journal)
 	}
 	m := e.mail.charged[0]
-	if m.Amount != mailer.FormatEuros(3000) || m.Card != "Visa •••• 4242" || m.ReceiptNumber != "T-ITEST" || m.FeeLabel != "Frais de non-présentation" {
+	if m.Amount != mailer.FormatEuros(4000) || m.Card != "Visa •••• 4242" || m.ReceiptNumber != "T-ITEST" || m.FeeLabel != "Frais de non-présentation" {
 		t.Fatalf("e-mail %+v", m)
 	}
 	if _, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 1000}); err == nil {
@@ -455,7 +455,7 @@ func TestGuaranteeChargeSucceeded_Postgres(t *testing.T) {
 		t.Fatalf("%d événement(s), want 2", n)
 	}
 	d, err := e.svc.Detail(e.ctx, e.merchantID, bookingID)
-	if err != nil || !d.CanRefund || d.CanCharge || d.RefundableCents != 3000 || len(d.Attempts) != 1 || len(d.History) < 2 {
+	if err != nil || !d.CanRefund || d.CanCharge || d.RefundableCents != 4000 || len(d.Attempts) != 1 || len(d.History) < 2 {
 		t.Fatalf("fiche %+v, %v", d, err)
 	}
 }
@@ -495,10 +495,16 @@ func TestGuaranteeChargeRefusals_Postgres(t *testing.T) {
 	e.stripe.onCharge = func(stripeclient.GuaranteeCharge) (stripeclient.GuaranteeChargeResult, error) {
 		return stripeclient.GuaranteeChargeResult{Status: stripeclient.GuaranteeChargeFailed, DeclineCode: "insufficient_funds", Message: "Your card has insufficient funds."}, nil
 	}
-	if _, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 4001}); err == nil {
-		t.Fatal("montant au-delà du maximum accepté")
-	} else {
-		wantCode(t, err, "guarantee_amount_out_of_range")
+	// Les frais sont toujours ceux prévus (§19) : ni plus, ni moins.
+	for _, amount := range []int{4001, 3000} {
+		if _, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: amount}); err == nil {
+			t.Fatalf("montant %d accepté", amount)
+		} else {
+			wantCode(t, err, "guarantee_amount_fixed")
+		}
+	}
+	if n := e.count(`SELECT COUNT(*) FROM booking_guarantee_attempts a JOIN booking_guarantees g ON g.id = a.guarantee_id WHERE g.booking_id = $1::int`, bookingID); n != 0 {
+		t.Fatalf("%d tentative(s) après un montant refusé, want 0", n)
 	}
 	res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 4000})
 	if err != nil || res.Status != StatusChargeFailed || res.Message != "Fonds insuffisants sur la carte du client." {
@@ -534,19 +540,19 @@ func TestGuaranteeChargeRefusals_Postgres(t *testing.T) {
 
 	// Réservation venue à l'heure : pas de frais.
 	other, _ := e.newBooking("confirmed", StatusActive, start)
-	_, err = e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: other, AmountCents: 1000})
+	_, err = e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: other})
 	wantCode(t, err, "guarantee_booking_not_chargeable")
 
 	// Échéance passée.
 	late, _ := e.newBooking("no_show", StatusActive, time.Now().Add(-8*24*time.Hour))
-	_, err = e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: late, AmountCents: 1000})
+	_, err = e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: late})
 	wantCode(t, err, "guarantee_deadline_passed")
 
 	// Annulation tardive : libellé dédié.
 	lateCancel, _ := e.newBooking("cancelled", StatusActive, start)
 	e.exec(`UPDATE bookings SET late_cancellation = true WHERE booking_id = $1::int`, lateCancel)
 	e.stripe.onCharge = e.stripe.succeedWith("pi_itest_late_" + lateCancel)
-	if res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: lateCancel, AmountCents: 1000}); err != nil || res.Status != StatusCharged {
+	if res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: lateCancel}); err != nil || res.Status != StatusCharged {
 		t.Fatalf("annulation tardive = %+v, %v", res, err)
 	}
 	if n := e.count(`SELECT COUNT(*) FROM booking_guarantee_attempts a JOIN booking_guarantees g ON g.id = a.guarantee_id
@@ -563,7 +569,7 @@ func TestGuaranteeChargeUnknownOutcome_Postgres(t *testing.T) {
 	e.stripe.onCharge = func(stripeclient.GuaranteeCharge) (stripeclient.GuaranteeChargeResult, error) {
 		return stripeclient.GuaranteeChargeResult{}, errors.New("timeout")
 	}
-	res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500})
+	res, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID})
 	if err != nil || res.Status != StatusChargePending {
 		t.Fatalf("Charge = %+v, %v", res, err)
 	}
@@ -600,11 +606,11 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 	_, err = e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: "sms"})
 	wantCode(t, err, "guarantee_channel_invalid")
 
-	res, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelEmail, ActorUserID: "42"})
+	res, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, Channel: ChannelEmail, ActorUserID: "42"})
 	if err != nil || res.Status != "sent" {
 		t.Fatalf("lien = %+v, %v", res, err)
 	}
-	if len(e.mail.links) != 1 || e.mail.links[0].Amount != mailer.FormatEuros(2500) || e.mail.links[0].PaymentURL == "" {
+	if len(e.mail.links) != 1 || e.mail.links[0].Amount != mailer.FormatEuros(4000) || e.mail.links[0].PaymentURL == "" {
 		t.Fatalf("e-mail du lien %+v", e.mail.links)
 	}
 	var attemptID int64
@@ -613,7 +619,7 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 		WHERE guarantee_id = $1 AND kind = 'payment_link' AND status = 'pending'`, g.ID).Scan(&attemptID, &sessionID); err != nil {
 		t.Fatalf("tentative du lien : %v", err)
 	}
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500, Channel: ChannelEmail}); err == nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, Channel: ChannelEmail}); err == nil {
 		t.Fatal("second lien accepté pendant le premier")
 	}
 
@@ -631,7 +637,7 @@ func TestGuaranteePaymentLink_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := e.guarantee(bookingID)
-	if got.Status != StatusCharged || *got.ChargedAmountCents != 2500 || got.FeeOrderID == "" {
+	if got.Status != StatusCharged || *got.ChargedAmountCents != 4000 || got.FeeOrderID == "" {
 		t.Fatalf("empreinte après paiement %+v", got)
 	}
 	// Webhook du PaymentIntent du lien : rien de plus.
@@ -652,14 +658,14 @@ func TestGuaranteePaymentPage_Postgres(t *testing.T) {
 	if _, err := e.svc.PaymentURL(e.ctx, e.merchantID, bookingID); err == nil {
 		t.Fatal("adresse de paiement sans lien envoyé")
 	}
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 2500}); err != nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 4000}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.mail.links) != 1 {
 		t.Fatalf("e-mails du lien %d, want 1", len(e.mail.links))
 	}
 	v := e.svc.PublicView(e.ctx, e.merchantID, bookingID)
-	if v == nil || v.PaymentDue == nil || v.PaymentDue.AmountCents != 2500 || v.PaymentDue.FeeLabel == "" {
+	if v == nil || v.PaymentDue == nil || v.PaymentDue.AmountCents != 4000 || v.PaymentDue.FeeLabel == "" {
 		t.Fatalf("vue publique %+v", v)
 	}
 	url, err := e.svc.PaymentURL(e.ctx, e.merchantID, bookingID)
@@ -685,7 +691,7 @@ func TestGuaranteePaymentPage_Postgres(t *testing.T) {
 
 	// Lien expiré chez Stripe : fermé, plus rien à régler.
 	other, og := e.newBooking("no_show", StatusChargeFailed, time.Now().Add(-20*time.Hour))
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: other, AmountCents: 1000, Channel: ChannelEmail}); err != nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: other, Channel: ChannelEmail}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.db.QueryRowContext(e.ctx, `SELECT checkout_session_id FROM booking_guarantee_attempts
@@ -735,7 +741,7 @@ func TestGuaranteeRelease_Postgres(t *testing.T) {
 	// Lien payé au moment où le personnel libère la carte : l'argent est
 	// enregistré, la carte n'est pas libérée.
 	paid, g := e.newBooking("no_show", StatusRequiresAction, start)
-	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: paid, AmountCents: 2000, Channel: ChannelEmail}); err != nil {
+	if _, err := e.svc.SendPaymentLink(e.ctx, PaymentLinkInput{MerchantID: e.merchantID, BookingID: paid, Channel: ChannelEmail}); err != nil {
 		t.Fatal(err)
 	}
 	var sessionID string
@@ -763,12 +769,12 @@ func TestGuaranteeRefundsAndDisputes_Postgres(t *testing.T) {
 	bookingID, _ := e.newBooking("no_show", StatusActive, start)
 	pi := "pi_itest_refund_" + bookingID
 	e.stripe.onCharge = e.stripe.succeedWith(pi)
-	charged, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 3000})
+	charged, err := e.svc.Charge(e.ctx, ChargeInput{MerchantID: e.merchantID, BookingID: bookingID})
 	if err != nil || charged.Status != StatusCharged {
 		t.Fatalf("Charge = %+v, %v", charged, err)
 	}
 
-	if _, err := e.svc.Refund(e.ctx, RefundInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 3001}); err == nil {
+	if _, err := e.svc.Refund(e.ctx, RefundInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 4001}); err == nil {
 		t.Fatal("remboursement au-delà du prélèvement accepté")
 	}
 	r, err := e.svc.Refund(e.ctx, RefundInput{MerchantID: e.merchantID, BookingID: bookingID, AmountCents: 1000, Reason: "geste"})
@@ -786,13 +792,13 @@ func TestGuaranteeRefundsAndDisputes_Postgres(t *testing.T) {
 	if g := e.guarantee(bookingID); g.Status != StatusCharged || g.RefundedAmountCents != 1000 {
 		t.Fatalf("après remboursement partiel : %s %d", g.Status, g.RefundedAmountCents)
 	}
-	if err := e.svc.HandleChargeRefunded(e.ctx, itestAccount, pi, 3000, "re_2"); err != nil {
+	if err := e.svc.HandleChargeRefunded(e.ctx, itestAccount, pi, 4000, "re_2"); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.orders.refunds) != 2 || e.orders.refunds[1].amount != 2000 {
+	if len(e.orders.refunds) != 2 || e.orders.refunds[1].amount != 3000 {
 		t.Fatalf("avoirs %+v", e.orders.refunds)
 	}
-	if g := e.guarantee(bookingID); g.Status != StatusRefunded || g.RefundedAmountCents != 3000 {
+	if g := e.guarantee(bookingID); g.Status != StatusRefunded || g.RefundedAmountCents != 4000 {
 		t.Fatalf("après remboursement total : %s %d", g.Status, g.RefundedAmountCents)
 	}
 

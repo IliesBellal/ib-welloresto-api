@@ -10,6 +10,7 @@ Décisions d'Ilies du 2026-12-13, détail dans `docs/reservation-empreinte.md` �
 - **Lien de paiement par e-mail seulement** (SMS retiré) ; `BOOKING` renommé « Frais d'absence et d'annulation » (raccourci pour tenir dans la cellule du relevé de virement).
 - **`seated → no_show`** gardé pour corriger une erreur ; la commande ouverte sur la table est détachée de la réservation (`order_id = NULL`).
 - Reportés : régler l'addition avec la carte enregistrée (autre chantier, sans frais WelloResto) ; rattacher une commande ouverte sur une autre table (après les tests finaux).
+- **Montant des frais fixe** (2026-12-14, D26) : toujours celui des réglages, à la main comme automatiquement ; l'API refuse un autre montant au lieu de le corriger (le personnel a confirmé un montant précis). Un seul montant pour l'absence et l'annulation tardive. Le remboursement reste libre (partiel possible).
 
 Déploiement : migration 241 avant ou avec le code (le code tient sans elle : option vue désactivée, activation refusée). Statut : API, site et back-office poussés sur `staging` ; caisse non commitée.
 

@@ -90,9 +90,6 @@ const (
 	MaxOffSessionAttempts = 3
 	MaxPaymentLinks       = 3
 
-	// MinChargeCents : minimum Stripe en euros.
-	MinChargeCents = 50
-
 	// Bornes des réglages (§4).
 	MinAmountPerPersonCents  = 100
 	MaxAmountPerPersonCents  = 50000

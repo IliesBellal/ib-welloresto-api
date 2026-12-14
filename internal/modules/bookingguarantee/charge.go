@@ -95,11 +95,17 @@ var (
 		"Le remboursement n'a pas pu être demandé. Réessayez.")
 )
 
-// errAmount : montant hors bornes (au moins 0,50 €, au plus max).
-func errAmount(max int) *Error {
-	return newError(http.StatusUnprocessableEntity, "guarantee_amount_out_of_range",
-		fmt.Sprintf("Le montant doit être compris entre %s et %s.",
-			mailer.FormatEuros(MinChargeCents), mailer.FormatEuros(int64(max))))
+// fixedAmount : les frais prélevés (à la main, par lien de paiement ou
+// automatiquement) sont toujours ceux prévus par les réglages (décision
+// d'Ilies du 2026-12-14, §19). Montant absent (0) = frais prévus ; un autre
+// montant est refusé plutôt que corrigé : le personnel a confirmé un montant,
+// on ne prélève pas autre chose. Seul le remboursement garde un montant libre.
+func fixedAmount(requested, planned int) (int, error) {
+	if requested == 0 || requested == planned {
+		return planned, nil
+	}
+	return 0, newError(http.StatusUnprocessableEntity, "guarantee_amount_fixed",
+		fmt.Sprintf("Le montant des frais est celui de vos réglages : %s.", mailer.FormatEuros(int64(planned))))
 }
 
 // Messages renvoyés au personnel après un prélèvement.
@@ -137,8 +143,9 @@ func chargeableBooking(b BookingInfo) (feeLabel string, ok bool) {
 
 // ChargeInput : prélèvement demandé par le personnel.
 type ChargeInput struct {
-	MerchantID  string
-	BookingID   string
+	MerchantID string
+	BookingID  string
+	// AmountCents : 0 ou les frais prévus (fixedAmount).
 	AmountCents int
 	Source      string
 	ActorUserID string
@@ -187,9 +194,11 @@ func (s *Service) charge(ctx context.Context, in ChargeInput, source string) (*C
 		if s.now().After(g.ChargeDeadline) {
 			return ErrDeadlinePassed
 		}
-		if in.AmountCents < MinChargeCents || in.AmountCents > g.MaxAmountCents() {
-			return errAmount(g.MaxAmountCents())
+		amount, aerr := fixedAmount(in.AmountCents, g.MaxAmountCents())
+		if aerr != nil {
+			return aerr
 		}
+		in.AmountCents = amount
 		n, err := s.repo.CountAttempts(txCtx, g.ID, KindOffSession)
 		if err != nil {
 			return err
@@ -556,7 +565,7 @@ const ChannelEmail = "email"
 type PaymentLinkInput struct {
 	MerchantID  string
 	BookingID   string
-	AmountCents int
+	AmountCents int    // 0 ou les frais prévus (fixedAmount)
 	Channel     string // "email" ou vide
 	Source      string
 	ActorUserID string
@@ -612,9 +621,11 @@ func (s *Service) SendPaymentLink(ctx context.Context, in PaymentLinkInput) (*Pa
 		if s.now().After(g.ChargeDeadline) {
 			return ErrDeadlinePassed
 		}
-		if in.AmountCents < MinChargeCents || in.AmountCents > g.MaxAmountCents() {
-			return errAmount(g.MaxAmountCents())
+		amount, aerr := fixedAmount(in.AmountCents, g.MaxAmountCents())
+		if aerr != nil {
+			return aerr
 		}
+		in.AmountCents = amount
 		if strings.TrimSpace(b.CustomerEmail) == "" {
 			return ErrNoEmail
 		}
