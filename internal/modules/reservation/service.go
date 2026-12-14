@@ -287,6 +287,11 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		}) {
 			guaranteeReq = nil
 		}
+		// Mode « tables » : réservation confirmée placée dans la même
+		// transaction (docs/reservation-tables.md §6.1) ; jamais d'échec.
+		if guaranteeReq == nil {
+			s.repo.PlaceBooking(txCtx, merchant.MerchantID, bookingID)
+		}
 		return nil
 	})
 	if failure != nil {
@@ -494,7 +499,13 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 		req.Booking.DurationMinutes = duration
 		req.Booking.StartDate = startTime.UTC().Format("2006-01-02 15:04:05")
 		req.Booking.EndDate = startTime.Add(time.Duration(duration) * time.Minute).UTC().Format("2006-01-02 15:04:05")
-		return s.repo.UpdateBooking(txCtx, req.Booking)
+		if err := s.repo.UpdateBooking(txCtx, req.Booking); err != nil {
+			return err
+		}
+		// Mode « tables » : tables gardées si elles conviennent encore,
+		// sinon replacée ou « à placer » (docs/reservation-tables.md §6.2).
+		s.repo.PlaceBooking(txCtx, merchant.MerchantID, stored.BookingID)
+		return nil
 	})
 	if failure != nil {
 		return *failure
@@ -720,7 +731,7 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		})
 	}
 
-	return bookingcore.ComputeSlots(
+	slots := bookingcore.ComputeSlots(
 		bookingcore.SlotParams{
 			RequestedDate:   requestedDate,
 			PartySize:       partySize,
@@ -730,7 +741,22 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		rawRanges,
 		occupation,
 		time.Now().UTC(),
-	), nil
+	)
+
+	// Mode « tables » (docs/reservation-tables.md §5.2) : seulement les
+	// créneaux où une table est libre. Aussi appelé sous le verrou de
+	// capacité à la création : même calcul, revérifié (§5.3).
+	if len(slots) > 0 {
+		dayStart := requestedDateTime.UTC()
+		if snap := s.repo.TablesForAvailability(ctx, merchant.MerchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), excludeBookingNumber); snap != nil {
+			filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, partySize, true, merchant.OverbookingPercent > 0)
+			if fellBack {
+				bookingcore.ReportTableEngineFailure(ctx, merchant.MerchantID, "", "public_availability", nil)
+			}
+			slots = filtered
+		}
+	}
+	return slots, nil
 }
 
 func (s *reservationService) findMatchingSlot(slots []bookingcore.ComputedSlot, startTime time.Time) (bool, int) {

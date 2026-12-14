@@ -3,6 +3,7 @@ package bookings
 import (
 	"database/sql"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/modules/bookingcore"
 )
 
 type Booking struct {
@@ -22,6 +23,12 @@ type Booking struct {
 	Locations       []BookingLocation `json:"locations"`
 	Merchant        BookingMerchant   `json:"merchant"`
 	Customer        models.Customer   `json:"customer"`
+	// NeedsPlacement : confirmée sans table en mode « tables », à placer par
+	// le personnel (docs/reservation-tables.md §6).
+	NeedsPlacement bool `json:"needs_placement"`
+	// SuggestedLocationIDs : placement proposé au personnel, seulement dans
+	// GET /bookings/{booking_id} (§6.3).
+	SuggestedLocationIDs []string `json:"suggested_location_ids,omitempty"`
 }
 
 type BookingAvailabilityResponse struct {
@@ -57,6 +64,8 @@ type BookingLocation struct {
 	LocationID   string `json:"location_id"`
 	LocationName string `json:"location_name"`
 	LocationDesc string `json:"location_desc"`
+	// AssignedBy : "auto" (placement automatique) ou "staff".
+	AssignedBy string `json:"assigned_by,omitempty"`
 }
 
 type BookingMerchant struct {
@@ -118,6 +127,8 @@ type BookingListItem struct {
 	// vide sans empreinte ou si la lecture a échoué (pastilles de la caisse,
 	// docs/reservation-empreinte.md §18.3).
 	GuaranteeStatus string `json:"guarantee_status,omitempty"`
+	// NeedsPlacement : pastille « À placer » (docs/reservation-tables.md §9).
+	NeedsPlacement bool `json:"needs_placement"`
 }
 
 type BookingListResponse struct {
@@ -148,6 +159,18 @@ type BookingSettings struct {
 	DurationRules                 []BookingDurationRule `json:"duration_rules"`
 	CapacityWarning               bool                  `json:"capacity_warning"`
 	PhysicalCapacity              int                   `json:"physical_capacity"`
+	// Mode « tables » (docs/reservation-tables.md §8) : "covers" ou "tables",
+	// et ce qui manque pour l'activer.
+	TableMode          string                          `json:"table_mode"`
+	TableModeReadiness *bookingcore.TableModeReadiness `json:"table_mode_readiness,omitempty"`
+	// TableModeActivation : seulement dans la réponse du PUT qui active le
+	// mode « tables ».
+	TableModeActivation *TableModeActivation `json:"table_mode_activation,omitempty"`
+}
+
+// TableModeActivation : récapitulatif de la passe d'activation (§8).
+type TableModeActivation struct {
+	NeedsPlacement int `json:"needs_placement"`
 }
 
 type PutBookingSettingsRequest struct {
@@ -172,6 +195,8 @@ type PutBookingSettingsRequest struct {
 	WaitlistEnabled           bool  `json:"waitlist_enabled"`
 	WaitlistMaxSize           int   `json:"waitlist_max_size"`
 	WaitlistSlotExpiryMinutes int   `json:"waitlist_slot_expiry_minutes"`
+	// TableMode : "covers" ou "tables" ; absent = inchangé.
+	TableMode *string `json:"table_mode,omitempty"`
 }
 
 type BookingDurationRule struct {

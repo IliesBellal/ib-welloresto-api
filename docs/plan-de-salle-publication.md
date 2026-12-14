@@ -88,6 +88,25 @@ lot incrémentent la révision (pas les routes unitaires).
 | 422  | `invalid_plan_payload`    | Temp id mal formé / dupliqué / non résolu, nom vide ou trop long, cible à la fois modifiée et supprimée |
 | 422  | `invalid_table_geometry` / `invalid_obstacle_geometry` / `invalid_area_geometry` | Valeurs hors bornes |
 
+## Combinaisons de tables (lot E, 2026-12-14)
+
+Après chaque publication réussie, l'API recalcule **en arrière-plan** les
+tables qu'on peut rapprocher (2 ou 3 voisines, sans mur, bar, escalier,
+pilier, caisse, porte ou plante entre elles) : `table_combinations`, source
+`auto`. La publication n'attend pas ce calcul et n'échoue jamais à cause de lui
+(échec : combinaisons inchangées, diagnostic `table_combinations_failed`). Une
+combinaison désactivée ou dont les places ont été saisies le reste ; une
+combinaison `manual` est supprimée quand une de ses tables disparaît.
+
+Routes (`seating_plan.manage`) : `GET /locations/combinations`,
+`POST /locations/combinations`, `PATCH|DELETE /locations/combinations/{id}`,
+`POST /locations/combinations/recompute` (synchrone). `GET /locations` renvoie
+les combinaisons actives (`combinations`) pour la caisse. Attribut de table
+`walk_in_only` (« Réservée au passage ») dans `attributes`. Détail :
+[reservation-tables.md](reservation-tables.md) §4 et §12. Migration
+`242_booking_table_mode` ; sans elle, `combinations` est vide et les routes
+répondent `503 combinations_unavailable`.
+
 ## Obstacles : catalogue
 
 `wall`, `door`, `window`, `stairs`, `plant`, `bar`, `pillar`, `cash_register` (caisse). `direction` n'est

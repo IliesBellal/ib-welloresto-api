@@ -124,6 +124,10 @@ func (s *BookingsService) ResolveAwaitingGuarantee(ctx context.Context, merchant
 	if err != nil {
 		return "", false, err
 	}
+	if n == 1 {
+		// Mode « tables » : placée à sa confirmation (docs/reservation-tables.md §6.1).
+		bookingcore.PlaceBooking(ctx, s.db, merchantID, bookingID)
+	}
 	return status, n == 1, nil
 }
 

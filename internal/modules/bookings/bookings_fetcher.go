@@ -37,7 +37,8 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
             CASE
                 WHEN u.user_id IS NOT NULL THEN u.name
                 ELSE b.created_by
-            END AS created_by
+            END AS created_by,
+            COALESCE((to_jsonb(b)->>'needs_placement')::boolean, FALSE)
         FROM bookings b
         INNER JOIN merchant m ON b.merchant_id = ` + bkgCastChar("m.id") + `
         INNER JOIN bookings_settings bs ON bs.merchant_id = b.merchant_id
@@ -106,14 +107,16 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
 			&r.Booking.Merchant.DefaultBookingDuration,
 			&r.Booking.Merchant.LogoURL,
 			&r.Booking.CreatedBy,
+			&r.Booking.NeedsPlacement,
 		)
+		// Erreur lue avant les dates : un Scan en échec les laisse nulles.
+		if err != nil {
+			return nil, err
+		}
 
 		r.Booking.BookingDateFrom = helpers.NullTimePtr(date_from).UTC().Unix()
 		r.Booking.BookingDateTo = helpers.NullTimePtr(date_to).UTC().Unix()
 		r.Booking.CreationDate = helpers.NullTimePtr(creation_date).UTC().Unix()
-		if err != nil {
-			return nil, err
-		}
 
 		// build access link (like PHP)
 		r.Booking.AccessLink = "https://reserve.welloresto.fr/restaurant/" + r.Code + "/" + r.Booking.BookingNumber
@@ -129,7 +132,8 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
             b.booking_id,
             l.location_id,
             l.location_name,
-            l.location_desc
+            l.location_desc,
+            COALESCE(to_jsonb(bl)->>'assigned_by', 'staff')
         FROM bookings b
         INNER JOIN booked_location bl ON bl.booking_id = b.booking_id
         INNER JOIN locations l ON l.location_id = bl.location_id
@@ -163,6 +167,7 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
 			&l.LocationID,
 			&l.LocationName,
 			&l.LocationDesc,
+			&l.AssignedBy,
 		)
 		if err != nil {
 			return nil, err

@@ -1,3 +1,15 @@
+### Lot E du plan réservation — disponibilité par table, combinaisons, placement automatique (API, 2026-12-14)
+
+Plan dans `docs/reservation-tables.md` ; décisions prises en codant au §12.1 (E1 à E16).
+- **Le mode couverts reste le défaut** et le repli au moindre doute (réglage illisible, plan sans table, erreur, calcul de plus de 2 s) ; aucun établissement ne change de mode sans l'interrupteur.
+- **Jamais d'erreur renvoyée à l'appelant** : chaque lecture tourne dans un point de sauvegarde (une erreur Postgres rendrait la transaction de création inutilisable), le placement ne renvoie rien ; en cas d'échec, `booking_table_engine_failed` et réservation « à placer ».
+- **Tables « réservées au passage » jamais prises par le placement automatique**, même pour une réservation du personnel ; proposées en suggestion au personnel.
+- **Modification par le personnel** : ses tables occupées → `409` comme avant (une table gardée occupée serait une double attribution) ; trop petites → « à placer ». Tables `auto` revues après le déplacement, jamais bloquantes.
+- **Surréservation réglée** : le plafond en couverts suffit pour proposer un créneau ; la réservation sans table est « à placer ».
+- **Combinaisons pour la caisse dans `GET /locations`** : la route dédiée demande la permission du plan de salle.
+
+Déploiement : migration 242 avant ou avec le code (le code tient sans elle). Statut : API codée, back-office et caisse à suivre.
+
 ### Lot D du plan réservation, suites — prélèvement automatique, transitions, libellé, lien par e-mail (2026-12-13)
 
 Décisions d'Ilies du 2026-12-13, détail dans `docs/reservation-empreinte.md` §19 (D16 à D25).

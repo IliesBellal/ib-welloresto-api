@@ -1430,6 +1430,26 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 	// -------------------------------------------------------
 	occupation := r.computeOccupation(bookings, params, durationRules)
 
+	// Mode « tables » (docs/reservation-tables.md §5.2) : vue du personnel,
+	// tables réservées au passage comprises. nil = mode couverts.
+	var tableFilter func([]bookingcore.ComputedSlot) []bookingcore.ComputedSlot
+	if day, derr := time.ParseInLocation("2006-01-02", requestedDate, loc); derr == nil {
+		dayStart := day.UTC()
+		if snap := bookingcore.TablesForAvailability(ctx, r.database, merchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), ""); snap != nil {
+			party := params.ReserveMinimumPartySize
+			if party < 1 {
+				party = 1
+			}
+			tableFilter = func(slots []bookingcore.ComputedSlot) []bookingcore.ComputedSlot {
+				filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, party, false, params.OverbookingPercent > 0)
+				if fellBack {
+					bookingcore.ReportTableEngineFailure(ctx, merchantID, "", "staff_availability", nil)
+				}
+				return filtered
+			}
+		}
+	}
+
 	// -------------------------------------------------------
 	// 5) Generate availability slots
 	// -------------------------------------------------------
@@ -1441,6 +1461,7 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 		timeRanges,
 		occupation,
 		durationRules,
+		tableFilter,
 	)
 
 	// -------------------------------------------------------
@@ -1818,7 +1839,7 @@ func (r *BookingsRepository) computeOccupation(bookings []ExistingBooking, param
 	}, rules)
 }
 
-func (r *BookingsRepository) buildAvailabilitySlots(params *MerchantBookingParams, requestedDateLocal, requestedDateForEngine string, loc *time.Location, timeRanges []TimeRange, occupation map[string]int, rules []bookingcore.DurationRule) []BookingSlot {
+func (r *BookingsRepository) buildAvailabilitySlots(params *MerchantBookingParams, requestedDateLocal, requestedDateForEngine string, loc *time.Location, timeRanges []TimeRange, occupation map[string]int, rules []bookingcore.DurationRule, tableFilter func([]bookingcore.ComputedSlot) []bookingcore.ComputedSlot) []BookingSlot {
 
 	ranges := make([]bookingcore.SlotRange, 0, len(timeRanges))
 	for _, tr := range timeRanges {
@@ -1879,6 +1900,9 @@ func (r *BookingsRepository) buildAvailabilitySlots(params *MerchantBookingParam
 		occupation,
 		time.Now().UTC(),
 	)
+	if tableFilter != nil {
+		computed = tableFilter(computed)
+	}
 	computed = bookingcore.ConvertComputedSlotsFromUTC(computed, loc)
 
 	slots := make([]BookingSlot, 0, len(computed))

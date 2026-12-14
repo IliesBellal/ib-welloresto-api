@@ -1962,6 +1962,13 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 			// Publication du brouillon du plan de salle, en une transaction.
 			r.Post("/plan/publish", locationsH.PublishPlan)
+
+			// Combinaisons de tables (lot E, docs/reservation-tables.md §4.3).
+			r.Get("/combinations", locationsH.ListCombinations)
+			r.Post("/combinations", locationsH.CreateCombination)
+			r.Post("/combinations/recompute", locationsH.RecomputeCombinations)
+			r.Patch("/combinations/{combination_id}", locationsH.UpdateCombination)
+			r.Delete("/combinations/{combination_id}", locationsH.DeleteCombination)
 		})
 	})
 

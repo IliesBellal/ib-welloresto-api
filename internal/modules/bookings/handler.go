@@ -353,6 +353,13 @@ func (h *BookingsHandler) PutBookingSettings(w http.ResponseWriter, r *http.Requ
 
 	settings, err := h.svc.PutBookingSettings(r.Context(), token, &req)
 	if err != nil {
+		var tme *TableModeError
+		if errors.As(err, &tme) {
+			models.SendJSON(w, tme.HTTPStatus, "bookings", "put_settings", map[string]string{
+				"status": tme.Code, "error": tme.Code, "message": tme.Message,
+			})
+			return
+		}
 		models.SendErrorJSON(w, "bookings", "put_settings", err)
 		return
 	}

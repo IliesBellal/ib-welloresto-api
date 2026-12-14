@@ -30,10 +30,10 @@ func setupBookingFetch(mock sqlmock.Sqlmock, status string) {
 		time.Now(),
 		0, 0, "resto-1",
 		"Resto Test", "1 rue A", "UTC",
-		90, "", "staff_1",
+		90, "", "staff_1", false,
 	)
 	mock.ExpectQuery("anything").WillReturnRows(mainRow)
-	mock.ExpectQuery("anything").WillReturnRows(sqlmock.NewRows([]string{"booking_id", "location_id", "location_name", "location_desc"}))
+	mock.ExpectQuery("anything").WillReturnRows(sqlmock.NewRows(bookingLocationColumns))
 }
 
 // newNotifyTestService instancie un BookingsService avec un mailer factice
@@ -59,6 +59,7 @@ func TestAcceptBooking_FromPending_SendsConfirmationOnce(t *testing.T) {
 
 	setupBookingFetch(mock, bookingcore.StatusPending)
 	mock.ExpectExec("anything").WillReturnResult(sqlmock.NewResult(0, 1))
+	expectCoversMode(mock, false)
 	setupBookingFetch(mock, bookingcore.StatusConfirmed)
 	// notifyBookingMessage : GetBookingSettings échoue (ErrNoRows) -> settings
 	// nil, mais l'email part quand même (il ne dépend pas des settings).
@@ -84,6 +85,7 @@ func TestAcceptBooking_AlreadyConfirmed_NoOpDoesNotResendConfirmation(t *testing
 
 	setupBookingFetch(mock, bookingcore.StatusConfirmed)
 	mock.ExpectExec("anything").WillReturnResult(sqlmock.NewResult(0, 1))
+	expectCoversMode(mock, false)
 	setupBookingFetch(mock, bookingcore.StatusConfirmed)
 	// Pas de requête GetBookingSettings attendue : le garde-fou coupe avant
 	// notifyBookingMessage sur le no-op confirmed -> confirmed.

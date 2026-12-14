@@ -33,6 +33,11 @@ const (
 	// réservation avait déjà un autre client, qui a été gardé.
 	TypeOrderCustomerKept = "order_customer_kept"
 
+	// Placement par table (docs/reservation-tables.md §6). Métadonnées :
+	// tables (location_ids), combinaison (combination_id), groupe (party_size).
+	TypeBookingAutoPlaced     = "booking_auto_placed"
+	TypeBookingNeedsPlacement = "booking_needs_placement"
+
 	// Empreinte bancaire (docs/reservation-empreinte.md §11). Métadonnées :
 	// montant, tentative, code de refus, commande de frais ; jamais de donnée
 	// de carte autre que la marque et les 4 derniers chiffres.

@@ -25,7 +25,24 @@ var bookingFetchColumns = []string{
 	"booking_date_from", "booking_date_to", "creation_date",
 	"customer_nb_orders", "customer_nb_bookings", "code",
 	"business_name", "address", "timezone",
-	"default_booking_duration", "logo_url", "created_by",
+	"default_booking_duration", "logo_url", "created_by", "needs_placement",
+}
+
+// bookingLocationColumns : requête des tables de FetchAndBuildBookings.
+var bookingLocationColumns = []string{"booking_id", "location_id", "location_name", "location_desc", "assigned_by"}
+
+// expectCoversMode : lecture du mode « tables » par bookingcore.PlaceBooking
+// (établissement en mode couverts : rien d'autre). inTx : dans une
+// transaction, la lecture est entourée d'un point de sauvegarde.
+func expectCoversMode(mock sqlmock.Sqlmock, inTx bool) {
+	if inTx {
+		mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock.ExpectQuery("table_mode").
+		WillReturnRows(sqlmock.NewRows([]string{"table_mode", "default_booking_duration"}).AddRow(nil, 90))
+	if inTx {
+		mock.ExpectExec("RELEASE SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
+	}
 }
 
 // runStaffCreateBooking rejoue le chemin complet emprunté par
@@ -85,6 +102,7 @@ func runStaffCreateBooking(t *testing.T, requestStatus, wantInsertedStatus strin
 			"staff_1",
 		).
 		WillReturnResult(sqlmock.NewResult(99, 1))
+	expectCoversMode(mock, true)
 
 	fetchRow := sqlmock.NewRows(bookingFetchColumns).AddRow(
 		"99", nil, "ABC123", wantInsertedStatus, 2,
@@ -95,10 +113,10 @@ func runStaffCreateBooking(t *testing.T, requestStatus, wantInsertedStatus strin
 		time.Now(),
 		0, 0, "resto-1",
 		"Resto Test", "1 rue A", "UTC",
-		90, "", "staff_1",
+		90, "", "staff_1", false,
 	)
 	mock.ExpectQuery("SELECT").WillReturnRows(fetchRow)
-	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"booking_id", "location_id", "location_name", "location_desc"}))
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows(bookingLocationColumns))
 	mock.ExpectCommit()
 
 	booking, err := svc.CreateBooking(ctx, req)

@@ -175,6 +175,10 @@ type TableAttributes struct {
 	Terrace bool `json:"terrace"`
 	VIP     bool `json:"vip"`
 	Window  bool `json:"window"`
+	// WalkInOnly : table gardée pour les clients sans réservation, jamais
+	// proposée en ligne (le personnel peut toujours y placer une réservation).
+	// Absent (ancienne donnée) = réservable.
+	WalkInOnly bool `json:"walk_in_only"`
 }
 
 type Location struct {
@@ -274,6 +278,17 @@ type LocationResponse struct {
 	// distinguer "non demandé" (absent) de "fermé toute la période" ([]).
 	DefaultBookingDuration int                  `json:"default_booking_duration,omitempty"`
 	OpenRanges             *[]LocationOpenRange `json:"open_ranges,omitempty"`
+	// Combinations : combinaisons de tables actives (lot E,
+	// docs/reservation-tables.md §9), affichées par la caisse à
+	// l'attribution. Vide sans migration 242.
+	Combinations []TableCombinationSummary `json:"combinations"`
+}
+
+// TableCombinationSummary : tables qu'on peut rapprocher, et leurs places.
+type TableCombinationSummary struct {
+	ID          int64    `json:"id"`
+	LocationIDs []string `json:"location_ids"`
+	Seats       int      `json:"seats"`
 }
 
 type Floor struct {

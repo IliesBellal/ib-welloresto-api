@@ -28,6 +28,10 @@ type TableAttributes struct {
 	Terrace bool `json:"terrace"`
 	VIP     bool `json:"vip"`
 	Window  bool `json:"window"`
+	// WalkInOnly : table gardée pour les clients sans réservation, jamais
+	// proposée en ligne (le personnel peut toujours y placer une réservation).
+	// Absent (ancienne donnée) = réservable.
+	WalkInOnly bool `json:"walk_in_only"`
 }
 
 type CreateTableRequest struct {

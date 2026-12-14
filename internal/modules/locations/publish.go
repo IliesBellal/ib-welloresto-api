@@ -209,5 +209,12 @@ func (s *LocationsService) PublishPlan(ctx context.Context, token string, req Pu
 		return nil, err
 	}
 
-	return s.locationsRepo.PublishPlan(ctx, user.MerchantID, req)
+	result, err := s.locationsRepo.PublishPlan(ctx, user.MerchantID, req)
+	if err != nil {
+		return nil, err
+	}
+	// Combinaisons de tables recalculées d'après le plan publié (lot E,
+	// docs/reservation-tables.md §4.2), hors de la transaction de publication.
+	s.recomputeAfterPublish(ctx, user.MerchantID)
+	return result, nil
 }

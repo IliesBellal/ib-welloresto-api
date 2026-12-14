@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Proposer en ligne seulement les créneaux pour lesquels une table (ou une combinaison de tables) est vraiment libre, et placer automatiquement les réservations confirmées, sans nouveau réglage obligatoire |
-| **Statut** | Plan final du 2026-12-11, prêt à coder. Décision D1 d'Ilies (2026-12-10) et propositions retenues (plus petite table, repli « couverts », verrou, mise en route progressive) |
+| **Statut** | Plan final du 2026-12-11. **API codée le 2026-12-14** (§12) ; back-office et caisse ensuite. Migration 242 à appliquer. Décision D1 d'Ilies (2026-12-10) et propositions retenues (plus petite table, repli « couverts », verrou, mise en route progressive) |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot E, §3) |
 | **Dépôts touchés** | `ib-welloresto-api`, `wello-back-office` (éditeur du plan, réglages), `wello_resto_flutter` (pastille « à placer », attribution) |
 | **Prérequis** | Lot A (verrou `booking-capacity:{merchant}`, `safego`, alertes). Indépendant des lots B, C, D |
@@ -312,15 +312,73 @@ Mise en œuvre du repli : une seule fonction `resolveTableMode(ctx, merchantID) 
 
 ## 11. Liste de contrôle
 
-- [ ] Migration `table_mode` `.up` / `.down`.
-- [ ] `TableAttributes.WalkInOnly` + éditeur.
-- [ ] Paquet `bookingcore/tables` : `ComputeCombinations`, `Place`, tests et fuzzing.
-- [ ] Recalcul des combinaisons après publication (asynchrone, protégé) + routes `/locations/combinations`.
-- [ ] Disponibilité en mode `tables` (public et personnel), chargement en une fois.
-- [ ] Placement à la confirmation et à la modification ; `assigned_by`, `needs_placement`, événements `booking_auto_placed`, `booking_needs_placement`.
-- [ ] Repli `covers` + diagnostics.
-- [ ] Interrupteur, contrôle de préparation, passe d'activation.
+- [x] Migration `table_mode` `.up` / `.down`.
+- [x] `TableAttributes.WalkInOnly` (API) — [ ] éditeur.
+- [x] Paquet `bookingcore/tables` : `ComputeCombinations`, `Place`, tests et fuzzing.
+- [x] Recalcul des combinaisons après publication (asynchrone, protégé) + routes `/locations/combinations`.
+- [x] Disponibilité en mode `tables` (public et personnel), chargement en une fois.
+- [x] Placement à la confirmation et à la modification ; `assigned_by`, `needs_placement`, événements `booking_auto_placed`, `booking_needs_placement`.
+- [x] Repli `covers` + diagnostics.
+- [x] Interrupteur, contrôle de préparation, passe d'activation.
 - [ ] Éditeur du plan (liens, « Combiner », réservée au passage).
 - [ ] Caisse : pastille, suggestion, combinaisons.
 - [ ] Tests §10.
 - [ ] `docs/plan-de-salle-publication.md` et `docs/decisions.md` mis à jour.
+
+---
+
+## 12. Mise en œuvre (API, 2026-12-14)
+
+### 12.1 Décisions prises en codant
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| E1 | `ComputeCombinations(ctx, tables, obstacles) (Result, error)` : `Result{Combinations, TooManyTables}` au lieu d'une liste seule. | Le délai de 2 s (§4.2) passe par le contexte, vérifié entre les salles ; l'indicateur « trop de tables » est un champ du résultat. |
+| E2 | Triplets : autour d'une table du milieu, parmi ses 12 voisines les plus proches ; dédoublonnés par identifiants triés. | Borne le coût sur un grand plan ; un triplet « en chaîne » a toujours une table au milieu. |
+| E3 | Une table sans salle (`floor_id` NULL) n'entre dans aucune combinaison calculée ni manuelle, mais se place seule. | Sans salle, sa position n'a pas de sens. |
+| E4 | Le placement automatique n'utilise **jamais** une table « réservée au passage », même pour une réservation du personnel ; la suggestion au personnel (`suggested_location_ids`), si. | Ces tables sont gardées pour les clients sans réservation ; le personnel peut toujours y placer à la main. |
+| E5 | Modification par le personnel : ses propres tables occupées sur le nouveau créneau → `409 table_conflict`, comme avant ; trop petites → « à placer », sans rien déplacer. Les tables `auto` ne bloquent jamais : revues après le déplacement. | Garder une table occupée créerait une double attribution, interdite (§10) ; le personnel agit sur le moment et voit le conflit. |
+| E6 | Modification par le client : tables du personnel gardées, « à placer » si elles ne conviennent plus. | Le client ne voit pas les tables ; une attribution manuelle n'est jamais changée automatiquement (§1.4). |
+| E7 | Le personnel retire toutes les tables d'une réservation confirmée (mode `tables`) → « à placer », pas de nouveau placement automatique. | Il vient de choisir ; un placement automatique le contredirait. |
+| E8 | Surréservation réglée (`overbooking_percent > 0`) : le plafond en couverts suffit pour proposer un créneau (§5.2, étape 3) ; la réservation sans table est « à placer ». | Le restaurateur a choisi d'accepter plus qu'il ne peut asseoir. |
+| E9 | Disponibilité du personnel (`GET /bookings/availability/{date}`) : filtre calculé pour le plus petit groupe accepté, comme le calcul en couverts existant. | Cette vue n'a pas de nombre de couverts. |
+| E10 | Toute lecture ou écriture du mode `tables` tourne dans un point de sauvegarde quand une transaction est ouverte ; `PlaceBooking` ne renvoie pas d'erreur. Échec → `booking_table_engine_failed` (`error`) et réservation « à placer ». | Une erreur Postgres rend la transaction inutilisable : la création ou l'acceptation échouerait. Testé sans la migration 242 (`TestTableModeWithoutSchema_Postgres`). |
+| E11 | Délai de 2 s : vérifié entre deux créneaux (disponibilité) et après l'appel (placement). Pas de goroutine par appel. | `Place` est une fonction pure et bornée (pas d'entrée/sortie) ; une goroutine par créneau coûterait plus que le calcul. |
+| E12 | Plus de 300 tables dans une salle : interrupteur grisé (`too_many_tables`), combinaisons non calculées pour cette salle ; un établissement déjà en mode `tables` continue avec ses tables seules. | Seul le calcul des combinaisons dépend de la taille d'une salle. |
+| E13 | Combinaisons actives ajoutées à `GET /locations` (`combinations`) pour la caisse. | `GET /locations/combinations` demande `seating_plan.manage`, que le personnel de salle n'a pas forcément. |
+| E14 | Recalcul et création manuelle sous un verrou par établissement (`table-combinations:{merchant}`), dans une transaction. | Deux publications rapprochées, ou publication + « Recalculer », ne se croisent pas. |
+| E15 | Placement : occupations chargées 12 h avant et après la réservation. | Seules celles qui la chevauchent bloquent une table ; les voisines départagent deux tables équivalentes (moins de trous). |
+| E16 | Lecture des nouvelles colonnes par `to_jsonb(...)->>'…'`. | Le code tourne avant la migration 242 : `covers`, pas de pastille, aucune erreur. |
+
+### 12.2 Code
+
+| Élément | Où |
+|---|---|
+| Fonctions pures | `internal/modules/bookingcore/tables/` : `geometry.go` (rectangles tournés, axes séparateurs, écart, segment qui traverse), `combinations.go` (`ComputeCombinations`), `place.go` (`Place`), `tables_test.go` (cas §10, `FuzzComputeCombinations`, `FuzzPlace`) |
+| Mode, filtre, placement | `internal/modules/bookingcore/table_mode.go` (`FilterSlotsByTables`, `SafePlace`) et `table_mode_db.go` (`ReadTableMode`, `LoadTableSnapshot`, `TablesForAvailability`, `PlaceBooking`, `SetNeedsPlacement`, `SuggestTables`, `ReadTableModeReadiness`, `MarkUnplacedBookings`, `NeedsPlacementSet`) |
+| Combinaisons | `internal/modules/locations/combinations*.go` ; recalcul lancé par `LocationsService.PublishPlan` (`safego.GoCtx`, `tables.recompute_combinations`) |
+| Site public | `reservation.buildComputedAvailability` (filtre, aussi sous le verrou à la création), `CreateReservation` et `UpdateReservation` (`PlaceBooking` dans la transaction verrouillée) |
+| Personnel | `bookings.CreateBooking`, `AcceptBooking`, `RescheduleBooking`, `AssignBookingLocations`, `ResolveAwaitingGuarantee` (empreinte enregistrée), `GetBookingByID` (suggestion), liste (pastille), `GetBookingAvailability` ; réglages dans `internal/modules/bookings/table_mode.go` |
+
+### 12.3 API
+
+- `GET /bookings/settings` : `table_mode` (`covers`/`tables`) et `table_mode_readiness { ready, active_tables_with_seats, combinations, reasons[] }`, raisons `unavailable` (migration 242 absente), `no_tables`, `too_many_tables`.
+- `PUT /bookings/settings` : `table_mode` facultatif (absent = inchangé). Activation refusée si le plan n'est pas prêt : `422 table_mode_not_ready` avec `message`. Réponse d'une activation : `table_mode_activation { needs_placement: n }`.
+- `GET /bookings/{booking_id}` : `needs_placement`, `locations[].assigned_by` (`auto`/`staff`), `suggested_location_ids` (réservation sans table ou à placer, mode `tables`).
+- Liste du personnel (`GET /bookings`) : `needs_placement` par ligne.
+- `GET /locations` : `combinations` (actives : `id`, `location_ids`, `seats`).
+- Tables : `attributes.walk_in_only`.
+- `/locations/combinations` : §4.3. Erreurs avec `message` : `invalid_combination`, `invalid_combination_seats` (1 à 999), `combination_exists`, `combination_not_found`, `combination_auto` (409, la désactiver), `combinations_unavailable` (503, migration absente), `combinations_failed`.
+- Événements : `booking_auto_placed` (`location_ids`, `combination_id`, `party_size`), `booking_needs_placement` (`reason` : `no_table`, `assigned_tables_unfit` ; journalisé au passage à « à placer » seulement). Diagnostics : `booking_table_engine_failed`, `table_combinations_failed` ([DIAGNOSTIC_EVENTS.md](DIAGNOSTIC_EVENTS.md)).
+
+### 12.4 Tests
+
+- `go test ./internal/modules/bookingcore/...` : cas §10, fuzzing (plus de 3 millions d'entrées par fonction en 20 s, sans panique), filtre des créneaux, tables qui conviennent encore.
+- Intégration (`-tags postgres_integration`) :
+  - sans la migration 242 (passent sur staging le 2026-12-14) : `TestTableModeWithoutSchema_Postgres` (transaction de l'appelant intacte), `TestTableCombinationsWithoutSchema_Postgres` (503 propre) ;
+  - avec la migration 242 (ignorés tant qu'elle n'est pas appliquée) : `TestTableCombinations_Postgres` (calcul, désactivation et places saisies gardées, combinaison manuelle supprimée avec sa table, mur), `TestTableMode_Postgres` (placement sur la seule table de 4, créneau retiré en ligne, combinaison, surréservation « à placer », choix du personnel jamais déplacé, trois demandes simultanées pour la dernière table → une seule).
+- Les tests existants des réservations (site, personnel, empreinte) passent sans changement de comportement en mode couverts.
+
+### 12.5 Déploiement
+
+Migration `242_booking_table_mode` avant ou avec le code : sans elle, tout reste en mode couverts, sans erreur, et l'activation est refusée (`unavailable`). Aucun établissement ne change de mode tout seul : le mode `tables` s'active dans Réservations › Paramètres.

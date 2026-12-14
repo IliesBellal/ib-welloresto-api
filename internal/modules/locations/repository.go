@@ -31,6 +31,8 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 		Floors:    []models.Floor{},
 		Areas:     []models.Area{},
 		Obstacles: []models.Obstacle{},
+
+		Combinations: []models.TableCombinationSummary{},
 	}
 
 	// 1. CHARGEMENT DES TABLES (LOCATIONS)
@@ -211,6 +213,16 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 	// floor_plan_revisions n'existe pas encore (migration 204) — dans ce cas
 	// la révision reste à 0.
 	res.Revision = r.currentPlanRevision(ctx, merchantID)
+
+	// Combinaisons actives (lot E). Lecture tolérante, comme la révision :
+	// sans migration 242, la liste reste vide.
+	if list, err := r.ListCombinations(ctx, merchantID); err == nil {
+		for _, c := range list {
+			if c.Enabled {
+				res.Combinations = append(res.Combinations, models.TableCombinationSummary{ID: c.ID, LocationIDs: c.LocationIDs, Seats: c.Seats})
+			}
+		}
+	}
 
 	// 6. CONFLITS DE RÉSERVATION SUR UN CRÉNEAU DONNÉ (optionnel)
 	// N'est calculé que si l'appelant a fourni booking_date_from/booking_date_to

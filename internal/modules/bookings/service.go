@@ -67,7 +67,12 @@ func (s *BookingsService) GetBookingByID(ctx context.Context, token, bookingID s
 		return nil, err
 	}
 
-	return s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
+	booking, err := s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	s.attachSuggestedTables(ctx, user.MerchantID, booking)
+	return booking, nil
 }
 
 func (s *BookingsService) CreateBooking(ctx context.Context, req *BookingObjectRequest) (*Booking, error) {
@@ -122,6 +127,10 @@ func (s *BookingsService) CreateBooking(ctx context.Context, req *BookingObjectR
 			return fmt.Errorf("repo.CreateBooking failed: %w", err)
 		}
 
+		// Mode « tables » : réservation confirmée placée (ou « à placer »),
+		// jamais refusée (docs/reservation-tables.md §5.3, §6.1).
+		bookingcore.PlaceBooking(txCtx, s.db, req.MerchantID, bookingID)
+
 		// 4️⃣ Rechargement du booking complet
 		// On le fait à l'intérieur de la transaction pour être sûr de lire
 		// ce qu'on vient d'écrire (isolation)
@@ -173,6 +182,8 @@ func (s *BookingsService) AcceptBooking(ctx context.Context, token, bookingID st
 	if err != nil {
 		return nil, err
 	}
+	// Mode « tables » : placée à l'acceptation (docs/reservation-tables.md §6.1).
+	bookingcore.PlaceBooking(ctx, s.db, user.MerchantID, bookingID)
 	s.broadcastBookingsUpdated(user.MerchantID)
 
 	// 2️⃣ Reload booking (fetchAndBuildBookings)
@@ -410,12 +421,18 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 			partySize = *req.PartySize
 		}
 
-		if len(booking.Locations) > 0 {
-			locationIDs := make([]string, 0, len(booking.Locations))
-			for _, loc := range booking.Locations {
-				locationIDs = append(locationIDs, loc.LocationID)
+		// Mode « tables » : les tables attribuées automatiquement sont revues
+		// après le déplacement (docs/reservation-tables.md §6.2), elles ne
+		// bloquent pas ; celles du personnel restent contrôlées.
+		tableMode := bookingcore.ReadTableMode(txCtx, s.db, user.MerchantID) == bookingcore.TableModeTables
+		locationIDs := make([]string, 0, len(booking.Locations))
+		for _, loc := range booking.Locations {
+			if tableMode && loc.AssignedBy == "auto" {
+				continue
 			}
-
+			locationIDs = append(locationIDs, loc.LocationID)
+		}
+		if len(locationIDs) > 0 {
 			conflicts, err := s.repo.FindConflictingBookings(
 				txCtx, user.MerchantID, locationIDs,
 				dateFromUTC, dateToUTC, bookingID,
@@ -439,6 +456,7 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		if err := s.repo.RescheduleBooking(txCtx, user.MerchantID, bookingID, dateFromUTC, dateToUTC, req.PartySize, req.Comment, req.Customer); err != nil {
 			return err
 		}
+		bookingcore.PlaceBooking(txCtx, s.db, user.MerchantID, bookingID)
 
 		if s.events != nil {
 			if err := s.events.Log(txCtx, bookingevents.Event{
@@ -513,6 +531,13 @@ func (s *BookingsService) AssignBookingLocations(ctx context.Context, token, boo
 		if err := s.repo.ReplaceBookingLocations(txCtx, user.MerchantID, bookingID, locationIDs); err != nil {
 			return err
 		}
+		// Choix du personnel (assigned_by = 'staff' par défaut) : plus « à
+		// placer » ; toutes les tables retirées d'une réservation confirmée
+		// en mode « tables » : à placer (docs/reservation-tables.md §6.3).
+		needs := len(locationIDs) == 0 &&
+			bookingcore.NormalizeLegacyStatus(booking.Status) == bookingcore.StatusConfirmed &&
+			bookingcore.ReadTableMode(txCtx, s.db, user.MerchantID) == bookingcore.TableModeTables
+		bookingcore.SetNeedsPlacement(txCtx, s.db, user.MerchantID, bookingID, needs)
 
 		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
 		return err
@@ -541,7 +566,12 @@ func (s *BookingsService) GetBookingSettings(ctx context.Context, token string) 
 		return nil, err
 	}
 
-	return s.repo.GetBookingSettings(ctx, user.MerchantID)
+	settings, err := s.repo.GetBookingSettings(ctx, user.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	s.attachTableMode(ctx, user.MerchantID, settings)
+	return settings, nil
 }
 
 func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, req *PutBookingSettingsRequest) (*BookingSettings, error) {
@@ -571,12 +601,31 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 	if req.WaitlistSlotExpiryMinutes < 0 {
 		return nil, models.ErrInvalidInput
 	}
+	tableMode, err := validTableMode(req.TableMode)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := s.repo.UpsertBookingSettings(ctx, user.MerchantID, req); err != nil {
 		return nil, err
 	}
 
-	return s.repo.GetBookingSettings(ctx, user.MerchantID)
+	// Mode « tables » (docs/reservation-tables.md §8), après les autres
+	// réglages (la ligne existe alors forcément).
+	var activation *TableModeActivation
+	if tableMode != "" {
+		if activation, err = s.applyTableMode(ctx, user.MerchantID, tableMode); err != nil {
+			return nil, err
+		}
+	}
+
+	settings, err := s.repo.GetBookingSettings(ctx, user.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	s.attachTableMode(ctx, user.MerchantID, settings)
+	settings.TableModeActivation = activation
+	return settings, nil
 }
 
 func (s *BookingsService) ListBookingDurationRules(ctx context.Context, token string) ([]BookingDurationRule, error) {
@@ -735,6 +784,7 @@ func (s *BookingsService) ListBookingsBackOffice(ctx context.Context, token stri
 		return nil, err
 	}
 	s.attachGuaranteeStatuses(ctx, user.MerchantID, items)
+	s.attachNeedsPlacement(ctx, user.MerchantID, items)
 
 	totalPages := 0
 	if totalItems > 0 {

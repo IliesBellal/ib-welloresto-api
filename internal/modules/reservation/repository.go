@@ -35,6 +35,10 @@ type ReservationRepository interface {
 	// WithCapacityLock : bookingcore.WithCapacityLock sur la base du
 	// repository (docs/robustesse-alertes.md, A4).
 	WithCapacityLock(ctx context.Context, merchantID string, fn func(txCtx context.Context) error) error
+	// Mode « tables » (docs/reservation-tables.md §5, §6) : jeu de données
+	// des créneaux (nil = mode couverts) et placement à la confirmation.
+	TablesForAvailability(ctx context.Context, merchantID string, from, to time.Time, exclude string) *bookingcore.TableSnapshot
+	PlaceBooking(ctx context.Context, merchantID, bookingID string) bookingcore.PlacementOutcome
 }
 
 type reservationRepository struct {
@@ -486,6 +490,14 @@ func (r *reservationRepository) CreateBookingTransaction(ctx context.Context, re
 
 func (r *reservationRepository) WithCapacityLock(ctx context.Context, merchantID string, fn func(txCtx context.Context) error) error {
 	return bookingcore.WithCapacityLock(ctx, r.database, merchantID, fn)
+}
+
+func (r *reservationRepository) TablesForAvailability(ctx context.Context, merchantID string, from, to time.Time, exclude string) *bookingcore.TableSnapshot {
+	return bookingcore.TablesForAvailability(ctx, r.database, merchantID, from, to, exclude)
+}
+
+func (r *reservationRepository) PlaceBooking(ctx context.Context, merchantID, bookingID string) bookingcore.PlacementOutcome {
+	return bookingcore.PlaceBooking(ctx, r.database, merchantID, bookingID)
 }
 
 func (r *reservationRepository) CancelBookingPublic(ctx context.Context, merchantID, bookingNumber string) error {
