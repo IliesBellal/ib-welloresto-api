@@ -287,6 +287,7 @@ Mise en œuvre du repli : une seule fonction `resolveTableMode(ctx, merchantID) 
 - Contrôle de préparation renvoyé par `GET /bookings/settings` : `table_mode_readiness: { ready, active_tables_with_seats, combinations, reasons[] }`. `ready = false` (aucune table avec des places) → interrupteur grisé et explication (« Dessinez vos tables et leurs places dans le plan de salle »).
 - Activer `tables` ne déplace **aucune** réservation existante ; les réservations confirmées sans table **à venir** sont marquées `needs_placement` par une passe unique à l'activation, avec un récapitulatif à l'écran (« 3 réservations à placer »).
 - Établissements existants laissés en `covers`. Activation d'abord sur quelques pilotes, avec Ilies, avant d'en faire le défaut des nouveaux établissements.
+- **Pilote : l'établissement `merchant_id` 2** (choisi par Ilies le 2026-12-14). C'est sur lui que se fait le critère du §10 (plan réel, soirée simulée), une fois la migration 242 appliquée.
 
 ---
 
@@ -322,7 +323,7 @@ Mise en œuvre du repli : une seule fonction `resolveTableMode(ctx, merchantID) 
 - [x] Interrupteur, contrôle de préparation, passe d'activation.
 - [x] Éditeur du plan (liens, « Combiner », réservée au passage) ; réglage et pastille au back-office.
 - [x] Caisse : pastille, bandeau, suggestion, combinaisons (non commitée).
-- [ ] Tests §10 : intégration Postgres écrite (§12.4), à relancer avec la migration 242 ; critère pilote sur un vrai plan à faire.
+- [ ] Tests §10 : intégration Postgres écrite (§12.4), à relancer avec la migration 242 ; critère pilote à faire sur l'établissement 2.
 - [x] `docs/plan-de-salle-publication.md` et `docs/decisions.md` mis à jour.
 
 ---
@@ -394,6 +395,7 @@ Migration `242_booking_table_mode` avant ou avec le code : sans elle, tout reste
 - Attribution (`booking_table_assignment_sheet.dart` + `widgets/booking_placement_helper.dart`) : sous le plan, « À placer », la suggestion et les combinaisons « T3 + T4 (6 places) » ; un geste remplace la sélection, enregistrée à « Valider ».
 - Création par le personnel : message selon le résultat (tables posées ou « à placer ») ; la feuille d'attribution ne s'ouvre que si la réservation n'a pas de table. Fiche : « À placer » ou « (placement automatique) » sur la ligne des tables.
 - `walk_in_only` lu (pastille grise sur le plan, comme au back-office) ; `combinations` lues dans `GET /locations` (`TableCombinationDto`, éléments mal formés ignorés).
+- Son à l'arrivée d'une réservation (`controllers/bookings/booking_arrival_alerts.dart`, appelé par `pushnotification_controller.dart`) : un seul « ding » par réservation, à son arrivée (`NEW_BOOKING`), qu'elle soit à accepter, confirmée ou à placer, avec un bandeau qui le dit. Une même réservation ne sonne jamais deux fois, même reçue à nouveau (WebSocket puis notification). Modifications, annulations et absences n'ont plus de son, seulement leur bandeau. Le réglage existant « Son et bandeau à chaque réservation reçue » coupe les deux.
 
 | # | Décision | Pourquoi |
 |---|---|---|
@@ -403,3 +405,4 @@ Migration `242_booking_table_mode` avant ou avec le code : sans elle, tout reste
 | E20 | Activer le placement automatique demande une **confirmation** ; le désactiver, non. L'interrupteur reste désactivable même si le plan n'est plus « prêt ». | L'activation change les créneaux en ligne ; revenir en couverts est toujours sûr. |
 | E21 | Caisse : une combinaison n'est proposée que si **toutes ses tables sont libres** à l'heure de la réservation et qu'**aucune ne suffit seule** au groupe (8 au plus, les plus petites d'abord) ; la suggestion, seulement si ses tables sont libres. | Pour un couple, des dizaines de combinaisons inutiles ; le serveur reste le garde-fou (`409 table_conflict`). |
 | E22 | Pas de nouvel événement temps réel : la caisse compare la liste avant et après le rechargement déclenché par `NEW_BOOKING` / `UPDATE_BOOKING`. Bandeau calculé sur la liste affichée (la date choisie). | Le message existant ne porte pas la réservation ; un nouvel événement demanderait une mise à jour de l'API et de la caisse en même temps. |
+| E23 | Caisse : **un seul son par réservation**, à son arrivée ; la mémoire des réservations déjà annoncées garde les 200 dernières. | Un son à chaque modification ou relecture de la même réservation devient du bruit en plein service ; la file des 200 suffit pour une journée sans grossir. |
