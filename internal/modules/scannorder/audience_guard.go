@@ -10,7 +10,6 @@ package scannorder
 import (
 	"context"
 	"net/http"
-	"regexp"
 	"sync"
 	"time"
 
@@ -68,14 +67,9 @@ const (
 	audienceCatalogLoadTimeout  = time.Second
 )
 
-// automatedUserAgent : robots d'indexation et clients HTTP sans navigateur.
-// Volontairement étroit — un faux positif perd une statistique, un faux négatif
-// n'en coûte qu'une ligne. « \bbot » ne retient pas « Cubot » ; un User-Agent
-// vide est accepté (certains outils de confidentialité le suppriment).
-var automatedUserAgent = regexp.MustCompile(`(?i)(\bbot\b|[a-z]bot[/-]|crawler|spider|slurp|headless|lighthouse|pagespeed|\bcurl/|\bwget/|python-requests|python-urllib|go-http-client|java/\d|libwww-perl|httpclient)`)
-
+// isAutomatedUserAgent : voir helpers.IsAutomatedUserAgent.
 func isAutomatedUserAgent(ua string) bool {
-	return ua != "" && automatedUserAgent.MatchString(ua)
+	return helpers.IsAutomatedUserAgent(ua)
 }
 
 // AudienceClientKey : clé du seuil par visiteur (voir helpers.ProxyClientIP).

@@ -9,8 +9,12 @@ import (
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingwidget"
 	"welloresto-api/internal/modules/customers"
 	settingspkg "welloresto-api/internal/modules/planning/settings"
+	"welloresto-api/internal/utils/dbutils"
+
+	"go.uber.org/zap"
 )
 
 // ReservationRepository définit le contrat pour l'accès aux données
@@ -39,6 +43,10 @@ type ReservationRepository interface {
 	// des créneaux (nil = mode couverts) et placement à la confirmation.
 	TablesForAvailability(ctx context.Context, merchantID string, from, to time.Time, exclude string) *bookingcore.TableSnapshot
 	PlaceBooking(ctx context.Context, merchantID, bookingID string) bookingcore.PlacementOutcome
+	// RecordAttribution : origine de la réservation (canal, source, site ;
+	// docs/reservation-widget.md §7.2), dans la transaction de sa création ;
+	// jamais d'échec.
+	RecordAttribution(ctx context.Context, a bookingwidget.Attribution)
 }
 
 type reservationRepository struct {
@@ -465,7 +473,8 @@ func (r *reservationRepository) CreateBookingTransaction(ctx context.Context, re
 
 	bookingID, bookingNumber, err := bookingcore.CreateBooking(ctx, r.database, r.customerUpdater, bookingcore.CreateBookingParams{
 		MerchantID: req.MerchantID,
-		Source:     "web",
+		// 'widget' pour le parcours affiché dans le widget, 'web' sinon.
+		Source:     bookingwidget.NormalizeChannel(req.Channel),
 		CreatedBy:  req.CreatedBy,
 		Status:     bookingcore.NormalizeLegacyStatus(req.Booking.Status),
 		PartySize:  req.Booking.PartySize,
@@ -498,6 +507,14 @@ func (r *reservationRepository) TablesForAvailability(ctx context.Context, merch
 
 func (r *reservationRepository) PlaceBooking(ctx context.Context, merchantID, bookingID string) bookingcore.PlacementOutcome {
 	return bookingcore.PlaceBooking(ctx, r.database, merchantID, bookingID)
+}
+
+func (r *reservationRepository) RecordAttribution(ctx context.Context, a bookingwidget.Attribution) {
+	sctx := dbutils.WithSavepoints(ctx)
+	err := dbutils.Isolated(sctx, func() error { return bookingwidget.InsertAttribution(sctx, r.database, a) })
+	if err != nil && !dbx.IsMissingSchema(err) {
+		logger.FromContext(ctx).Warn("booking attribution failed", zap.String("booking_id", a.BookingID), zap.Error(err))
+	}
 }
 
 func (r *reservationRepository) CancelBookingPublic(ctx context.Context, merchantID, bookingNumber string) error {

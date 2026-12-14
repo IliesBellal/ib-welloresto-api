@@ -10,8 +10,9 @@ import (
 )
 
 // audienceRetentionMonths : conservation de la mesure d'audience ScanNOrder
-// (sno_events, sno_order_attributions — migration 194) et des bornes
-// (kiosk_events — migration 195). 25 mois : durée maximale admise par la CNIL
+// (sno_events, sno_order_attributions — migration 194), des bornes
+// (kiosk_events — migration 195) et de la réservation (rsv_events,
+// rsv_booking_attributions — migration 244). 25 mois : durée maximale admise par la CNIL
 // pour une mesure d'audience exemptée de consentement
 // (docs/mesure-audience.md, D17). Purge quotidienne.
 const audienceRetentionMonths = 25
@@ -68,9 +69,22 @@ func (tm *TasksManager) CleanupOldAudienceEvents() {
 		tm.logError("[CRON] CleanupOldAudienceEvents: échec (kiosk_events)", zap.Error(err), zap.Int64("deleted_before_failure", kioskEvents))
 		return
 	}
+	// Réservation : tables absentes tant que la migration 244 n'est pas passée.
+	rsvEvents, err := purge("rsv_events", "id")
+	if err != nil && !dbx.IsMissingSchema(err) {
+		tm.logError("[CRON] CleanupOldAudienceEvents: échec (rsv_events)", zap.Error(err), zap.Int64("deleted_before_failure", rsvEvents))
+		return
+	}
+	rsvAttributions, err := purge("rsv_booking_attributions", "booking_id")
+	if err != nil && !dbx.IsMissingSchema(err) {
+		tm.logError("[CRON] CleanupOldAudienceEvents: échec (rsv_booking_attributions)", zap.Error(err), zap.Int64("deleted_before_failure", rsvAttributions))
+		return
+	}
 	tm.logInfo("[CRON] CleanupOldAudienceEvents: terminé",
 		zap.Int64("events_deleted", events),
 		zap.Int64("attributions_deleted", attributions),
 		zap.Int64("kiosk_events_deleted", kioskEvents),
+		zap.Int64("rsv_events_deleted", rsvEvents),
+		zap.Int64("rsv_attributions_deleted", rsvAttributions),
 		zap.Int("older_than_months", audienceRetentionMonths))
 }

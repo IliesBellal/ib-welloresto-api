@@ -4,10 +4,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/models"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// ClientKey : clé des seuils des routes /rsv/{slug}/… — visiteur (adresse vue
+// derrière le proxy de l'hébergeur, helpers.ProxyClientIP) et établissement.
+// Un seuil par adresse de connexion serait commun à tous les clients de tous
+// les restaurants. Le slug est résolu par le routeur parent (montage
+// /rsv/{slug}) avant les middlewares du sous-routeur.
+func ClientKey(r *http.Request) (string, error) {
+	return helpers.ProxyClientIP(r) + "|" + chi.URLParam(r, "slug"), nil
+}
 
 type ReservationHandler struct {
 	svc ReservationService

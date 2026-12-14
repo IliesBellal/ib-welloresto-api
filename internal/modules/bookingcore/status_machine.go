@@ -63,6 +63,14 @@ func NormalizeLegacyStatus(status string) string {
 	}
 }
 
+// NormalizedStatusSQL : expression SQL du statut de column ramené au
+// vocabulaire cible, miroir de NormalizeLegacyStatus (statistiques).
+func NormalizedStatusSQL(column string) string {
+	return `CASE ` + column + ` WHEN 'PENDING_APPROVAL' THEN 'pending' WHEN 'ACCEPTED' THEN 'confirmed'` +
+		` WHEN 'ORDER_OPEN' THEN 'seated' WHEN '0' THEN 'completed' WHEN 'CANCELED' THEN 'cancelled'` +
+		` WHEN 'DENIED' THEN 'denied' ELSE ` + column + ` END`
+}
+
 // ActiveStatusesSQL : liste SQL des statuts qui bloquent une table, miroir de
 // IsActiveForConflict. Les écritures utilisent le vocabulaire cible depuis la
 // migration 055 ; les alias historiques restent couverts (lignes écrites par

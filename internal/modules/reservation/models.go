@@ -97,6 +97,13 @@ type BookingRequest struct {
 	// GuaranteeAccepted : le client a coché l'acceptation de la politique
 	// d'empreinte bancaire (D14).
 	GuaranteeAccepted bool `json:"guarantee_accepted,omitempty"`
+	// Origine de la demande (docs/reservation-widget.md §4, §7.2) : Channel
+	// "widget" (parcours dans le widget) ou "web" ; VisitSource (data-source,
+	// utm_source…) ; Host = domaine du site qui porte le widget. Création
+	// seulement.
+	Channel     string `json:"channel,omitempty"`
+	VisitSource string `json:"visit_source,omitempty"`
+	Host        string `json:"host,omitempty"`
 }
 
 type BookingData struct {

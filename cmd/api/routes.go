@@ -58,6 +58,7 @@ import (
 	bookingEventsModule "welloresto-api/internal/modules/bookingevents"
 	bookingGuaranteeModule "welloresto-api/internal/modules/bookingguarantee"
 	bookingsModule "welloresto-api/internal/modules/bookings"
+	bookingWidgetModule "welloresto-api/internal/modules/bookingwidget"
 	cashregisterModule "welloresto-api/internal/modules/cash_registers"
 	companiesModule "welloresto-api/internal/modules/companies"
 	customerAccountsModule "welloresto-api/internal/modules/customer_accounts"
@@ -131,9 +132,14 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	// =============================
 	//  GLOBAL MIDDLEWARES
 	// =============================
-	r.Use(middleware.CORSMiddleware().Handler)
+	// Liste blanche, sauf les deux routes du widget de réservation ouvertes à
+	// toute origine (docs/reservation-widget.md §3.4).
+	r.Use(middleware.CORSHandler)
 	// Avant les deux journaux, qui lisent tout le corps : voir MaxBodyForPrefix.
 	r.Use(middleware.MaxBodyForPrefix("/scannorder/", scannorder.ScanNOrderMaxBodyBytes))
+	// Routes publiques de la réservation (site, widget) : corps de quelques
+	// centaines d'octets.
+	r.Use(middleware.MaxBodyForPrefix("/rsv/", 64<<10))
 	r.Use(middleware.LoggingMiddleware(log, selectedDB))
 	// Réactivé : les timeouts d'origine venaient du pool MySQL à 1 connexion partagée
 	// (voir internal/database/mysql.go) saturé par les flush périodiques de ce logger ;
@@ -595,6 +601,10 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	reservationService := reservation.NewReservationService(reservationRepo, bookingsService, redisClient, notificationService, bookingCommService)
 	reservationService.SetGuarantee(bookingGuaranteeService)
 	reservationHandler := reservation.NewReservationHandler(reservationService)
+
+	// ---- Widget de réservation (lot F, docs/reservation-widget.md) ----
+	bookingWidgetService := bookingWidgetModule.NewService(bookingWidgetModule.NewRepository(selectedDB), cfg.Reservation.PublicBaseURL)
+	bookingWidgetH := bookingWidgetModule.NewHandler(bookingWidgetService)
 
 	// ---- Webhook Brevo SMS entrant (réponses client) ----
 	brevoSMSReplyService := brevoSMSReplyModule.NewService(
@@ -1249,6 +1259,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.With(salesRead).Post("/discounts", analyticsH.GetDiscounts)
 			r.With(salesRead).Post("/scannorder", analyticsH.GetScanNOrder)
 			r.With(salesRead).Post("/kiosk", analyticsH.GetKiosk)
+			// Onglet Réservation (lot F, docs/reservation-widget.md §7.3).
+			r.With(salesRead).Post("/bookings", analyticsH.GetBookings)
 
 			// PROMPT 10 / 18 / 19: nominative rankings are gated by their own
 			// key ALONE, not reports.sales.read + that key (hence per-route
@@ -2365,6 +2377,10 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Delete("/settings/duration-rules/{rule_id}", bookingsH.DeleteBookingDurationRule)
 			r.Put("/settings/hours", bookingsH.PutBookingSettingsHours)
 			r.Put("/settings/guarantee", bookingGuaranteeH.PutSettings)
+
+			// Widget à coller sur le site du restaurant (lot F).
+			r.Get("/widget", bookingWidgetH.GetSettings)
+			r.Put("/widget", bookingWidgetH.PutSettings)
 		})
 
 		r.Post("/create", bookingsH.CreateBooking)
@@ -2397,10 +2413,23 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	})
 
 	// --- BOOKINGS ---
+	// Mesure d'audience du parcours et du widget (lot F §7.2), par lots,
+	// toute origine. Mêmes seuils que /scannorder/events.
+	r.With(
+		httprate.LimitByIP(bookingWidgetModule.EventsGlobalPerMinute, 1*time.Minute),
+		httprate.LimitBy(bookingWidgetModule.EventsClientPerMinute, 1*time.Minute, bookingWidgetModule.ClientKey),
+	).Post("/rsv/events", bookingWidgetH.RecordEvents)
+
 	r.Route("/rsv/{slug}", func(r chi.Router) {
-		r.Use(httprate.LimitByIP(60, 1*time.Minute))
+		// Seuils par visiteur ET par établissement : l'adresse de connexion
+		// est celle du proxy de l'hébergeur, un seuil par adresse serait
+		// commun à tous les clients de tous les restaurants (lot F, W9).
+		r.Use(httprate.LimitBy(60, 1*time.Minute, reservation.ClientKey))
 
 		r.Get("/open-hours", reservationHandler.HandleGetOpenHours)
+		// Configuration du widget, lue par le script sur le site du
+		// restaurant : toute origine (middleware.CORSHandler).
+		r.Get("/widget-config", bookingWidgetH.PublicConfig)
 		r.Get("/booking-availability", reservationHandler.HandleGetAvailability)
 		// Empreinte bancaire : interrogée toutes les 2 s pendant 60 s au plus
 		// par la page qui attend la validation de la carte, d'où la limite
@@ -2408,7 +2437,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/booking/{booking_id}/guarantee-status", reservationHandler.HandleGuaranteeStatus)
 
 		r.Group(func(r chi.Router) {
-			r.Use(httprate.LimitByIP(10, 1*time.Minute))
+			r.Use(httprate.LimitBy(10, 1*time.Minute, reservation.ClientKey))
 			r.Post("/booking/create", reservationHandler.HandleCreateReservation)
 			r.Get("/booking/{booking_id}", reservationHandler.HandleGetReservation)
 			r.Delete("/booking/{booking_id}/cancel", reservationHandler.HandleCancelReservation)

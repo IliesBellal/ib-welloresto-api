@@ -1,3 +1,13 @@
+### Lot F du plan réservation — widget pour le site du restaurant (API, 2026-12-14)
+
+Plan dans `docs/reservation-widget.md` ; décisions prises en codant au §13.1 (W9 à W17) ; mesure d'audience dans `docs/mesure-audience.md` (R1 à R5).
+- **Deux routes seulement ouvertes à toute origine**, sans cookie : `GET /rsv/{slug}/widget-config` et `POST /rsv/events` (`middleware.CORSHandler`) ; le reste de l'API garde sa liste blanche.
+- **Seuils de `/rsv/{slug}/…` par visiteur et par établissement** : par adresse de connexion (celle du proxy), le seuil de 10 réservations par minute était commun à toute la plateforme.
+- **La mesure ne gêne jamais la réservation** : origine écrite dans un point de sauvegarde, événement invalide ignoré seul, tables absentes tolérées.
+- **Onglet Réservation** : date du repas pour les totaux, date de la demande pour l'entonnoir et les origines.
+
+Déploiement : migrations 243 et 244 avant ou avec le code (le code tient sans elles). Statut : API poussée sur `staging` ; site de réservation, back-office et vitrine à suivre.
+
 ### Lot E du plan réservation — disponibilité par table, combinaisons, placement automatique (API, 2026-12-14)
 
 Plan dans `docs/reservation-tables.md` ; décisions prises en codant au §12.1 (E1 à E16).

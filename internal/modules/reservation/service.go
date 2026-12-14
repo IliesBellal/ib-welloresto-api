@@ -13,6 +13,7 @@ import (
 	"welloresto-api/internal/modules/bookingcore"
 	"welloresto-api/internal/modules/bookingguarantee"
 	"welloresto-api/internal/modules/bookings"
+	"welloresto-api/internal/modules/bookingwidget"
 	"welloresto-api/internal/modules/notification"
 )
 
@@ -276,6 +277,15 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		if bookingID, err = s.repo.CreateBookingTransaction(txCtx, &req); err != nil {
 			return fmt.Errorf("Insert failed: %w", err)
 		}
+		// Origine de la réservation (mesure d'audience, lot F) : jamais
+		// d'effet sur la réservation.
+		s.repo.RecordAttribution(txCtx, bookingwidget.Attribution{
+			BookingID:  bookingID,
+			MerchantID: merchant.MerchantID,
+			Channel:    req.Channel,
+			Source:     req.VisitSource,
+			Host:       req.Host,
+		})
 		// Empreinte « awaiting » dans la même transaction ; sans elle, la
 		// réservation repasse au statut sans empreinte.
 		if guaranteeReq != nil && !s.guarantee.CreateAwaiting(txCtx, bookingguarantee.AwaitingInput{

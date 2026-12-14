@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Un widget à coller sur le site du restaurant, qui fonctionne comme celui de Zenchef : bouton flottant, fenêtre de réservation, ouverture depuis n'importe quel bouton du site, affichage dans une page. Réglages dans le back-office, mesure d'audience dans la page Analyse, démonstration sur le site vitrine |
-| **Statut** | Plan final du 2026-12-11, prêt à coder. Décisions d'Ilies du 2026-12-11 (D17 de la vue d'ensemble, W1 à W8 ci-dessous) |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11 (D17 de la vue d'ensemble, W1 à W8 ci-dessous). **API codée le 2026-12-14** (§13, W9 à W17) ; migrations 243 et 244 à appliquer ; site de réservation, back-office et vitrine en cours |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot F) |
 | **Dépôts touchés** | `luxury-table-booking` (site de réservation, `rsv.welloresto.fr` : script du widget et mode intégré), `ib-welloresto-api`, `wello-back-office`, `wello-resto-vitrine` |
 | **Prérequis** | Lot A (robustesse). Lot D pour l'étape « carte bancaire » dans le widget (§5). Tout part en production avec le reste du plan (D16) |
@@ -310,13 +310,13 @@ DROP TABLE IF EXISTS rsv_events;
 
 ## 12. Liste de contrôle
 
-- [ ] Vérification Stripe : `mode=setup` + `ui_mode=embedded` sur compte connecté, en mode test (§5).
+- [x] Vérification Stripe : `mode=setup` + `ui_mode=embedded` sur compte connecté, en mode test (§5) — faite et codée au lot D (2026-12-12).
 - [ ] Site de réservation : catalogue de langues et `Intl` (§8).
 - [ ] Site de réservation : mode intégré `?embed=1`, messages `wr:*`, `channel` / `visit_source` / `host` à la création, mise en cadre autorisée.
 - [ ] Script `widget/v1.js` (bouton, fenêtre, mode dans la page, API JS, déclencheurs, repli 8 s) + page `widget/preview.html`.
-- [ ] Étape carte en Embedded Checkout (site et widget) ; `VITE_STRIPE_PUBLISHABLE_KEY` ; fiche D alignée.
-- [ ] API : migration `booking_widget_settings`, routes `/bookings/widget` et `/rsv/{slug}/widget-config`, CORS `*` sur deux routes.
-- [ ] API : migration `rsv_audience`, `POST /rsv/events`, attributions, `bookings.source = 'widget'`, purge, `POST /analytics/bookings`.
+- [x] Étape carte en Embedded Checkout (site et widget) ; `VITE_STRIPE_PUBLISHABLE_KEY` ; fiche D alignée — lot D (fiche D §18.1).
+- [x] API : migration `booking_widget_settings` (243), routes `/bookings/widget` et `/rsv/{slug}/widget-config`, CORS `*` sur deux routes.
+- [x] API : migration `rsv_audience` (244), `POST /rsv/events`, attributions, `bookings.source = 'widget'`, purge, `POST /analytics/bookings`.
 - [ ] Back-office : page Réservations › Widget, onglet Réservation de la page Analyse.
 - [ ] Vitrine : démonstration (établissement 2), textes de la page Réservation, politique de confidentialité.
 - [ ] Établissement 2 en production : réglages vérifiés (§9).
@@ -324,6 +324,48 @@ DROP TABLE IF EXISTS rsv_events;
 - [ ] `docs/mesure-audience.md`, `docs/decisions.md` (entrée datée), `CLAUDE.md` si une variable ou une tâche est ajoutée.
 
 ---
+
+## 13. Mise en œuvre (API, 2026-12-14)
+
+### 13.1 Décisions prises en codant
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W9 | **Seuils de `/rsv/{slug}/…` par visiteur et par établissement** (adresse vue derrière le proxy + `slug`, `reservation.ClientKey`) au lieu de l'adresse de connexion. Valeurs inchangées : 60/min en lecture, 10/min en écriture. | L'adresse de connexion est celle du proxy de l'hébergeur : le seuil de 10 créations par minute était commun à **tous les clients de tous les restaurants**. Le widget multiplie les visites ; c'est l'erreur relevée pour ScanNOrder (`scannorder.AudienceGlobalPerMinute`). |
+| W10 | `GET /rsv/{slug}/widget-config` répond `200 {enabled: false}` pour un établissement inconnu, une réservation en ligne fermée (réglages ou abonnement) ou un widget désactivé ; réponse mise en cache 5 min. Une erreur (base indisponible) n'est pas mise en cache : le script affiche alors son bouton par défaut (§3.2). | Le script distingue « ne rien afficher » de « configuration illisible » sans cas particulier. |
+| W11 | **Une seule règle pour les deux routes ouvertes** (`middleware.CORSHandler`, `IsPublicWidgetPath`) : toute origine, sans cookie, en-têtes `Accept` et `Content-Type` ; toutes les autres routes gardent la liste blanche. | Aucune route existante n'est ouverte par erreur ; testé (`cors_widget_test.go`). |
+| W12 | `POST /rsv/events` : un événement mal formé ou d'un établissement inconnu est **ignoré seul** ; lot vide ou de plus de 25 → `400` ; identifiant de visite illisible oublié (pas de `400`) ; corps lu quel que soit son type ; robots écartés (`helpers.IsAutomatedUserAgent`, partagé avec ScanNOrder) ; 600 événements par minute et par établissement au plus. `widget_load` et `widget_open` n'existent que sur le canal `widget` ; `host` n'est gardé que sur ce canal. | La mesure ne gêne jamais ; `sendBeacon` envoie du `text/plain` sans requête préalable. |
+| W13 | `visit_id` en `uuid` (comme `sno_events`) plutôt que `varchar(36)`. | Valeur vérifiée par la base, même type que les autres tables d'audience. |
+| W14 | **Origine écrite pour toute réservation en ligne** (`web` comme `widget`), dans la transaction de création, isolée par un point de sauvegarde : table absente ou erreur → réservation créée quand même (testé sans la migration 244). | Canal comparable dans l'onglet ; la réservation passe avant la statistique. |
+| W15 | Onglet Réservation : **date du repas** pour les totaux, statuts, canaux, série et établissements ; **date de la demande** pour l'entonnoir, les sources et les sites. Réservations en attente de carte exclues ; statuts historiques ramenés au vocabulaire cible (`bookingcore.NormalizedStatusSQL`) ; taux d'absence = absences ÷ réservations passées qui devaient venir (confirmée, installée, terminée, absente) ; prélevé = prélèvements des empreintes moins remboursements. | Voir `docs/mesure-audience.md` R5. |
+| W16 | Corps des routes `/rsv/` limité à 64 Ko à la racine du routeur, avant les journaux qui lisent tout le corps (comme `/scannorder/`). | Route publique ouverte à toute origine. |
+| W17 | `bookingguarantee.PolicyText` garde son catalogue de textes français (`frTexts`) sans paramètre de langue tant qu'il n'y a qu'une langue. | Le paramètre s'ajoutera avec la deuxième langue, en même temps que son catalogue. |
+
+### 13.2 Code
+
+- Module `internal/modules/bookingwidget` : `models.go`, `normalize.go` (canal, source, domaine seul, réglages), `repository.go` (réglages tolérants à la table absente, slug, événements, `InsertAttribution`), `service.go` (vue des réglages avec adresses et extraits de code, configuration publique, `RecordEvents`), `budget.go` (plafond par établissement, `ClientKey`), `handler.go`.
+- `reservation` : `BookingRequest.Channel`, `VisitSource`, `Host` ; `bookings.source` = `NormalizeChannel` ; `RecordAttribution` dans la transaction de création ; `ClientKey` (W9).
+- `analytics/bookings.go` : `POST /analytics/bookings`.
+- `middleware/cors.go` : `CORSHandler` ; `tasks/audience.go` : purge de `rsv_events` et `rsv_booking_attributions` ; `helpers/automated_user_agent.go`.
+
+### 13.3 Routes
+
+| Route | Droits | Réponse |
+|---|---|---|
+| `GET /bookings/widget` | `bookings.manage` | `{settings: {enabled, color, button_text, position, show_button, auto_open_seconds}, available, slug, booking_enabled, merchant_color, script_url, booking_url, preview_url, snippets: {script, button, link, inline}}` |
+| `PUT /bookings/widget` | `bookings.manage` | Même réponse ; corps = `settings` ; `422 widget_invalid_color` / `_button_text` / `_position` / `_auto_open`, `503 widget_unavailable` sans la migration 243 |
+| `GET /rsv/{slug}/widget-config` | public, toute origine | `{enabled, color, button_text?, position, show_button, auto_open_seconds, languages}` |
+| `POST /rsv/events` | public, toute origine | `204` (voir `docs/mesure-audience.md`) |
+| `POST /analytics/bookings` | `reports.sales.read` | voir `docs/mesure-audience.md` |
+
+### 13.4 Tests
+
+- `go test ./internal/modules/bookingwidget/ ./internal/middleware/ ./internal/modules/reservation/` : normalisation (domaines, sources, réglages, 40 caractères accentués), événements, plafond, extraits échappés, CORS des deux routes et liste blanche des autres, clé des seuils résolue dans le sous-routeur.
+- Intégration (`-tags postgres_integration`, passent sur staging le 2026-12-14 **sans** les migrations 243 et 244, et vérifient alors les replis) : `TestBookingWidget_Postgres`, `TestWidgetBookingSource_Postgres` (`source = 'widget'` / `'web'`, réservation créée sans la table d'origine), `TestBookingStats_Postgres`. À relancer après les migrations : les mêmes tests vérifient alors l'enregistrement des réglages, les événements écrits et l'origine.
+
+### 13.5 Déploiement
+
+Migrations 243 et 244 avant ou avec le code : sans elles, widget actif avec les valeurs par défaut, réglages non enregistrables (`503`), mesure et origine ignorées, réservations normales. Aucune nouvelle variable : le script et le parcours sont servis par le site de réservation (`PUBLIC_RESERVATION_BASE_URL`).
 
 ## Sources
 

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/rs/cors"
 )
@@ -108,5 +109,45 @@ func CORSMiddleware() *cors.Cors {
 
 		AllowCredentials: true,
 		MaxAge:           300, // cache preflight 5 min
+	})
+}
+
+// publicWidgetCORS : les deux routes appelées depuis le site du restaurant
+// par le widget de réservation (docs/reservation-widget.md §3.4) acceptent
+// toute origine, sans cookie ni authentification.
+func publicWidgetCORS() *cors.Cors {
+	return cors.New(cors.Options{
+		AllowedOrigins:   []string{"*"},
+		AllowedMethods:   []string{"GET", "POST", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Content-Type"},
+		AllowCredentials: false,
+		MaxAge:           600,
+	})
+}
+
+// IsPublicWidgetPath : GET /rsv/{slug}/widget-config et POST /rsv/events.
+func IsPublicWidgetPath(path string) bool {
+	if path == "/rsv/events" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/rsv/")
+	if !ok {
+		return false
+	}
+	slug, ok := strings.CutSuffix(rest, "/widget-config")
+	return ok && slug != "" && !strings.Contains(slug, "/")
+}
+
+// CORSHandler : CORS de toute l'API — liste blanche de CORSMiddleware, sauf
+// les deux routes du widget (IsPublicWidgetPath), ouvertes à toute origine.
+func CORSHandler(next http.Handler) http.Handler {
+	restricted := CORSMiddleware().Handler(next)
+	public := publicWidgetCORS().Handler(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsPublicWidgetPath(r.URL.Path) {
+			public.ServeHTTP(w, r)
+			return
+		}
+		restricted.ServeHTTP(w, r)
 	})
 }
