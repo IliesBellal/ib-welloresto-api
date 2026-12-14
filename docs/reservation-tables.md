@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Proposer en ligne seulement les créneaux pour lesquels une table (ou une combinaison de tables) est vraiment libre, et placer automatiquement les réservations confirmées, sans nouveau réglage obligatoire |
-| **Statut** | Plan final du 2026-12-11. **API codée le 2026-12-14** (§12) ; back-office et caisse ensuite. Migration 242 à appliquer. Décision D1 d'Ilies (2026-12-10) et propositions retenues (plus petite table, repli « couverts », verrou, mise en route progressive) |
+| **Statut** | Plan final du 2026-12-11. **API, back-office et caisse codés le 2026-12-14** (§12, §12.6) : API et back-office poussés sur `staging`, caisse non commitée. Migration 242 à appliquer. Décision D1 d'Ilies (2026-12-10) et propositions retenues (plus petite table, repli « couverts », verrou, mise en route progressive) |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot E, §3) |
 | **Dépôts touchés** | `ib-welloresto-api`, `wello-back-office` (éditeur du plan, réglages), `wello_resto_flutter` (pastille « à placer », attribution) |
 | **Prérequis** | Lot A (verrou `booking-capacity:{merchant}`, `safego`, alertes). Indépendant des lots B, C, D |
@@ -313,17 +313,17 @@ Mise en œuvre du repli : une seule fonction `resolveTableMode(ctx, merchantID) 
 ## 11. Liste de contrôle
 
 - [x] Migration `table_mode` `.up` / `.down`.
-- [x] `TableAttributes.WalkInOnly` (API) — [ ] éditeur.
+- [x] `TableAttributes.WalkInOnly` (API) — [x] éditeur.
 - [x] Paquet `bookingcore/tables` : `ComputeCombinations`, `Place`, tests et fuzzing.
 - [x] Recalcul des combinaisons après publication (asynchrone, protégé) + routes `/locations/combinations`.
 - [x] Disponibilité en mode `tables` (public et personnel), chargement en une fois.
 - [x] Placement à la confirmation et à la modification ; `assigned_by`, `needs_placement`, événements `booking_auto_placed`, `booking_needs_placement`.
 - [x] Repli `covers` + diagnostics.
 - [x] Interrupteur, contrôle de préparation, passe d'activation.
-- [ ] Éditeur du plan (liens, « Combiner », réservée au passage).
-- [ ] Caisse : pastille, suggestion, combinaisons.
-- [ ] Tests §10.
-- [ ] `docs/plan-de-salle-publication.md` et `docs/decisions.md` mis à jour.
+- [x] Éditeur du plan (liens, « Combiner », réservée au passage) ; réglage et pastille au back-office.
+- [x] Caisse : pastille, bandeau, suggestion, combinaisons (non commitée).
+- [ ] Tests §10 : intégration Postgres écrite (§12.4), à relancer avec la migration 242 ; critère pilote sur un vrai plan à faire.
+- [x] `docs/plan-de-salle-publication.md` et `docs/decisions.md` mis à jour.
 
 ---
 
@@ -382,3 +382,24 @@ Mise en œuvre du repli : une seule fonction `resolveTableMode(ctx, merchantID) 
 ### 12.5 Déploiement
 
 Migration `242_booking_table_mode` avant ou avec le code : sans elle, tout reste en mode couverts, sans erreur, et l'activation est refusée (`unavailable`). Aucun établissement ne change de mode tout seul : le mode `tables` s'active dans Réservations › Paramètres.
+
+### 12.6 Back-office et caisse (2026-12-14)
+
+**Back-office** (`wello-back-office`, détail dans son `docs/plan-de-salle-editeur.md`) :
+- Éditeur du plan : liens des combinaisons (`src/lib/floorplan/combinationLinks.ts`, `CombinationLinkShapes.tsx`), panneau d'un lien (`CombinationPanel.tsx`), section « Combinaisons de tables » (afficher/masquer, « Recalculer »), « Combiner ces tables » dans `MultiSelectionPanel`, case « Réservée au passage ». Service `tableCombinationsService.ts`, hook `useTableCombinations.ts`.
+- Réservations › Paramètres : carte « Placement automatique par table » (`TableModeSettingsCard.tsx`). Liste : pastille « À placer » ; fiche : avertissement « À placer », « Suggestion : T3 + T4 » avec « Utiliser la suggestion », mention « Placée automatiquement ».
+
+**Caisse** (`wello_resto_flutter`, non commitée) :
+- Liste (`booking_list_item_tile.dart`) : pastille « À placer » ; carnet (`booking_list_screen.dart`) : bandeau « n réservations à placer » ; message « Aucune table libre : une réservation est à placer » quand une réservation le devient après `NEW_BOOKING` ou `UPDATE_BOOKING`.
+- Attribution (`booking_table_assignment_sheet.dart` + `widgets/booking_placement_helper.dart`) : sous le plan, « À placer », la suggestion et les combinaisons « T3 + T4 (6 places) » ; un geste remplace la sélection, enregistrée à « Valider ».
+- Création par le personnel : message selon le résultat (tables posées ou « à placer ») ; la feuille d'attribution ne s'ouvre que si la réservation n'a pas de table. Fiche : « À placer » ou « (placement automatique) » sur la ligne des tables.
+- `walk_in_only` lu (pastille grise sur le plan, comme au back-office) ; `combinations` lues dans `GET /locations` (`TableCombinationDto`, éléments mal formés ignorés).
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| E17 | Les combinaisons vivent **hors du brouillon** du plan et se relisent 2,5 s puis 7 s après une publication ; « Recalculer » est grisé tant que le brouillon n'est pas publié. | Elles ne portent que sur le plan publié (calculé par l'API en arrière-plan) ; les mélanger au brouillon les rendrait annulables par « Annuler ». |
+| E18 | Une combinaison de 3 tables est dessinée par ses **2 liens les plus courts** ; un lien commun à plusieurs combinaisons n'est dessiné qu'une fois et son panneau les liste toutes. Seule la poignée au milieu du lien est cliquable. | Le triangle complet chargerait le plan ; un trait cliquable passerait sur les tables et gênerait leur déplacement. |
+| E19 | « Combiner » : 2 ou 3 tables **déjà publiées** et du même étage ; les refus de l'API (déjà combinées…) sont affichés tels quels. | Une table du brouillon n'a pas encore d'identifiant côté API. |
+| E20 | Activer le placement automatique demande une **confirmation** ; le désactiver, non. L'interrupteur reste désactivable même si le plan n'est plus « prêt ». | L'activation change les créneaux en ligne ; revenir en couverts est toujours sûr. |
+| E21 | Caisse : une combinaison n'est proposée que si **toutes ses tables sont libres** à l'heure de la réservation et qu'**aucune ne suffit seule** au groupe (8 au plus, les plus petites d'abord) ; la suggestion, seulement si ses tables sont libres. | Pour un couple, des dizaines de combinaisons inutiles ; le serveur reste le garde-fou (`409 table_conflict`). |
+| E22 | Pas de nouvel événement temps réel : la caisse compare la liste avant et après le rechargement déclenché par `NEW_BOOKING` / `UPDATE_BOOKING`. Bandeau calculé sur la liste affichée (la date choisie). | Le message existant ne porte pas la réservation ; un nouvel événement demanderait une mise à jour de l'API et de la caisse en même temps. |

@@ -8,7 +8,9 @@ Plan dans `docs/reservation-tables.md` ; décisions prises en codant au §12.1 (
 - **Surréservation réglée** : le plafond en couverts suffit pour proposer un créneau ; la réservation sans table est « à placer ».
 - **Combinaisons pour la caisse dans `GET /locations`** : la route dédiée demande la permission du plan de salle.
 
-Déploiement : migration 242 avant ou avec le code (le code tient sans elle). Statut : API codée, back-office et caisse à suivre.
+- **Back-office et caisse** (§12.6, E17 à E22) : combinaisons hors du brouillon du plan, relues après publication ; « Combiner » sur des tables publiées ; activation avec confirmation ; à la caisse, combinaisons proposées seulement quand aucune de leurs tables ne suffit seule et qu'elles sont libres ; « à placer » détecté en comparant la liste avant et après le rechargement (pas de nouvel événement).
+
+Déploiement : migration 242 avant ou avec le code (le code tient sans elle). Statut : API et back-office poussés sur `staging` ; caisse non commitée.
 
 ### Lot D du plan réservation, suites — prélèvement automatique, transitions, libellé, lien par e-mail (2026-12-13)
 
