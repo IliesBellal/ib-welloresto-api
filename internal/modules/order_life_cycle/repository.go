@@ -1723,6 +1723,17 @@ func (r *OrdersLifeCycleRepository) upsertCustomer(ctx context.Context, req *mod
 	}
 	cust.AdvertisingConsent = orderAdvertisingConsent(req.Order.Customer, *cust.CustomerBrand)
 
+	// Client de plateforme (Uber Eats) : l'identifiant que la plateforme lui donne est
+	// écrit sur la fiche, et sert à la retrouver quand il recommande — sans cela chaque
+	// commande créait une nouvelle fiche (nom réduit au prénom et à l'initiale, numéro
+	// temporaire), donc ni historique ni suivi de fidélité possible.
+	if id := req.Order.Customer.BrandCustomerID; id != nil && *id != "" && models.IsMarketplaceBrand(*cust.CustomerBrand) {
+		cust.CustomerBrandID = id
+		if cust.CustomerID == nil {
+			cust.CustomerID = r.findExistingBrandCustomer(ctx, req.MerchantID, *cust.CustomerBrand, *id)
+		}
+	}
+
 	// A6b : acquisition_source n'est capté qu'à la création — seulement
 	// lorsque CustomerID est absent, ce qui fait passer UpdateOrCreateCustomer
 	// dans sa branche INSERT (elle exclut de toute façon cette colonne de sa
@@ -1741,6 +1752,27 @@ func (r *OrdersLifeCycleRepository) upsertCustomer(ctx context.Context, req *mod
 	}
 	r.refreshCustomerZone(ctx, req, *newIDStr)
 	return newIDStr, nil
+}
+
+// findExistingBrandCustomer renvoie la fiche déjà enregistrée pour ce client de
+// plateforme chez cet établissement, ou nil. Jamais bloquant : une erreur de
+// recherche est journalisée et la commande crée une nouvelle fiche, comme avant —
+// un doublon se fusionne ensuite (cmd/merge_duplicate_customers --by=brand-id), une
+// commande payée perdue non. Point de sauvegarde pour que la transaction reste
+// utilisable après une erreur.
+func (r *OrdersLifeCycleRepository) findExistingBrandCustomer(ctx context.Context, merchantID, brand, brandCustomerID string) *string {
+	var found *string
+	err := dbutils.Isolated(dbutils.WithSavepoints(ctx), func() error {
+		var findErr error
+		found, findErr = r.custoRepo.FindCustomerIDByBrandID(ctx, merchantID, brand, brandCustomerID)
+		return findErr
+	})
+	if err != nil {
+		logger.FromContext(ctx).Warn("platform customer lookup failed, a new customer record will be created",
+			zap.String("merchant_id", merchantID), zap.String("brand", brand), zap.Error(err))
+		return nil
+	}
+	return found
 }
 
 // refreshCustomerZone recalcule la zone de livraison du client (customer_zone_code)

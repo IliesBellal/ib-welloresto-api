@@ -332,7 +332,11 @@ type Customer struct {
 	CreationDate                       *string  `json:"creation_date"`
 	AdvertisingConsent                 *bool    `json:"advertising_consent"`
 	CustomerBrand                      *string  `json:"customer_brand"`
-	CustomerDeliveryNotes              *string  `json:"customer_delivery_notes"`
+	// CustomerBrandID : identifiant du client chez la plateforme d'origine (eater.id
+	// d'Uber Eats). Il sert à retrouver la fiche d'un client qui recommande
+	// (CustomersRepository.FindCustomerIDByBrandID) ; les fiches WELLO_RESTO n'en ont pas.
+	CustomerBrandID       *string `json:"customer_brand_id"`
+	CustomerDeliveryNotes *string `json:"customer_delivery_notes"`
 	// AcquisitionSource (A6b) : canal d'acquisition, capté uniquement à la
 	// création de la fiche — laisser nil sur une mise à jour d'un client
 	// existant (voir CustomersRepository.UpdateOrCreateCustomer, qui n'écrit
