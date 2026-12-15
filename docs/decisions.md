@@ -6,7 +6,11 @@ Plan dans `docs/reservation-widget.md` ; décisions prises en codant au §13.1 (
 - **La mesure ne gêne jamais la réservation** : origine écrite dans un point de sauvegarde, événement invalide ignoré seul, tables absentes tolérées.
 - **Onglet Réservation** : date du repas pour les totaux, date de la demande pour l'entonnoir et les origines.
 
-Déploiement : migrations 243 et 244 avant ou avec le code (le code tient sans elles). Statut : API poussée sur `staging` ; site de réservation, back-office et vitrine à suivre.
+- **Site de réservation et script** (§14) : ouverture automatique seulement à l'arrivée depuis un autre site (aucun stockage, W18) ; `widget_open` par déclencheur (W19) ; textes du script à part (W20) ; messages `wr:*` vérifiés par origine et par fenêtre, sans `innerHTML` (W21) ; **catalogue de langues** `src/i18n` (français seul, une langue de plus = un fichier), erreurs affichées d'après le **code** de l'API, `Intl` selon la langue, test d'absence de texte en dur.
+- **Back-office** (§15) : page Widget avec aperçu en direct, onglet Réservation de la page Analyse (visible avec le module Réservation).
+- **Vitrine** (§16) : démonstration réelle du widget sur le restaurant de test, réglée par `BOOKING_DEMO_RESTAURANT` (absente si vide) ; textes et politique de confidentialité 1.2 à valider par Ilies.
+
+Déploiement : migrations 243 et 244 avant ou avec le code (le code tient sans elles) ; la construction du site de réservation doit être `npm run build` (elle produit aussi `widget/v1.js`). Statut : poussé sur les branches `staging` de l'API, du site de réservation, du back-office et de la vitrine ; recette de bout en bout à faire.
 
 ### Lot E du plan réservation — disponibilité par table, combinaisons, placement automatique (API, 2026-12-14)
 

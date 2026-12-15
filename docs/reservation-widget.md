@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Objet** | Un widget à coller sur le site du restaurant, qui fonctionne comme celui de Zenchef : bouton flottant, fenêtre de réservation, ouverture depuis n'importe quel bouton du site, affichage dans une page. Réglages dans le back-office, mesure d'audience dans la page Analyse, démonstration sur le site vitrine |
-| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11 (D17 de la vue d'ensemble, W1 à W8 ci-dessous). **API codée le 2026-12-14** (§13, W9 à W17) ; migrations 243 et 244 à appliquer ; site de réservation, back-office et vitrine en cours |
+| **Statut** | Plan final du 2026-12-11. Décisions d'Ilies du 2026-12-11 (D17 de la vue d'ensemble, W1 à W8 ci-dessous). **Codé le 2026-12-14 sur `staging`** : API (§13, W9 à W17), site de réservation et script (§14, W18 à W22), back-office (§15, W23 à W25), vitrine (§16, W26) ; migrations 243 et 244 à appliquer ; recette de bout en bout à faire |
 | **Vue d'ensemble** | [`cadrage-reservation-niveau-zenchef.md`](../cadrage-reservation-niveau-zenchef.md) (lot F) |
 | **Dépôts touchés** | `luxury-table-booking` (site de réservation, `rsv.welloresto.fr` : script du widget et mode intégré), `ib-welloresto-api`, `wello-back-office`, `wello-resto-vitrine` |
 | **Prérequis** | Lot A (robustesse). Lot D pour l'étape « carte bancaire » dans le widget (§5). Tout part en production avec le reste du plan (D16) |
@@ -311,14 +311,14 @@ DROP TABLE IF EXISTS rsv_events;
 ## 12. Liste de contrôle
 
 - [x] Vérification Stripe : `mode=setup` + `ui_mode=embedded` sur compte connecté, en mode test (§5) — faite et codée au lot D (2026-12-12).
-- [ ] Site de réservation : catalogue de langues et `Intl` (§8).
-- [ ] Site de réservation : mode intégré `?embed=1`, messages `wr:*`, `channel` / `visit_source` / `host` à la création, mise en cadre autorisée.
-- [ ] Script `widget/v1.js` (bouton, fenêtre, mode dans la page, API JS, déclencheurs, repli 8 s) + page `widget/preview.html`.
+- [x] Site de réservation : catalogue de langues et `Intl` (§8) — 2026-12-15 (§14.3).
+- [x] Site de réservation : mode intégré `?embed=1`, messages `wr:*`, `channel` / `visit_source` / `host` à la création, mise en cadre autorisée — 2026-12-14 (§14).
+- [x] Script `widget/v1.js` (bouton, fenêtre, mode dans la page, API JS, déclencheurs, repli 8 s) + page `widget/preview.html` — 2026-12-14 (§14).
 - [x] Étape carte en Embedded Checkout (site et widget) ; `VITE_STRIPE_PUBLISHABLE_KEY` ; fiche D alignée — lot D (fiche D §18.1).
 - [x] API : migration `booking_widget_settings` (243), routes `/bookings/widget` et `/rsv/{slug}/widget-config`, CORS `*` sur deux routes.
 - [x] API : migration `rsv_audience` (244), `POST /rsv/events`, attributions, `bookings.source = 'widget'`, purge, `POST /analytics/bookings`.
-- [ ] Back-office : page Réservations › Widget, onglet Réservation de la page Analyse.
-- [ ] Vitrine : démonstration (établissement 2), textes de la page Réservation, politique de confidentialité.
+- [x] Back-office : page Réservations › Widget, onglet Réservation de la page Analyse — 2026-12-14 (§15).
+- [x] Vitrine : démonstration (établissement 2), textes de la page Réservation, politique de confidentialité — 2026-12-14, sur `staging`, **textes à valider par Ilies** (§16).
 - [ ] Établissement 2 en production : réglages vérifiés (§9).
 - [ ] Tests §11.
 - [ ] `docs/mesure-audience.md`, `docs/decisions.md` (entrée datée), `CLAUDE.md` si une variable ou une tâche est ajoutée.
@@ -366,6 +366,67 @@ DROP TABLE IF EXISTS rsv_events;
 ### 13.5 Déploiement
 
 Migrations 243 et 244 avant ou avec le code : sans elles, widget actif avec les valeurs par défaut, réglages non enregistrables (`503`), mesure et origine ignorées, réservations normales. Aucune nouvelle variable : le script et le parcours sont servis par le site de réservation (`PUBLIC_RESERVATION_BASE_URL`).
+
+---
+
+## 14. Mise en œuvre (site de réservation et script, 2026-12-14 et 15)
+
+Dépôt `luxury-table-booking`, branche `staging` (commits 5a04fff et d440f00).
+
+### 14.1 Décisions prises en codant
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W18 | **Ouverture automatique seulement pour un visiteur qui arrive d'un autre site** (`document.referrer` d'une autre origine), ou en aperçu ; annulée dès que le visiteur ouvre lui-même. Rien n'est mémorisé. | « Une fois par onglet » demandait d'écrire dans le stockage du site du restaurant (§7.4 : aucun cookie ni stockage). |
+| W19 | Déclencheur de `widget_open` : bouton flottant = `button` ; éléments du site (`data-wr-action`, `#wr-reservation`) = `link` ; `WelloResto.*` = `api` ; mode dans la page = `inline` ; ouverture automatique = `auto`. | Savoir ce qui ouvre le widget sans lire de donnée personnelle. |
+| W20 | Textes du script dans un petit catalogue à part (`src/i18n/widget.ts`), le reste dans `src/i18n/fr.ts`. | Le script reste léger (6,7 Ko gzip pour un objectif de 15). |
+| W21 | Aucun message de la page du restaurant vers le parcours ; messages `wr:ready`, `wr:resize`, `wr:close`, `wr:booking_confirmed` dans l'autre sens, vérifiés par origine **et** par fenêtre d'origine. Feuille de style « constructible » (CSP) et aucun `innerHTML` (Trusted Types). Mode dans la page : « Terminer » recharge l'écran de départ ; les boutons du site ouvrent toujours la fenêtre. | Un site n'a pas à se faire confiance mutuellement avec le parcours ; compatible avec les politiques de sécurité strictes. |
+| W22 | Le test de bout en bout est un script autonome (`npm run test:widget-e2e`, Playwright, page de test sur une autre origine, API simulée), car la configuration Playwright du dépôt dépend d'un paquet absent. | Le critère « sur un site externe » doit rester vérifiable. |
+
+### 14.2 Code
+
+- `src/widget/widget.ts` (sans React) et `loader.ts` → `dist/widget/v1.js` (`vite.widget.config.ts`, lancé par `npm run build` après le site) ; `public/widget/preview.html` (aperçu du back-office).
+- Mode intégré : `src/lib/embed.ts` (`?embed=1&lang&visit&src&host&parent&color`, recopiés dans les navigations internes), `src/lib/audience.ts` (événements par lots, `sendBeacon`), `bookingOrigin()` dans `createBooking`.
+- **La commande de construction de Render doit être `npm run build`** (elle construit aussi le script).
+
+### 14.3 Langues (§8)
+
+- `src/i18n/` : `fr.ts` (tous les textes visibles, messages d'erreur par code `errors.<code>`, libellés d'accessibilité, politique de l'empreinte), `index.ts` (`t`, `tp` avec pluriels `_one` / `_other` selon `Intl.PluralRules`, `people`, `formatDate`, `formatEuros`, `intlLocale`), `rich.tsx` (`tx` : éléments dans une phrase), `dates.ts` (calendrier et boutons de mois). Langue = `?lang=` ; langue inconnue → français ; clé absente d'un autre catalogue → texte français.
+- Dates, heures, montants et noms des jours viennent d'`Intl` dans la langue du parcours ; Stripe reçoit la même langue ; le message d'une erreur vient du **code** renvoyé par l'API, jamais d'une phrase de l'API (sauf `policy_text`, W17).
+- Tests (`src/i18n/i18n.test.ts`) : parité des catalogues et des `{valeurs}`, formes plurielles, codes d'erreur, **aucune lettre accentuée en dur** hors `src/i18n` (commentaires retirés ; seuls les 4 messages de console destinés au prestataire web sont exclus).
+- Ajouter une langue = `xx.ts` (mêmes clés), `widget.ts`, `SUPPORTED_LOCALES`, `INTL_LOCALES`, `DATE_FNS_LOCALES` (`dates.ts`).
+
+### 14.4 Vérifié
+
+`vitest` 58 tests ; `tsc` propre ; `eslint` : seules les 2 erreurs déjà présentes (`ui/command.tsx`, `ui/textarea.tsx`) ; construction ; `npm run test:widget-e2e` (réservation complète dans la fenêtre depuis un autre site, mesure, Échap, hauteur du mode dans la page, mobile, aucune erreur ni appel externe inattendu).
+
+---
+
+## 15. Mise en œuvre (back-office, 2026-12-14)
+
+Dépôt `wello-back-office-staging`, branche `staging` (commit 8509722).
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W23 | Page **Réservations › Widget** (`/reservations/widget`, module Réservation, `bookings.manage`) : réglages, aperçu en direct (`widget/preview.html`, suit les réglages après 600 ms), guides WordPress / Wix / Squarespace / Webflow, partie « Pour votre prestataire web » repliée. L'état modifié est dérivé (`edited ?? réglages enregistrés`), sans effet de synchronisation. | Un restaurateur installe seul le widget ; le technique reste à part. |
+| W24 | Onglet **Réservation** de la page Analyse : visible seulement avec le module Réservation ; entonnoir avec bascule widget / site, canaux, sources, sites d'origine, série, statuts, comparaison par établissement ; note sur les deux bases de date (R5) et sur `audience_since`. | Même mise en page que les onglets ScanNOrder et Borne. |
+| W25 | La liste des réservations affiche la source « Widget » (violet). | Retrouver les réservations du widget. |
+
+Vérifié : 501 tests, build, `tsc` au niveau de référence (54 erreurs déjà présentes, aucune dans les fichiers ajoutés), contrôle visuel dans Chromium avec une API simulée. **La caisse affiche déjà « Web » pour une réservation du widget** (cas `widget` de `booking_list_item_tile.dart`) : rien à changer.
+
+---
+
+## 16. Mise en œuvre (vitrine, 2026-12-14)
+
+Dépôt `wello-resto-vitrine`, branche `staging` (commit 778e007) ; détail dans son `docs/decisions-log.md`.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W26 | Démonstration (`BookingWidgetDemo.astro`, page Réservation) avec le **vrai** script, en mode dans la page et par un bouton ; réglée par `BOOKING_DEMO_RESTAURANT` (slug ; **vide = section absente**) et `BOOKING_SITE_URL` (défaut `https://rsv.welloresto.fr`). Recette : `brasseriedumidi` sur `https://rsv-staging.onrender.com`. | Montrer le produit réel sans afficher une démonstration vide si le réglage manque. |
+
+Textes de la page (section empreinte / placement par table / statistiques, démonstration, FAQ) et politique de confidentialité 1.2 : **proposés, à valider par Ilies** (`docs/copy/welloresto-copy-reservation.md` v3) ; ne pas fusionner dans `main` avant la mise en production du plan. Date d'entrée en vigueur de la politique à reporter ce jour-là.
+
+---
 
 ## Sources
 
