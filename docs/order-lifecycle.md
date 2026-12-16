@@ -116,20 +116,17 @@
 Commande passée depuis un QR code sur table, règlement au comptoir.
 
 ```
-[1] Création
-    Endpoint : POST /scannorder/{slug}/order
-    Handler  : Handler.CreateOrderSNO (scannorder/handler.go:112)
-    Service  : service.CreateOrderSNO (scannorder/service.go:667)
-    ↳ scannorder/service.go:722-723 :
-        order.MerchantApproval = "ACCEPTED"
-        order.BrandStatus      = "PENDING"
-    ↳ setOrderDefaults (order_life_cycle/repository.go:1728) :
-        OnlinePayment=false → brand_status reste "PENDING"
-        IsPaid = (0 == TTC) = false   (Payments=[])
-    SQL : insertOrderBase (order_life_cycle/repository.go:1641)
-    Pas de session Stripe (action='get_order', table présente).
-    → state=OPEN (défaut DB), brand_status='PENDING', merchant_approval='ACCEPTED',
-      isPaid=0, isDistributed=0
+[1] Création ou ajout à la note de la table (docs/commande-a-table.md)
+    Endpoint : POST /scannorder/{slug}/order   (slug = code d'un QR de table)
+    Service  : service.CreateOrderSNO → createTableOrderSNO (scannorder/table_ordering.go)
+        caisse ouverte + horaires (pos_closed sinon), pas de client, pas de paiement,
+        merchant_approval = ACCEPTED (PENDING_APPROVAL seulement à la création d'une note
+        par un QR imprimé si auto_accept_sno_table_printed_orders = false)
+    ↳ OrdersLifeCycleService.CreateOrAppendTableOrder (order_life_cycle/table_order.go),
+      verrou par table : une note ouverte → AppendOrderLines (lignes, totaux, suites,
+      UPDATE_ORDER, appended=true) ; sinon CreateOrder (NEW_ORDER).
+    Pas de session Stripe : status='success', action='get_order'.
+    → state=OPEN (défaut DB), brand_status='PENDING', isPaid=0, isDistributed=0
 
 [2] Distribution cuisine (avant ou après paiement)
     Endpoint : POST /orders/{id}/set-distributed
@@ -148,7 +145,8 @@ Commande passée depuis un QR code sur table, règlement au comptoir.
     Handler  : SetDelivered (order_life_cycle/handler.go:306)
     SQL      : SetDeliveredLocal (repository.go:767, 830-843)
     → brand_status='CLOSED', state='CLOSED', isPaid=1, isDistributed=1, delivered_on=now
-    → Génération reçu fiscal NF525, déduction stocks, reset fidélité, suppression QR
+    → Génération reçu fiscal NF525, déduction stocks, reset fidélité, suppression des QR affichés par la caisse
+      (jamais les QR imprimés ni ceux sans table : deleteOrderQRCodesSQL)
 
 [TERMINAL] state='CLOSED', brand_status='CLOSED', merchant_approval='ACCEPTED',
            isPaid=1, isDistributed=1
@@ -158,8 +156,9 @@ Commande passée depuis un QR code sur table, règlement au comptoir.
 
 ### 2. IN — paiement en ligne (Stripe)
 
-> **Note préliminaire** : Dans ScanNOrder, les commandes IN ont une table associée (location),
-> donc `action='get_order'` — aucune session Stripe n'est créée. En pratique, ce flux
+> **Note préliminaire** : Dans ScanNOrder, une commande passée depuis un QR de table ne crée
+> jamais de session Stripe (`action='get_order'`, scénario 1) ; le règlement en ligne de
+> l'addition est un paiement séparé sur la note (docs/commande-a-table.md, lot 5). En pratique, ce flux
 > n'existe pas via SNO. Le chemin ci-dessous ne s'applique que si `OnlinePayment=true` est
 > forcé explicitement (configuration POS particulière).
 

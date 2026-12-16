@@ -27,6 +27,7 @@ import (
 	"welloresto-api/internal/modules/reservation"
 	"welloresto-api/internal/modules/scannorder"
 	scannorderSEOModule "welloresto-api/internal/modules/scannorderseo"
+	tableorderingModule "welloresto-api/internal/modules/tableordering"
 	imageBankModule "welloresto-api/internal/modules/imagebank"
 	"welloresto-api/internal/imagepick"
 	reviewRequestsModule "welloresto-api/internal/modules/reviewrequests"
@@ -458,6 +459,11 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	scannRepo := scannorder.NewRepository(selectedDB)
 	scannService := scannorder.NewService(cfg.ScanNOrder, scannRepo, menuService, ordersService, stripeManager, redisClient, ordersLifeCycleService, upsellService, deliverySessionsService, availabilitiesService)
 	scannHandler := scannorder.NewHandler(scannService)
+
+	// ---- Commande à table (docs/commande-a-table.md) : QR de table, appels ----
+	tableOrderingService := tableorderingModule.NewService(tableorderingModule.NewRepository(selectedDB), notificationService, cfg.ScanNOrder.SNORedirectBaseURL)
+	tableOrderingH := tableorderingModule.NewHandler(tableOrderingService)
+	scannService.SetTableCalls(tableOrderingService)
 
 	// ---- Franchises (back-office ; hub public : scannorder) ----
 	franchisesService := franchisesModule.NewService(franchisesModule.NewRepository(selectedDB), redisClient, cfg.ScanNOrder.SNORedirectBaseURL)
@@ -1396,6 +1402,13 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.With(reads).Get("/{merchant_slug}/products/{product_id}", scannHandler.GetProduct)
 
 		r.With(writes).Delete("/{merchant_slug}/orders/{order_id}", scannHandler.CancelOrderSNO)
+
+		// Commande à table : note de la table et appels (serveur, addition).
+		r.With(reads).Get("/{merchant_slug}/table", scannHandler.GetTableNote)
+		r.With(writes).Post("/{merchant_slug}/table/calls", scannHandler.CallTable)
+		// Règlement de l'addition : une part = une session Stripe Checkout.
+		r.With(writes).Post("/{merchant_slug}/table/payments", scannHandler.CreateTablePayment)
+		r.With(writes).Post("/{merchant_slug}/table/payments/{token}/cancel", scannHandler.CancelTablePayment)
 	})
 
 	// --- ACCOUNTING ---
@@ -1964,9 +1977,20 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 		r.Get("/", locationsH.GetLocations)
 
+		// Commande à table (docs/commande-a-table.md) : appels des tables et
+		// QR affiché par la caisse.
+		r.Get("/calls", tableOrderingH.ListCalls)
+		r.Delete("/{location_id}/calls", tableOrderingH.DismissCalls)
+		r.Post("/{location_id}/qrcode", tableOrderingH.POSQRCode)
+
 		// Floor tables management — RBAC lot 10 : seating_plan.manage.
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequirePermission(permission.SeatingPlanManage))
+
+			// QR imprimés des tables (back-office).
+			r.Get("/qrcodes", tableOrderingH.ListPrintedQRCodes)
+			r.Post("/qrcodes", tableOrderingH.CreatePrintedQRCodes)
+			r.Post("/{location_id}/qrcodes/regenerate", tableOrderingH.RegeneratePrintedQRCode)
 
 			r.Post("/floors/{floor_id}/tables", locationsH.CreateTable)
 			r.Patch("/tables/{location_id}", locationsH.UpdateTable)

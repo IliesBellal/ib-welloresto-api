@@ -1015,24 +1015,8 @@ WHERE order_id = ?
 		return nil, err
 	}
 
-	// 3) Delete qrcodes (DELETE multi-table MySQL -> DELETE ... USING)
-	qDelQR := `
-	DELETE qr
-	FROM qrcodes qr
-	INNER JOIN order_location ol ON qr.location_id = ol.location_id
-	INNER JOIN orders o ON o.order_id = ol.order_id AND o.merchant_id = qr.merchant_id
-	WHERE o.order_id = ?
-	`
-	if dbx.ActiveDialect() == dbx.Postgres {
-		qDelQR = `
-	DELETE FROM qrcodes qr
-	USING order_location ol, orders o
-	WHERE qr.location_id = ol.location_id
-	  AND o.order_id = ol.order_id AND o.merchant_id = qr.merchant_id
-	  AND o.order_id = ?
-	`
-	}
-	if _, err := db.ExecContext(ctx, qDelQR, orderID); err != nil {
+	// 3) QR de table de la note (jamais les QR imprimés, cf. deleteOrderQRCodesSQL)
+	if _, err := db.ExecContext(ctx, deleteOrderQRCodesSQL(), orderID); err != nil {
 		return nil, err
 	}
 
@@ -1126,22 +1110,35 @@ WHERE order_id = ?
 func (r *OrdersLifeCycleRepository) DeleteQRCode(ctx context.Context, orderID string) error {
 	db := dbx.GetDB(ctx, r.database)
 
-	delQuery := `
+	_, err := db.ExecContext(ctx, deleteOrderQRCodesSQL(), orderID)
+	return err
+}
+
+// deleteOrderQRCodesSQL : QR de table qui disparaissent avec la note
+// (clôture, suppression) — docs/commande-a-table.md §3. Le QR affiché par la
+// caisse et lié à la note (où qu'elle soit), et les QR non liés des tables de
+// la note (ancienne caisse). Jamais un QR imprimé, ni un QR lié à une autre
+// note, ni un QR sans table (principal, flyers).
+func deleteOrderQRCodesSQL() string {
+	if dbx.ActiveDialect() == dbx.Postgres {
+		return `
+        DELETE FROM qrcodes qr
+        USING orders o
+        WHERE o.order_id = ? AND qr.merchant_id = o.merchant_id
+          AND qr.location_id IS NOT NULL AND NOT qr.printed
+          AND (qr.order_id = o.order_id
+               OR (qr.order_id IS NULL AND qr.location_id IN (
+                   SELECT ol.location_id FROM order_location ol WHERE ol.order_id = o.order_id)))`
+	}
+	return `
         DELETE qr
         FROM qrcodes qr
-        INNER JOIN order_location ol ON qr.location_id = ol.location_id
-        INNER JOIN orders o ON o.order_id = ol.order_id AND o.merchant_id = qr.merchant_id
-        WHERE o.order_id = ?`
-	if dbx.ActiveDialect() == dbx.Postgres {
-		delQuery = `
-        DELETE FROM qrcodes qr
-        USING order_location ol, orders o
-        WHERE qr.location_id = ol.location_id
-          AND o.order_id = ol.order_id AND o.merchant_id = qr.merchant_id
-          AND o.order_id = ?`
-	}
-	_, err := db.ExecContext(ctx, delQuery, orderID)
-	return err
+        INNER JOIN orders o ON o.merchant_id = qr.merchant_id
+        WHERE o.order_id = ?
+          AND qr.location_id IS NOT NULL AND qr.printed = FALSE
+          AND (qr.order_id = o.order_id
+               OR (qr.order_id IS NULL AND qr.location_id IN (
+                   SELECT ol.location_id FROM order_location ol WHERE ol.order_id = o.order_id)))`
 }
 
 // Clear bookings

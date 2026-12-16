@@ -26,6 +26,11 @@ const (
 	// frais d'une réservation refusé (docs/reservation-empreinte.md §19).
 	NotificationTypeBookingGuaranteeFailed = "BOOKING_GUARANTEE_FAILED"
 
+	// NotificationTypeTableCall : appels des tables (serveur, addition)
+	// changés — nouvel appel ou appel éteint ; entity_id = location_id. La
+	// caisse relit GET /locations/calls (docs/commande-a-table.md).
+	NotificationTypeTableCall = "TABLE_CALL"
+
 	// WSEventKioskStatusChanged : envoyé par le POS ou le back-office vers le
 	// hub merchant pour activer/désactiver une borne en temps réel.
 	WSEventKioskStatusChanged = "kiosk_status_changed"

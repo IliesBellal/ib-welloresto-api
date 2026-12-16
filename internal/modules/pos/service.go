@@ -456,6 +456,15 @@ func (s *POSService) UpdateMerchantSettings(ctx context.Context, token string, r
 				}
 				req.Parameters.SnoCourseDelayMinutes = &delay
 			}
+			if req.ScanOrder.AutoAcceptTablePrinted != nil {
+				req.Parameters.AutoAcceptSnoTablePrintedOrders = req.ScanOrder.AutoAcceptTablePrinted
+			}
+			if req.ScanOrder.WaiterCallEnabled != nil {
+				req.Parameters.SnoTableWaiterCallEnabled = req.ScanOrder.WaiterCallEnabled
+			}
+			if req.ScanOrder.BillRequestEnabled != nil {
+				req.Parameters.SnoTableBillRequestEnabled = req.ScanOrder.BillRequestEnabled
+			}
 		}
 
 		if req.Security != nil {
@@ -601,6 +610,10 @@ func (s *POSService) GetMerchantSettings(ctx context.Context, token string) (*mo
 			MaxScheduleDays:    intVal(params.AdvanceOrderDays),
 			EnableRating:       boolVal(params.EnabledRating),
 			CourseDelayMinutes: intVal(params.SnoCourseDelayMinutes),
+			// Colonne NOT NULL DEFAULT true : nil seulement avant la migration 246.
+			AutoAcceptTablePrinted: params.AutoAcceptSnoTablePrintedOrders == nil || *params.AutoAcceptSnoTablePrintedOrders,
+			WaiterCallEnabled:      params.SnoTableWaiterCallEnabled == nil || *params.SnoTableWaiterCallEnabled,
+			BillRequestEnabled:     params.SnoTableBillRequestEnabled == nil || *params.SnoTableBillRequestEnabled,
 		},
 		Security: models.POSSettingsSecurity{
 			POSAutoLockEnabled:      boolVal(params.POSAutoLockEnabled),

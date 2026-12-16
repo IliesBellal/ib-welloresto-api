@@ -1207,53 +1207,66 @@ func (s *OrdersLifeCycleService) createOrder(ctx context.Context, req *models.Re
 	if err != nil {
 		log.Error(err.Error())
 	} else {
-		log.Info("🆕 New order created for merchant " + req.MerchantID + " : " + result.OrderID)
-		// Une commande de plateforme avec produits en rupture n'est pas acceptée
-		// automatiquement : le personnel doit la voir tout de suite, même si l'appelant
-		// avait demandé de ne pas notifier (acceptation automatique).
-		if notify || len(result.UnavailableProducts) > 0 {
-			s.notificationsService.SendNotificationAsync(req.MerchantID, result.OrderID, notification.NotificationTypeOrderUpdate)
-		}
-
-		createdBy := ""
-		if req.Order.CreatedBy != nil {
-			createdBy = *req.Order.CreatedBy
-		}
-		s.checkOrderConsistency(ctx, req.MerchantID, createdBy, result.OrderID, consistencyStageCreate)
-
-		// Réservation de la table : la commande lui est liée et reçoit son
-		// client. Ne doit jamais affecter la création de la commande.
-		s.attachOrderToBooking(ctx, bookingHookStageCreate, req.MerchantID, result.OrderID, orderRequestLocationIDs(req.Order.Locations))
-
-		// Tracking is fire-and-forget and must never affect CreateOrder response flow.
-		if s.upsellTracker != nil && req.UpsellSuggestionID != nil && *req.UpsellSuggestionID != "" {
-			log.Info("upsell tracking dispatched",
-				zap.String("suggestion_id", *req.UpsellSuggestionID),
-				zap.String("order_id", result.OrderID),
-			)
-
-			finalProducts := make([]models.ProductEntry, 0, len(req.Order.Products))
-			for _, p := range req.Order.Products {
-				qty := p.Quantity
-				finalProducts = append(finalProducts, models.ProductEntry{
-					ProductID: p.ProductID,
-					Name:      p.ProductName,
-					Price:     int64(p.Price),
-					Quantity:  &qty,
-				})
-			}
-
-			s.upsellTracker.TrackAsync(
-				ctx,
-				*req.UpsellSuggestionID,
-				req.MerchantID,
-				result.OrderID,
-				finalProducts,
-			)
-		}
+		s.afterOrderCreated(ctx, req, result, notify)
 	}
 
 	return result, err
+}
+
+// afterOrderCreated : suites d'une création réussie (notification, contrôle de
+// cohérence, réservation de la table, suivi de l'upsell), hors transaction.
+func (s *OrdersLifeCycleService) afterOrderCreated(ctx context.Context, req *models.RequestObject, result *models.CreateOrderResult, notify bool) {
+	log := logger.FromContext(ctx)
+	log.Info("🆕 New order created for merchant " + req.MerchantID + " : " + result.OrderID)
+	// Une commande de plateforme avec produits en rupture n'est pas acceptée
+	// automatiquement : le personnel doit la voir tout de suite, même si l'appelant
+	// avait demandé de ne pas notifier (acceptation automatique).
+	if notify || len(result.UnavailableProducts) > 0 {
+		s.notificationsService.SendNotificationAsync(req.MerchantID, result.OrderID, notification.NotificationTypeOrderUpdate)
+	}
+
+	createdBy := ""
+	if req.Order.CreatedBy != nil {
+		createdBy = *req.Order.CreatedBy
+	}
+	s.checkOrderConsistency(ctx, req.MerchantID, createdBy, result.OrderID, consistencyStageCreate)
+
+	// Réservation de la table : la commande lui est liée et reçoit son
+	// client. Ne doit jamais affecter la création de la commande.
+	s.attachOrderToBooking(ctx, bookingHookStageCreate, req.MerchantID, result.OrderID, orderRequestLocationIDs(req.Order.Locations))
+
+	s.trackUpsell(ctx, req, result.OrderID)
+}
+
+// trackUpsell : suivi de la suggestion d'upsell acceptée, au mieux — ne doit
+// jamais affecter la réponse.
+func (s *OrdersLifeCycleService) trackUpsell(ctx context.Context, req *models.RequestObject, orderID string) {
+	if s.upsellTracker == nil || req.UpsellSuggestionID == nil || *req.UpsellSuggestionID == "" {
+		return
+	}
+	logger.FromContext(ctx).Info("upsell tracking dispatched",
+		zap.String("suggestion_id", *req.UpsellSuggestionID),
+		zap.String("order_id", orderID),
+	)
+
+	finalProducts := make([]models.ProductEntry, 0, len(req.Order.Products))
+	for _, p := range req.Order.Products {
+		qty := p.Quantity
+		finalProducts = append(finalProducts, models.ProductEntry{
+			ProductID: p.ProductID,
+			Name:      p.ProductName,
+			Price:     int64(p.Price),
+			Quantity:  &qty,
+		})
+	}
+
+	s.upsellTracker.TrackAsync(
+		ctx,
+		*req.UpsellSuggestionID,
+		req.MerchantID,
+		orderID,
+		finalProducts,
+	)
 }
 
 // This function will add Merchant ID and User ID to the payload

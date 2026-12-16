@@ -41,6 +41,9 @@ type Service struct {
 	upsellService          *upsell.Service
 	availabilities         ScheduleAvailability
 	audience               *audienceGuard
+	// tableCalls : appels des tables (module tableordering), posé par
+	// SetTableCalls ; nil = appels indisponibles.
+	tableCalls TableCalls
 }
 
 // ScheduleAvailability expose les produits masqués par une disponibilité
@@ -189,6 +192,12 @@ func (s *Service) computeGetMerchant(ctx context.Context, qr string) (*MerchantR
 		}, nil
 	}
 
+	// QR de table inutilisable (révoqué, table retirée, note close) : jamais
+	// servi comme le QR principal. Statut d'échec, jamais mis en cache.
+	if tableUnavailable(row) {
+		return &MerchantResponse{Status: StatusTableUnavailable}, nil
+	}
+
 	// Carte masquée par l'établissement : rien n'est servi. Statut d'échec,
 	// donc jamais mis en cache par GetMerchant.
 	if !row.StorefrontEnabled {
@@ -280,6 +289,11 @@ func (s *Service) computeGetMerchant(ctx context.Context, qr string) (*MerchantR
 	resp.Merchant.QRCode.OrderID = row.OrderID
 	resp.Merchant.QRCode.LocationID = row.LocationID
 	resp.Merchant.QRCode.LocationName = row.LocationName
+	if isTableQR(row) && row.LocationID != nil {
+		table := newMerchantTable(row)
+		table.OnlinePayment = tableOnlinePayment(row, suspended)
+		resp.Merchant.Table = table
+	}
 
 	// Données de référencement : un échec ne doit pas bloquer la commande, la
 	// page reste servie sans elles.
@@ -1150,6 +1164,12 @@ func (s *Service) CreateOrderSNO(ctx context.Context, req *models.PricingRequest
 	}
 	if suspended {
 		return models.CreateOrderResult{Status: "merchant_suspended"}, nil
+	}
+
+	// QR de table : la note de la table, sans Stripe
+	// (docs/commande-a-table.md).
+	if isTableQR(merchant) {
+		return s.createTableOrderSNO(ctx, req)
 	}
 
 	// Carte consultable sans compte Stripe (docs/scannorder-carte-sans-stripe.md),

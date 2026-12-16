@@ -96,6 +96,10 @@ type MerchantData struct {
 	// (status.is_open), à combiner côté front.
 	DeliveryOpenNow bool `json:"delivery_open_now"`
 
+	// Table : QR de table (docs/commande-a-table.md) ; absent pour tout autre
+	// QR. Commander à table ne dépend pas de OnlineOrderingEnabled.
+	Table *MerchantTable `json:"table,omitempty"`
+
 	QRCode struct {
 		LocationID     *string `json:"location_id"`
 		LocationName   *string `json:"location_name"`
@@ -104,6 +108,21 @@ type MerchantData struct {
 		LastWaiterCall *int    `json:"last_waiter_call"`
 		OrderID        *string `json:"order_id"`
 	} `json:"qr_code"`
+}
+
+// MerchantTable : table du QR scanné. Printed : QR imprimé (sinon affiché par
+// la caisse, ou ancien QR de table).
+type MerchantTable struct {
+	LocationID string `json:"location_id"`
+	Name       string `json:"name"`
+	Printed    bool   `json:"printed"`
+	// WaiterCall / BillRequest : boutons « Appeler un serveur » et « Demander
+	// l'addition » à afficher (réglages de l'établissement).
+	WaiterCall  bool `json:"waiter_call"`
+	BillRequest bool `json:"bill_request"`
+	// OnlinePayment : l'addition peut se régler en ligne (compte Stripe,
+	// commande en ligne ouverte, abonnement actif).
+	OnlinePayment bool `json:"online_payment"`
 }
 
 // MerchantSEO porte ce dont le front a besoin pour le référencement d'une page

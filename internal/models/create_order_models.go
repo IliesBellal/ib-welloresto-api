@@ -250,6 +250,9 @@ type CreateOrderResult struct {
 	// (Uber Eats, Deliveroo). La commande est créée quand même — le client l'a
 	// payée — mais ne doit pas être acceptée automatiquement.
 	UnavailableProducts []string `json:"unavailable_products,omitempty"`
+	// Appended : commande à table ajoutée à la note déjà ouverte de la table
+	// (docs/commande-a-table.md).
+	Appended bool `json:"appended,omitempty"`
 }
 
 type WRCheckoutSession struct {

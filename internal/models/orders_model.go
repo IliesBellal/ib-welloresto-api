@@ -199,6 +199,9 @@ type Location struct {
 	OpenOrderID   *string          `json:"open_order_id,omitempty"`
 	OpenOrderNum  *string          `json:"open_order_num,omitempty"`  // numéro affiché (orders.order_num) ; OpenOrderID = identifiant technique
 	OrderOpenedAt *string          `json:"order_opened_at,omitempty"` // ISO 8601 UTC, nil si pas de commande ouverte
+	// OpenOrderPaid : la commande ouverte est entièrement réglée (paiements actifs
+	// ≥ prix) ; le personnel la clôt (badge « Payée » du plan de salle).
+	OpenOrderPaid bool `json:"open_order_paid,omitempty"`
 	Available     bool             `json:"available,omitempty"`
 	Bookings      []Booking        `json:"bookings"`
 	Booking       *LocationBooking `json:"booking,omitempty"`

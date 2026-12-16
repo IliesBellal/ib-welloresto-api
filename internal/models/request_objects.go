@@ -292,6 +292,27 @@ type MerchantRow struct {
 	FixedFees                   *int
 	AccountID                   *string
 
+	// Commande à table (docs/commande-a-table.md, migration 246).
+	// QRLocationID : qrcodes.location_id brut — non nil = QR de table, même
+	// si la table a disparu (LocationID est alors nil). LocationID est la
+	// table actuelle de la note pour un QR affiché par la caisse.
+	QRLocationID *string
+	// QRPrinted : QR imprimé (permanent) ; QRDeleted : révoqué.
+	QRPrinted bool
+	QRDeleted bool
+	// QROrderID : note d'un QR affiché par la caisse ; QROrderOpen : encore
+	// ouverte.
+	QROrderID   *string
+	QROrderOpen bool
+	// LocationEnabled : table toujours au plan de salle.
+	LocationEnabled bool
+	// TablePrintedAutoAccept : merchant_parameters.auto_accept_sno_table_printed_orders.
+	TablePrintedAutoAccept bool
+	// TableWaiterCallEnabled / TableBillRequestEnabled : boutons « serveur » et
+	// « addition » du téléphone de la table (merchant_parameters.sno_table_*).
+	TableWaiterCallEnabled  bool
+	TableBillRequestEnabled bool
+
 	// Activated : commande en ligne ouverte (scannorder_settings.activated —
 	// posé par le webhook Stripe à la validation du compte, puis commutateur
 	// back-office / POS). Ne dit rien de l'affichage de la carte.
@@ -718,6 +739,11 @@ type MerchantParametersSettings struct {
 	AutoAcceptSnoDeliveryOrders       *bool   `json:"auto_accept_sno_delivery_orders,omitempty"`
 	AutoAcceptSnoTakeAwayOrders       *bool   `json:"auto_accept_sno_take_away_orders,omitempty"`
 	SnoCourseDelayMinutes             *int    `json:"sno_course_delay_minutes,omitempty"` // suites Scan&Order sur place, 0 = manuel
+	// Commande à table : création d'une note par un QR imprimé acceptée
+	// d'office (docs/commande-a-table.md D6).
+	AutoAcceptSnoTablePrintedOrders *bool `json:"auto_accept_sno_table_printed_orders,omitempty"`
+	SnoTableWaiterCallEnabled       *bool `json:"sno_table_waiter_call_enabled,omitempty"`
+	SnoTableBillRequestEnabled      *bool `json:"sno_table_bill_request_enabled,omitempty"`
 	WarningNewOrderNotPaid            *bool   `json:"warning_new_order_not_paid,omitempty"`
 	EnableAdvanceOrders               *bool   `json:"enable_advance_orders,omitempty"`
 	AdvanceOrderDays                  *int    `json:"advance_order_days,omitempty"`
@@ -928,6 +954,13 @@ type POSSettingsScanOrder struct {
 	// CourseDelayMinutes : suites des commandes sur place, délai d'envoi
 	// automatique des suites suivantes (0 = réclamées depuis la caisse).
 	CourseDelayMinutes int `json:"course_delay_minutes"`
+	// AutoAcceptTablePrinted : commande à table, note créée par un QR imprimé
+	// acceptée d'office (vrai par défaut) ; faux = « à accepter ».
+	AutoAcceptTablePrinted bool `json:"auto_accept_table_printed"`
+	// WaiterCallEnabled / BillRequestEnabled : boutons « Appeler un serveur » et
+	// « Demander l'addition » sur le téléphone de la table (vrai par défaut).
+	WaiterCallEnabled  bool `json:"waiter_call_enabled"`
+	BillRequestEnabled bool `json:"bill_request_enabled"`
 }
 
 type POSSettingsScanOrderPatch struct {
@@ -940,6 +973,9 @@ type POSSettingsScanOrderPatch struct {
 	MaxScheduleDays    *int  `json:"max_schedule_days,omitempty"`
 	EnableRating       *bool `json:"enable_rating,omitempty"`
 	CourseDelayMinutes *int  `json:"course_delay_minutes,omitempty"`
+	AutoAcceptTablePrinted *bool `json:"auto_accept_table_printed,omitempty"`
+	WaiterCallEnabled      *bool `json:"waiter_call_enabled,omitempty"`
+	BillRequestEnabled     *bool `json:"bill_request_enabled,omitempty"`
 }
 
 type POSSettingsSecurity struct {

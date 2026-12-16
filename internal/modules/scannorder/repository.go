@@ -84,7 +84,15 @@ func (r *Repository) GetMerchantByQR(ctx context.Context, qr string) (*models.Me
            snos.take_away_enabled, snos.take_away_available,
            snos.delivery_enabled, snos.delivery_available,
 		   snos.in_enabled, snos.in_available, mp.enable_advance_orders,
-		   snos.activated, snos.storefront_enabled
+		   snos.activated, snos.storefront_enabled,
+
+		   CAST(qr.location_id AS TEXT), qr.printed, qr.deleted, CAST(qr.order_id AS TEXT),
+		   qr.order_id IS NOT NULL AND EXISTS (
+		       SELECT 1 FROM orders qo
+		       WHERE qo.order_id = qr.order_id
+		         AND qo.state NOT IN ('DELETED','DONE','CANCELED','CLOSED')),
+		   COALESCE(l.enabled, false), mp.auto_accept_sno_table_printed_orders,
+		   mp.sno_table_waiter_call_enabled, mp.sno_table_bill_request_enabled
 
     FROM   qrcodes qr
           INNER JOIN merchant m on %[1]s = qr.merchant_id
@@ -92,7 +100,11 @@ func (r *Repository) GetMerchantByQR(ctx context.Context, qr string) (*models.Me
           INNER JOIN scannorder_settings snos on snos.merchant_id = %[1]s
           INNER JOIN merchant_parameters mp on mp.merchant_id = %[1]s
           LEFT JOIN bookings_settings bs on bs.merchant_id = %[1]s
-          LEFT JOIN locations l on l.location_id = qr.location_id
+          -- QR affiché par la caisse : la table actuelle de sa note (changement
+          -- de table), sinon la table du QR (docs/commande-a-table.md §3).
+          LEFT JOIN locations l on l.location_id = COALESCE(
+              (SELECT MIN(qol.location_id) FROM order_location qol WHERE qr.order_id IS NOT NULL AND qol.order_id = qr.order_id),
+              qr.location_id)
           LEFT JOIN (SELECT o.order_id, ol.location_id FROM orders o INNER JOIN order_location ol on ol.order_id = o.order_id WHERE o.state = 'OPEN') o on o.location_id = l.location_id
     WHERE qr.code = ?`, snoMerchantJoinCast(), snoActiveExtraPrepMinutes())
 
@@ -108,6 +120,10 @@ func (r *Repository) GetMerchantByQR(ctx context.Context, qr string) (*models.Me
 		&row.DeliveryEnabled, &row.DeliveryAvailable,
 		&row.InEnabled, &row.InAvailable, &row.EnableAdvanceOrders,
 		&row.Activated, &row.StorefrontEnabled,
+		&row.QRLocationID, &row.QRPrinted, &row.QRDeleted, &row.QROrderID,
+		&row.QROrderOpen,
+		&row.LocationEnabled, &row.TablePrintedAutoAccept,
+		&row.TableWaiterCallEnabled, &row.TableBillRequestEnabled,
 	)
 	if err != nil {
 		return nil, err

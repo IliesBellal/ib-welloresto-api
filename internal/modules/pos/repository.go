@@ -1346,6 +1346,18 @@ func (r *POSRepository) UpdateMerchantParameters(ctx context.Context, merchantID
 		updates = append(updates, "sno_course_delay_minutes = ?")
 		args = append(args, *req.SnoCourseDelayMinutes)
 	}
+	if req.AutoAcceptSnoTablePrintedOrders != nil {
+		updates = append(updates, "auto_accept_sno_table_printed_orders = ?")
+		args = append(args, *req.AutoAcceptSnoTablePrintedOrders)
+	}
+	if req.SnoTableWaiterCallEnabled != nil {
+		updates = append(updates, "sno_table_waiter_call_enabled = ?")
+		args = append(args, *req.SnoTableWaiterCallEnabled)
+	}
+	if req.SnoTableBillRequestEnabled != nil {
+		updates = append(updates, "sno_table_bill_request_enabled = ?")
+		args = append(args, *req.SnoTableBillRequestEnabled)
+	}
 	if req.WarningNewOrderNotPaid != nil {
 		updates = append(updates, "warning_new_order_not_paid = ?")
 		args = append(args, *req.WarningNewOrderNotPaid)
@@ -1511,7 +1523,8 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		       enabled_rating, currency, is_open, primary_color, text_color_on_primary_color,
 		       zoning_type, radial_cone_count, radial_zone_ranges, grid_cell_size_km,
 		       grid_origin_lat, grid_origin_lng, cardinal_cone_count, cardinal_zone_ranges,
-		       sno_course_delay_minutes
+		       sno_course_delay_minutes, auto_accept_sno_table_printed_orders,
+		       sno_table_waiter_call_enabled, sno_table_bill_request_enabled
 		FROM merchant_parameters
 		WHERE merchant_id = ?
 	`
@@ -1568,6 +1581,9 @@ func (r *POSRepository) GetMerchantSettings(ctx context.Context, merchantID stri
 		&params.CardinalConeCount,
 		&params.CardinalZoneRanges,
 		&params.SnoCourseDelayMinutes,
+		&params.AutoAcceptSnoTablePrintedOrders,
+		&params.SnoTableWaiterCallEnabled,
+		&params.SnoTableBillRequestEnabled,
 	)
 	if err != nil {
 		log.Error(fmt.Sprintf("Error fetching merchant parameters for ID %s: %v", merchantID, err))

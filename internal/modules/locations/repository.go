@@ -45,10 +45,12 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 			l.location_order, l.floor_id, l.shape, l.current_x, l.current_y,
 			l.current_width, l.current_height, l.angle, ol.order_id,
 			CASE WHEN ol.order_id IS NULL THEN '1' ELSE '0' END as available,
-			l.attributes, ol.order_opened_at, ol.order_num
+			l.attributes, ol.order_opened_at, ol.order_num, ol.order_paid
 		FROM locations l
 		LEFT JOIN (
-			SELECT DISTINCT ol.location_id, ol.order_id, o.creation_date AS order_opened_at, o.order_num
+			SELECT DISTINCT ol.location_id, ol.order_id, o.creation_date AS order_opened_at, o.order_num,
+				(o.price > 0 AND COALESCE((SELECT SUM(p.amount) FROM payments p
+					WHERE p.order_id = o.order_id AND p.enabled = TRUE), 0) >= o.price) AS order_paid
 			FROM order_location ol
 			INNER JOIN orders o ON o.order_id = ol.order_id
 			WHERE o.state NOT IN ('DELETED','DONE','CANCELED','CLOSED')
@@ -67,13 +69,15 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 		var l models.Location
 		var attrRaw []byte
 		var orderOpenedAt sql.NullTime
+		var orderPaid sql.NullBool
 		if err := rowsLoc.Scan(
 			&l.LocationID, &l.LocationName, &l.LocationDesc, &l.Seats, &l.Order, &l.FloorID,
 			&l.Shape, &l.X, &l.Y, &l.W, &l.H, &l.Angle, &l.OpenOrderID, &l.Available,
-			&attrRaw, &orderOpenedAt, &l.OpenOrderNum,
+			&attrRaw, &orderOpenedAt, &l.OpenOrderNum, &orderPaid,
 		); err != nil {
 			return nil, err
 		}
+		l.OpenOrderPaid = orderPaid.Valid && orderPaid.Bool
 		if attrRaw != nil {
 			var attrs models.TableAttributes
 			if err := json.Unmarshal(attrRaw, &attrs); err == nil {
