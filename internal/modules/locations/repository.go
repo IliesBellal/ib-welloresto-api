@@ -45,10 +45,10 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 			l.location_order, l.floor_id, l.shape, l.current_x, l.current_y,
 			l.current_width, l.current_height, l.angle, ol.order_id,
 			CASE WHEN ol.order_id IS NULL THEN '1' ELSE '0' END as available,
-			l.attributes, ol.order_opened_at
+			l.attributes, ol.order_opened_at, ol.order_num
 		FROM locations l
 		LEFT JOIN (
-			SELECT DISTINCT ol.location_id, ol.order_id, o.creation_date AS order_opened_at
+			SELECT DISTINCT ol.location_id, ol.order_id, o.creation_date AS order_opened_at, o.order_num
 			FROM order_location ol
 			INNER JOIN orders o ON o.order_id = ol.order_id
 			WHERE o.state NOT IN ('DELETED','DONE','CANCELED','CLOSED')
@@ -70,7 +70,7 @@ func (r *LocationsRepository) GetLocations(ctx context.Context, merchantID strin
 		if err := rowsLoc.Scan(
 			&l.LocationID, &l.LocationName, &l.LocationDesc, &l.Seats, &l.Order, &l.FloorID,
 			&l.Shape, &l.X, &l.Y, &l.W, &l.H, &l.Angle, &l.OpenOrderID, &l.Available,
-			&attrRaw, &orderOpenedAt,
+			&attrRaw, &orderOpenedAt, &l.OpenOrderNum,
 		); err != nil {
 			return nil, err
 		}

@@ -197,6 +197,7 @@ type Location struct {
 	H             float64          `json:"height,omitempty"`
 	Angle         float64          `json:"angle,omitempty"`
 	OpenOrderID   *string          `json:"open_order_id,omitempty"`
+	OpenOrderNum  *string          `json:"open_order_num,omitempty"`  // numéro affiché (orders.order_num) ; OpenOrderID = identifiant technique
 	OrderOpenedAt *string          `json:"order_opened_at,omitempty"` // ISO 8601 UTC, nil si pas de commande ouverte
 	Available     bool             `json:"available,omitempty"`
 	Bookings      []Booking        `json:"bookings"`
