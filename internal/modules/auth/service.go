@@ -532,6 +532,7 @@ func buildLoginResponse(user *UserLoginRow, merchants []MerchantRow) *LoginRespo
 			Stock:      user.StockEnabled,
 			HR:         user.HrManagement,
 			ScanNOrder: user.ScanNOrderEnabled,
+			FloorPlan:  user.HasFloorPlan,
 		},
 		OrderTypes: LoginCapabilityOrderTypesResponse{
 			OnSite:   user.ManageOnSite,

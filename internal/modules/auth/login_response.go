@@ -150,6 +150,7 @@ type LoginCapabilityModulesResponse struct {
 	Stock      bool `json:"stock"`
 	HR         bool `json:"hr"`
 	ScanNOrder bool `json:"scannorder"`
+	FloorPlan  bool `json:"floor_plan"`
 }
 
 type LoginCapabilityOrderTypesResponse struct {

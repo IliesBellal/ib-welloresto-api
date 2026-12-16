@@ -289,6 +289,11 @@ type UserLoginRow struct {
 	// attachStripeAccount).
 	StripeConnected bool
 
+	// HasFloorPlan : l'établissement a au moins une table active posée sur un
+	// étage actif, donc un plan de salle à afficher (lecture séparée, cf.
+	// attachFloorPlan).
+	HasFloorPlan bool
+
 	// Subscription / Package
 	ScanNOrderReady   bool
 	StockManagement   int

@@ -481,7 +481,29 @@ func (r *AuthRepository) attachSessionExtras(ctx context.Context, data *UserLogi
 		return err
 	}
 	r.attachStripeAccount(ctx, data)
+	r.attachFloorPlan(ctx, data)
 	return nil
+}
+
+// attachFloorPlan renseigne HasFloorPlan : au moins une table active sur un
+// étage actif de l'établissement (le bouton « Plan de salle » de la caisse).
+// Au mieux, comme attachStripeAccount : un échec de lecture ne bloque pas la
+// connexion, il masque seulement le bouton.
+func (r *AuthRepository) attachFloorPlan(ctx context.Context, data *UserLoginRow) {
+	if data == nil || data.MerchantID == "" {
+		return
+	}
+	db := dbx.GetDB(ctx, r.database)
+	if err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM locations l
+			INNER JOIN floors f ON f.id = l.floor_id AND f.merchant_id = l.merchant_id
+			WHERE l.merchant_id = ? AND l.enabled IS TRUE AND f.enabled IS TRUE
+		)`, data.MerchantID).Scan(&data.HasFloorPlan); err != nil {
+		data.HasFloorPlan = false
+		logger.FromContext(ctx).Warn("auth: floor plan lookup failed: " + err.Error())
+	}
 }
 
 // attachStripeAccount renseigne StripeConnected : l'établissement a un compte

@@ -77,3 +77,14 @@ func TestBuildLoginResponse_PrintMerchantCashReport_AlwaysTrue(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildLoginResponse_FloorPlan : capabilities.modules.floor_plan reprend
+// UserLoginRow.HasFloorPlan (le bouton « Plan de salle » de la caisse).
+func TestBuildLoginResponse_FloorPlan(t *testing.T) {
+	for _, has := range []bool{false, true} {
+		resp := buildLoginResponse(&UserLoginRow{HasFloorPlan: has}, nil)
+		if resp.Capabilities == nil || resp.Capabilities.Modules.FloorPlan != has {
+			t.Fatalf("capabilities.modules.floor_plan = %v, want %v", resp.Capabilities.Modules.FloorPlan, has)
+		}
+	}
+}
