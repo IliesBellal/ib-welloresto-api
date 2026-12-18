@@ -46,6 +46,7 @@ func (r *CustomersRepository) UpdateOrCreateCustomer(ctx context.Context, c *mod
 		"customer_first_name":                   true,
 		"customer_last_name":                    true,
 		"customer_brand":                        true,
+		"customer_brand_id":                     true,
 		"customer_tel":                          true,
 		"customer_address":                      true,
 		"customer_email":                        true,
@@ -157,6 +158,41 @@ func (r *CustomersRepository) UpdateOrCreateCustomer(ctx context.Context, c *mod
 	return helpers.Int64ToStringPtr(id), nil
 }
 
+// FindCustomerIDByBrandID retrouve la fiche d'un client de plateforme (Uber Eats) qui
+// a déjà commandé chez cet établissement, par l'identifiant que la plateforme lui
+// donne (eater.id). Les données d'Uber sont anonymisées (prénom + initiale, numéro
+// temporaire) : cet identifiant est le seul moyen fiable de reconnaître un client.
+//
+// Le client d'un établissement ne se confond jamais avec celui d'un autre : la
+// recherche est bornée au merchant_id. Une fiche désactivée (fusionnée dans une
+// autre, ou supprimée) n'est jamais renvoyée : on prend la plus ancienne fiche
+// active. Renvoie (nil, nil) quand aucune fiche ne correspond.
+func (r *CustomersRepository) FindCustomerIDByBrandID(ctx context.Context, merchantID, brand, brandCustomerID string) (*string, error) {
+	if merchantID == "" || brand == "" || brandCustomerID == "" {
+		return nil, nil
+	}
+	db := dbx.GetDB(ctx, r.database)
+
+	var id int64
+	err := db.QueryRowContext(ctx, `
+		SELECT customer_id
+		FROM customer
+		WHERE merchant_id = ?
+		  AND customer_brand = ?
+		  AND customer_brand_id = ?
+		  AND enabled = TRUE
+		ORDER BY customer_id ASC
+		LIMIT 1
+	`, merchantID, brand, brandCustomerID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return helpers.Int64ToStringPtr(id), nil
+}
+
 func extractFieldValue(c *models.Customer, field string) interface{} {
 
 	switch field {
@@ -245,6 +281,8 @@ func extractFieldValue(c *models.Customer, field string) interface{} {
 func getStringField(c *models.Customer, name string) *string {
 
 	switch name {
+	case "customer_brand_id":
+		return c.CustomerBrandID
 	case "customer_address":
 		return c.CustomerAddress
 	case "customer_email":

@@ -39,6 +39,18 @@
 // Idempotent: a merged group's losers are enabled=false, so they never
 // match the duplicate-finding query again on a re-run.
 //
+// Two ways to find the groups (--by):
+//
+//   - tel (default): same merchant + same customer_tel — the original use.
+//   - brand-id: same merchant + same Uber Eats eater.id (customer_brand_id).
+//     Uber sends no usable phone (a temporary number + code), so these customers
+//     were never grouped by tel: until the order import started reusing the
+//     customer, every Uber Eats order created its own record. In this mode the
+//     canonical (oldest) record also takes the contact details of the NEWEST one
+//     (temporary phone + code, address, name): Uber's temporary numbers expire.
+//     Run cmd/backfill_uber_eater_ids first (it fills customer_brand_id on the
+//     old records). See docs/ubereats-clients.md.
+//
 // Deliberately not using internal/config.Load()/internal/database: same
 // posture as cmd/backfill_customer_stats — a standalone, DB-only
 // maintenance tool that must not require GOOGLE_API_KEY, R2_PRIVATE_BUCKET,
@@ -52,6 +64,9 @@
 //
 //	# Restrict to one merchant while validating the report:
 //	POSTGRES_URL="postgres://..." go run ./cmd/merge_duplicate_customers --merchant=226
+//
+//	# Uber Eats customers (grouped by eater.id instead of phone):
+//	POSTGRES_URL="postgres://..." go run ./cmd/merge_duplicate_customers --by=brand-id
 //
 //	# Apply for real:
 //	POSTGRES_URL="postgres://..." go run ./cmd/merge_duplicate_customers --apply
@@ -76,7 +91,11 @@ import (
 func main() {
 	apply := flag.Bool("apply", false, "actually write changes (default: dry-run — writes happen in a transaction that is rolled back)")
 	merchantFilter := flag.String("merchant", "", "restrict to one merchant_id (default: all merchants)")
+	by := flag.String("by", byTel, "how duplicates are found: \"tel\" (same phone) or \"brand-id\" (same Uber Eats eater.id)")
 	flag.Parse()
+	if *by != byTel && *by != byBrandID {
+		log.Fatalf("--by must be %q or %q, got %q", byTel, byBrandID, *by)
+	}
 
 	url := os.Getenv("POSTGRES_URL")
 	if url == "" {
@@ -101,13 +120,13 @@ func main() {
 	if *apply {
 		mode = "APPLY (writing changes for real)"
 	}
-	fmt.Printf("merge_duplicate_customers — database %q — %s\n", dbName, mode)
+	fmt.Printf("merge_duplicate_customers — database %q — by %s — %s\n", dbName, *by, mode)
 	if *merchantFilter != "" {
 		fmt.Printf("restricted to merchant_id=%s\n", *merchantFilter)
 	}
 	fmt.Println()
 
-	groups, err := findDuplicateGroups(ctx, db, *merchantFilter)
+	groups, err := findDuplicateGroups(ctx, db, *merchantFilter, *by)
 	if err != nil {
 		log.Fatalf("find duplicate groups: %v", err)
 	}
@@ -125,7 +144,7 @@ func main() {
 	for _, g := range groups {
 		rep, err := mergeOneGroup(ctx, db, g, *apply)
 		if err != nil {
-			log.Fatalf("merge group merchant=%s tel=%s ids=%v: %v", g.merchantID, g.tel, g.ids, err)
+			log.Fatalf("merge group merchant=%s key=%s ids=%v: %v", g.merchantID, g.key, g.ids, err)
 		}
 		printReport(rep)
 		totalGroups++
@@ -152,13 +171,23 @@ func main() {
 
 // --- discovery -------------------------------------------------------
 
+const (
+	byTel     = "tel"
+	byBrandID = "brand-id"
+
+	// uberEatsBrand : valeur de customer.customer_brand des clients Uber Eats
+	// (models.BrandUberEats — recopiée, cet outil n'importe pas le code applicatif).
+	uberEatsBrand = "UBER_EATS"
+)
+
 type group struct {
 	merchantID string
-	tel        string
+	key        string  // the phone (--by=tel) or the eater.id (--by=brand-id) shared by every record
+	byBrandID  bool    // true: the canonical record also takes the newest record's contact details
 	ids        []int64 // ordered oldest-first (creation_date ASC, customer_id ASC) — ids[0] is canonical
 }
 
-func findDuplicateGroups(ctx context.Context, db *sql.DB, merchantFilter string) ([]group, error) {
+func findDuplicateGroups(ctx context.Context, db *sql.DB, merchantFilter, by string) ([]group, error) {
 	// string_agg(...)::text rather than array_agg: database/sql's generic
 	// Scan doesn't support Postgres arrays without pgtype — a comma-joined
 	// string, split in Go, avoids pulling in that dependency for one query.
@@ -172,7 +201,24 @@ func findDuplicateGroups(ctx context.Context, db *sql.DB, merchantFilter string)
 		HAVING COUNT(*) > 1
 		ORDER BY merchant_id, customer_tel
 	`
-	rows, err := db.QueryContext(ctx, query, merchantFilter)
+	args := []any{merchantFilter}
+	if by == byBrandID {
+		// Same merchant, same platform, same platform customer id. A customer of one
+		// restaurant is never merged with another restaurant's.
+		query = `
+			SELECT merchant_id, customer_brand_id,
+			       string_agg(customer_id::text, ',' ORDER BY creation_date ASC, customer_id ASC) AS ids
+			FROM customer
+			WHERE enabled = true AND customer_brand = $2
+			  AND customer_brand_id IS NOT NULL AND customer_brand_id <> ''
+			  AND ($1 = '' OR merchant_id = $1)
+			GROUP BY merchant_id, customer_brand_id
+			HAVING COUNT(*) > 1
+			ORDER BY merchant_id, customer_brand_id
+		`
+		args = append(args, uberEatsBrand)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -180,9 +226,9 @@ func findDuplicateGroups(ctx context.Context, db *sql.DB, merchantFilter string)
 
 	var out []group
 	for rows.Next() {
-		var g group
+		g := group{byBrandID: by == byBrandID}
 		var idsCSV string
-		if err := rows.Scan(&g.merchantID, &g.tel, &idsCSV); err != nil {
+		if err := rows.Scan(&g.merchantID, &g.key, &idsCSV); err != nil {
 			return nil, err
 		}
 		for _, part := range strings.Split(idsCSV, ",") {
@@ -201,7 +247,7 @@ func findDuplicateGroups(ctx context.Context, db *sql.DB, merchantFilter string)
 
 type mergeReport struct {
 	merchantID     string
-	tel            string
+	key            string
 	canonicalID    int64
 	loserIDs       []int64
 	nbOrdersBefore map[int64]int64
@@ -240,7 +286,7 @@ func mergeOneGroup(ctx context.Context, db *sql.DB, g group, apply bool) (*merge
 
 	rep := &mergeReport{
 		merchantID:  g.merchantID,
-		tel:         g.tel,
+		key:         g.key,
 		canonicalID: canonical,
 		loserIDs:    losers,
 	}
@@ -398,6 +444,29 @@ func mergeOneGroup(ctx context.Context, db *sql.DB, g group, apply bool) (*merge
 		rep.rewardsAdded += int(pr.rewardsAdded)
 		rep.rewardsOverIssued += int(pr.rewardsOverIssued)
 		rep.ledgerRowsBackfilled += int(pr.ledgerBackfilled)
+	}
+
+	// --- 6b. platform customers: the canonical (oldest) record takes the contact
+	// details of the newest one — Uber's temporary phone number and its code expire,
+	// so the most recent order carries the only number that still works. A value the
+	// newest record doesn't have never overwrites the canonical one. ---
+	if g.byBrandID {
+		newest := g.ids[len(g.ids)-1]
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE customer c SET
+				customer_name                 = COALESCE(NULLIF(n.customer_name, ''), c.customer_name),
+				customer_first_name           = COALESCE(NULLIF(n.customer_first_name, ''), c.customer_first_name),
+				customer_last_name            = COALESCE(NULLIF(n.customer_last_name, ''), c.customer_last_name),
+				customer_temporary_phone      = COALESCE(NULLIF(n.customer_temporary_phone, ''), c.customer_temporary_phone),
+				customer_temporary_phone_code = COALESCE(NULLIF(n.customer_temporary_phone_code, ''), c.customer_temporary_phone_code),
+				customer_address              = COALESCE(NULLIF(n.customer_address, ''), c.customer_address),
+				customer_lat                  = COALESCE(n.customer_lat, c.customer_lat),
+				customer_lng                  = COALESCE(n.customer_lng, c.customer_lng)
+			FROM customer n
+			WHERE c.customer_id = $1 AND n.customer_id = $2
+		`, canonical, newest); err != nil {
+			return nil, fmt.Errorf("take newest contact details: %w", err)
+		}
 	}
 
 	// --- 7. soft-delete the losers ---
@@ -720,7 +789,7 @@ func stringSliceParam(ids []string) []string { return ids }
 // --- reporting ---
 
 func printReport(r *mergeReport) {
-	fmt.Printf("merchant=%s tel=%s canonical=%d losers=%v\n", r.merchantID, r.tel, r.canonicalID, r.loserIDs)
+	fmt.Printf("merchant=%s key=%s canonical=%d losers=%v\n", r.merchantID, r.key, r.canonicalID, r.loserIDs)
 	var nbBefore, spentBefore int64
 	for _, id := range append([]int64{r.canonicalID}, r.loserIDs...) {
 		nbBefore += r.nbOrdersBefore[id]

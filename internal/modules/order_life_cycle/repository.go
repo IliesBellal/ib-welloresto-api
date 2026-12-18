@@ -1720,6 +1720,17 @@ func (r *OrdersLifeCycleRepository) upsertCustomer(ctx context.Context, req *mod
 	}
 	cust.AdvertisingConsent = orderAdvertisingConsent(req.Order.Customer, *cust.CustomerBrand)
 
+	// Client de plateforme (Uber Eats) : l'identifiant que la plateforme lui donne est
+	// écrit sur la fiche, et sert à la retrouver quand il recommande — sans cela chaque
+	// commande créait une nouvelle fiche (nom réduit au prénom et à l'initiale, numéro
+	// temporaire), donc ni historique ni suivi de fidélité possible.
+	if id := req.Order.Customer.BrandCustomerID; id != nil && *id != "" && models.IsMarketplaceBrand(*cust.CustomerBrand) {
+		cust.CustomerBrandID = id
+		if cust.CustomerID == nil {
+			cust.CustomerID = r.findExistingBrandCustomer(ctx, req.MerchantID, *cust.CustomerBrand, *id)
+		}
+	}
+
 	// A6b : acquisition_source n'est capté qu'à la création — seulement
 	// lorsque CustomerID est absent, ce qui fait passer UpdateOrCreateCustomer
 	// dans sa branche INSERT (elle exclut de toute façon cette colonne de sa
@@ -1738,6 +1749,27 @@ func (r *OrdersLifeCycleRepository) upsertCustomer(ctx context.Context, req *mod
 	}
 	r.refreshCustomerZone(ctx, req, *newIDStr)
 	return newIDStr, nil
+}
+
+// findExistingBrandCustomer renvoie la fiche déjà enregistrée pour ce client de
+// plateforme chez cet établissement, ou nil. Jamais bloquant : une erreur de
+// recherche est journalisée et la commande crée une nouvelle fiche, comme avant —
+// un doublon se fusionne ensuite (cmd/merge_duplicate_customers --by=brand-id), une
+// commande payée perdue non. Point de sauvegarde pour que la transaction reste
+// utilisable après une erreur.
+func (r *OrdersLifeCycleRepository) findExistingBrandCustomer(ctx context.Context, merchantID, brand, brandCustomerID string) *string {
+	var found *string
+	err := dbutils.Isolated(dbutils.WithSavepoints(ctx), func() error {
+		var findErr error
+		found, findErr = r.custoRepo.FindCustomerIDByBrandID(ctx, merchantID, brand, brandCustomerID)
+		return findErr
+	})
+	if err != nil {
+		logger.FromContext(ctx).Warn("platform customer lookup failed, a new customer record will be created",
+			zap.String("merchant_id", merchantID), zap.String("brand", brand), zap.Error(err))
+		return nil
+	}
+	return found
 }
 
 // refreshCustomerZone recalcule la zone de livraison du client (customer_zone_code)
@@ -1831,6 +1863,23 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 		return models.ErrCartEmpty
 	}
 
+	// Avant toute lecture des order_item_id (récompenses, lignes retirées,
+	// upsert) : une ligne en double devient une ligne nouvelle.
+	if dups := detachDuplicateOrderItemIDs(req.Order.Products); len(dups) > 0 {
+		log.Warn("update with duplicated order_item_id: extra lines inserted as new lines",
+			zap.String("order_id", *req.Order.OrderID), zap.Strings("order_item_ids", dups))
+		userID := ""
+		if req.Order.CreatedBy != nil {
+			userID = *req.Order.CreatedBy
+		}
+		diagnostics.Record(ctx, diagnostics.Event{
+			Kind: DiagnosticOrderDuplicateLineID, Severity: diagnostics.SeverityWarn,
+			MerchantID: req.MerchantID, UserID: userID,
+			SubjectType: "order", SubjectID: *req.Order.OrderID,
+			Data: map[string]any{"order_item_ids": dups, "lines": len(req.Order.Products)},
+		})
+	}
+
 	customerID := requestCustomerID(req)
 	if customerID == "" {
 		var err error
@@ -1864,6 +1913,9 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 		withoutsArgs  []interface{}
 		configsArgs   []interface{}
 		customersArgs []interface{}
+		// Options dont le prix nul a été remplacé par celui du catalogue
+		// (mesure de H4, voir recordDefaultedOptionPrices).
+		defaultedPrices []defaultedOptionPrice
 	)
 
 	// 3. Traitement des produits (boucle principale)
@@ -2041,6 +2093,9 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 				for _, opt := range attr.Options {
 					costPriceUnit, costPriceReason := freezeOptionCost(lineOptionCosts, opt.ID, opt.Quantity)
 					extraPrice := freezeOptionPrice(lineOptionCosts, req.Order.Brand, opt.ID, opt.ExtraPrice)
+					if d, ok := optionPriceDefaulted(lineOptionCosts, req.Order.Brand, opt.ID, opt.ExtraPrice); ok {
+						defaultedPrices = append(defaultedPrices, d)
+					}
 					configsArgs = append(configsArgs, p.OrderItemID, attr.ID, opt.ID, opt.Quantity, costPriceUnit, costPriceReason, extraPrice)
 				}
 			}
@@ -2051,6 +2106,8 @@ func (r *OrdersLifeCycleRepository) UpdateOrder(ctx context.Context, req *models
 		// 	customersArgs = append(customersArgs, c.UserCode, p.OrderItemID, c.Quantity)
 		// }
 	}
+
+	recordDefaultedOptionPrices(ctx, req, consistencyStageUpdate, defaultedPrices)
 
 	// 4. Batch Inserts des sous-éléments
 	//
@@ -2252,6 +2309,43 @@ func (r *OrdersLifeCycleRepository) orderCustomerID(ctx context.Context, merchan
 //
 // Note : si le payload ne contient AUCUN item existant (mise à jour ne conservant aucun
 // ancien produit), on supprime tous les anciens items.
+// detachDuplicateOrderItemIDs : deux lignes d'une modification qui portent le
+// même order_item_id faisaient deux upserts sur la même ligne, le second
+// écrasant le premier (quantité, prix), et les suppléments et options des deux
+// allaient sur la ligne restante. Le total envoyé, lui, comptait les deux :
+// commandes 42912 (2 pizzas dont une avec supplément, une seule enregistrée)
+// et 45696 (5 menus, un seul enregistré), H2 de docs/DIAGNOSTIC_EVENTS.md.
+// La caisse produisait ces doublons en modifiant une unité d'une ligne de
+// quantité > 1, ou quand le tarif séparait une ligne déjà enregistrée
+// (promotion partielle, récompense).
+//
+// La première occurrence garde la ligne ; les suivantes perdent leur
+// identifiant et sont insérées comme lignes nouvelles. Rien n'est refusé : les
+// caisses pas encore mises à jour continuent d'envoyer ces doublons.
+// Renvoie les identifiants trouvés en double (une fois chacun).
+func detachDuplicateOrderItemIDs(products []models.OrderProductPayload) []string {
+	seen := make(map[string]bool, len(products))
+	reported := map[string]bool{}
+	var dups []string
+	for i := range products {
+		p := &products[i]
+		if p.OrderItemID == nil || strings.TrimSpace(*p.OrderItemID) == "" {
+			continue
+		}
+		id := strings.TrimSpace(*p.OrderItemID)
+		if !seen[id] {
+			seen[id] = true
+			continue
+		}
+		p.OrderItemID = nil
+		if !reported[id] {
+			reported[id] = true
+			dups = append(dups, id)
+		}
+	}
+	return dups
+}
+
 func (r *OrdersLifeCycleRepository) deleteRemovedOrderItems(ctx context.Context, req *models.RequestObject) error {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -3392,6 +3486,7 @@ func (r *OrdersLifeCycleRepository) insertExtrasWithoutsConfigs(ctx context.Cont
 	extras := []models.ExtraInsert{}
 	withouts := []models.WithoutInsert{}
 	configs := []models.ConfigInsert{}
+	var defaultedPrices []defaultedOptionPrice // mesure de H4
 
 	var allExtraComponentIDs []string
 	for _, p := range req.Order.Products {
@@ -3445,6 +3540,9 @@ func (r *OrdersLifeCycleRepository) insertExtrasWithoutsConfigs(ctx context.Cont
 			for _, attr := range p.Config.Attributes {
 				for _, opt := range attr.Options {
 					costPriceUnit, costPriceReason := freezeOptionCost(optionCosts, opt.ID, opt.Quantity)
+					if d, ok := optionPriceDefaulted(optionCosts, req.Order.Brand, opt.ID, opt.ExtraPrice); ok {
+						defaultedPrices = append(defaultedPrices, d)
+					}
 					configs = append(configs, models.ConfigInsert{
 						OrderItemID:     oid,
 						AttributeID:     attr.ID,
@@ -3459,6 +3557,8 @@ func (r *OrdersLifeCycleRepository) insertExtrasWithoutsConfigs(ctx context.Cont
 		}
 		itemIdx++
 	}
+
+	recordDefaultedOptionPrices(ctx, req, consistencyStageCreate, defaultedPrices)
 
 	if len(extras) > 0 {
 		if err := r.BulkInsertExtras(ctx, extras); err != nil {
