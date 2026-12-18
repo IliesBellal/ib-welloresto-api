@@ -906,6 +906,21 @@ func (s *OrdersService) groupProducts(products []models.OrderProductPayload) []m
 	return out
 }
 
+// optionUnits : nombre de fois qu'une option sélectionnée est facturée par
+// unité de produit. Les lignes enregistrées, le ticket et la TVA comptent
+// order_item_configuration.quantity × extra_price : une option prise ×7
+// n'était facturée qu'une fois (commande 41948 : 7 suppléments à 3,00 €
+// facturés 3,00 €, H3 de docs/DIAGNOSTIC_EVENTS.md). Le client qui envoie
+// price_option_quantity (caisse) est tarifé comme ses lignes ; sans lui (borne,
+// ScanNOrder, caisse antérieure), une fois, comme avant : son propre total
+// (garde-fou de la caisse, lignes Stripe) compte encore l'option une fois.
+func optionUnits(req *models.PricingRequest, o models.ConfigurationOption) int {
+	if req.PriceOptionQuantity && o.Quantity > 1 {
+		return o.Quantity
+	}
+	return 1
+}
+
 // Retourne le taux de TVA max trouvé (pour les frais de livraison)
 func (s *OrdersService) computeTotals(req *models.PricingRequest, products []models.OrderProductPayload) float64 {
 	req.Order.Products = products
@@ -969,7 +984,7 @@ func (s *OrdersService) computeTotals(req *models.PricingRequest, products []mod
 			for _, a := range p.Config.Attributes {
 				for _, o := range a.Options {
 					if o.Selected && o.ExtraPrice != 0 {
-						optTTC := o.ExtraPrice * qty
+						optTTC := o.ExtraPrice * optionUnits(req, o) * qty
 						optHT := helpers.RoundToNearestInt(float64(optTTC) / (1 + tvaRate/100))
 						optTVA := optTTC - optHT
 

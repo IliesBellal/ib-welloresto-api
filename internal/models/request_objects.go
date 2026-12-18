@@ -249,6 +249,15 @@ type PricingRequest struct {
 	CheckoutSessionType string       `json:"checkout_session_type,omitempty"`
 	Merchant            *MerchantRow `json:"merchant,omitempty"`
 
+	// PriceOptionQuantity : le client demande que chaque option payante soit
+	// facturée autant de fois que sa quantité (option prise ×2, ×3…), comme
+	// les lignes enregistrées, le ticket et la TVA. Envoyé par la caisse à
+	// partir de la version qui compte aussi la quantité dans son garde-fou ;
+	// absent (borne, ScanNOrder, caisses antérieures) = option comptée une
+	// fois, comme avant. Renvoyé dans order_request de la réponse.
+	// docs/DIAGNOSTIC_EVENTS.md (H3).
+	PriceOptionQuantity bool `json:"price_option_quantity,omitempty"`
+
 	// UpsellSuggestionID, when set on a CreateOrderSNO call, is carried into
 	// RequestObject.UpsellSuggestionID so OrdersLifeCycleService.CreateOrder can
 	// trigger upsell acceptance tracking (Phase C). Unused by pricing calls.

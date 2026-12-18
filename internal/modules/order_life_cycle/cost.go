@@ -7,6 +7,7 @@ import (
 
 	"welloresto-api/internal/costing"
 	"welloresto-api/internal/database/dbx"
+	"welloresto-api/internal/diagnostics"
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
@@ -598,6 +599,65 @@ func freezeExtraCost(extraCosts map[string]extraCostEntry, componentID string, q
 	}
 	cost := costing.RoundToCents(entry.costPerUnitCents * float64(quantity))
 	return &cost, nil
+}
+
+// defaultedOptionPrice : une option dont la commande portait un prix nul, figée
+// pourtant au prix (non nul) du catalogue par freezeOptionPrice. Mesure de H4
+// (docs/DIAGNOSTIC_EVENTS.md, § Analyse du 2026-12-15) : une option offerte par
+// une promotion (new_price = 0) est facturée 0 au client mais enregistrée au
+// prix du catalogue, d'où un écart entre le total et les lignes.
+type defaultedOptionPrice struct {
+	OptionID     string `json:"option_id"`
+	CatalogPrice int    `json:"catalog_price"`
+}
+
+// optionPriceDefaulted dit si freezeOptionPrice a remplacé un prix nul par un
+// prix de catalogue non nul. Plateformes exclues : leur prix, même nul, est
+// toujours conservé.
+func optionPriceDefaulted(optionCosts map[string]optionCostEntry, brand, optionID string, payloadPrice int) (defaultedOptionPrice, bool) {
+	if payloadPrice != 0 || brand == models.BrandUberEats || brand == models.BrandDeliveroo {
+		return defaultedOptionPrice{}, false
+	}
+	entry, found := optionCosts[optionID]
+	if !found || !entry.catalogPrice.Valid || entry.catalogPrice.Int64 == 0 {
+		return defaultedOptionPrice{}, false
+	}
+	return defaultedOptionPrice{OptionID: optionID, CatalogPrice: int(entry.catalogPrice.Int64)}, true
+}
+
+// maxDefaultedOptionsPerEvent borne la taille de l'événement d'une commande.
+const maxDefaultedOptionsPerEvent = 20
+
+// recordDefaultedOptionPrices consigne, en un seul événement par écriture, les
+// options dont le prix nul a été remplacé par celui du catalogue. Ne bloque
+// jamais l'écriture (diagnostics.Record est asynchrone).
+func recordDefaultedOptionPrices(ctx context.Context, req *models.RequestObject, stage string, defaulted []defaultedOptionPrice) {
+	if len(defaulted) == 0 || req.Order.OrderID == nil {
+		return
+	}
+	shown := defaulted
+	if len(shown) > maxDefaultedOptionsPerEvent {
+		shown = shown[:maxDefaultedOptionsPerEvent]
+	}
+	createdBy := ""
+	if req.Order.CreatedBy != nil {
+		createdBy = *req.Order.CreatedBy
+	}
+	diagnostics.Record(ctx, diagnostics.Event{
+		Kind:        DiagnosticOrderOptionPriceDefaulted,
+		Severity:    diagnostics.SeverityWarn,
+		MerchantID:  req.MerchantID,
+		UserID:      createdBy,
+		SubjectType: "order",
+		SubjectID:   *req.Order.OrderID,
+		Data: map[string]any{
+			"stage":   stage,
+			"brand":   req.Order.Brand,
+			"is_sno":  req.Order.IsSNO,
+			"count":   len(defaulted),
+			"options": shown,
+		},
+	})
 }
 
 func dedupeStrings(in []string) []string {

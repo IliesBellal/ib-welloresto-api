@@ -30,6 +30,14 @@ const (
 	DiagnosticOrderPriceMismatch = "order_price_mismatch"
 	// DiagnosticOrderOverpaid : paiements actifs (hors remises) > orders.price.
 	DiagnosticOrderOverpaid = "order_overpaid"
+	// DiagnosticOrderDuplicateLineID : modification reçue avec deux lignes du
+	// même order_item_id, réparée (lignes suivantes insérées comme nouvelles,
+	// detachDuplicateOrderItemIDs). Signale une caisse pas encore mise à jour.
+	DiagnosticOrderDuplicateLineID = "order_duplicate_line_id"
+	// DiagnosticOrderOptionPriceDefaulted : option dont la commande portait un prix
+	// nul, enregistrée au prix du catalogue (freezeOptionPrice). Mesure de H4 : voir
+	// docs/DIAGNOSTIC_EVENTS.md. Aucun effet sur l'écriture.
+	DiagnosticOrderOptionPriceDefaulted = "order_option_price_defaulted"
 )
 
 // Étapes qui déclenchent le contrôle.
