@@ -27,7 +27,7 @@ func TestGoogleLink_Postgres(t *testing.T) {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, `
 			INSERT INTO users (user_id, name, first_name, last_name, email, tel, password, token, google_sub, auth_provider)
-			VALUES ($1, $1, 'ITest', 'GLink', $1 || '@example.com', '+33600000000', $2, 'user-tok-' || $1, NULLIF($3, ''), $4)
+			VALUES ($1::varchar, $1::varchar, 'ITest', 'GLink', $1::varchar || '@example.com', '+33600000000', $2, 'user-tok-' || $1::varchar, NULLIF($3, ''), $4)
 		`, userID, password, googleSub, authProvider); err != nil {
 			t.Fatalf("seed user %s: %v", userID, err)
 		}

@@ -4,6 +4,8 @@ package requestlogger
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"welloresto-api/internal/database/dbx/pgtest"
@@ -55,7 +57,14 @@ func TestLogger_Flush_Postgres(t *testing.T) {
 	if gotMerchantID != merchantID {
 		t.Fatalf("merchant_id = %q, want %q", gotMerchantID, merchantID)
 	}
-	if gotResponsePayload != `{"non_json_body_bytes":12}` {
+	// La colonne est jsonb : Postgres normalise la mise en forme (espace après
+	// les deux-points). On compare le contenu, pas les octets.
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(gotResponsePayload), &got); err != nil {
+		t.Fatalf("response_payload = %q is not JSON: %v", gotResponsePayload, err)
+	}
+	_ = json.Unmarshal([]byte(`{"non_json_body_bytes":12}`), &want)
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("response_payload = %q, want %q", gotResponsePayload, `{"non_json_body_bytes":12}`)
 	}
 }

@@ -346,6 +346,11 @@ func naiveUTCToRFC3339(value string) string {
 	if t, err := time.Parse("2006-01-02 15:04:05", value); err == nil {
 		return t.UTC().Format(time.RFC3339)
 	}
+	// Postgres (colonnes timestamptz) renvoie l'instant avec le décalage du
+	// fuseau de la session : même instant, toujours rendu en UTC.
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
 	return value
 }
 
@@ -421,6 +426,13 @@ func (r *LocationsRepository) AttachTimeline(ctx context.Context, merchantID str
 // (90 min si aucun réglage, comme bookings.GetBookingSettings). Fuseau vide →
 // Europe/Paris, comme le module attestations.
 func (r *LocationsRepository) timelineSettings(ctx context.Context, merchantID string) (string, int, error) {
+	// merchant.id est un entier : un identifiant qui n'en est pas un ne peut
+	// correspondre à aucun établissement. Valeurs par défaut plutôt qu'une
+	// erreur de conversion (22P02) qui ferait échouer toute la liste.
+	if _, err := strconv.ParseInt(strings.TrimSpace(merchantID), 10, 64); err != nil {
+		return "Europe/Paris", 90, nil
+	}
+
 	db := dbx.GetDB(ctx, r.db)
 
 	castID := "CAST(m.id AS CHAR)"

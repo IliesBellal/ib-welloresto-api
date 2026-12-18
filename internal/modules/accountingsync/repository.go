@@ -271,7 +271,7 @@ func (r *sqlRepository) RecordItem(ctx context.Context, u ItemUpdate) error {
 			(merchant_id, provider, period_start, closure_id, closure_hash, status, attempts,
 			 external_id, entry, difference, last_error, sent_at)
 		VALUES ($1, $2, $3::date, $4, $5, $6, 1, NULLIF($7, ''), $8::jsonb, $9, NULLIF($10, ''),
-		        CASE WHEN $6::text = 'sent' THEN now() END)
+		        CASE WHEN $11::text = 'sent' THEN now() END)
 		ON CONFLICT (merchant_id, provider, period_start) DO UPDATE SET
 			closure_id = EXCLUDED.closure_id, closure_hash = EXCLUDED.closure_hash,
 			status = EXCLUDED.status, attempts = accounting_sync_items.attempts + 1,
@@ -280,7 +280,10 @@ func (r *sqlRepository) RecordItem(ctx context.Context, u ItemUpdate) error {
 			difference = EXCLUDED.difference, last_error = EXCLUDED.last_error,
 			sent_at = COALESCE(EXCLUDED.sent_at, accounting_sync_items.sent_at), updated_at = now()`,
 		u.MerchantID, u.Provider, u.Date, u.ClosureID, u.ClosureHash, u.Status,
-		u.ExternalID, entry, u.Difference, u.LastError)
+		u.ExternalID, entry, u.Difference, u.LastError,
+		// Paramètre à part : $6 sert de colonne (varchar), le réutiliser en text
+		// donne « inconsistent types deduced » (42P08) sur Postgres.
+		u.Status)
 	return err
 }
 

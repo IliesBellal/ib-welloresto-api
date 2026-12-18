@@ -121,7 +121,7 @@ SELECT
 	(COALESCE(s.kiosks_enabled, p.kiosks_enabled, TRUE) AND COALESCE(s.max_kiosks, 0) > 0) AS kiosks_enabled,
 	COALESCE(s.delivery_enabled, p.delivery_enabled, TRUE) AS delivery_enabled,
 
-    sset.activated,
+    COALESCE(sset.activated, FALSE),
 
     iue.store_id,
     iue.estimated_preparation_time,
@@ -304,7 +304,7 @@ SELECT
 	(COALESCE(s.kiosks_enabled, p.kiosks_enabled, TRUE) AND COALESCE(s.max_kiosks, 0) > 0) AS kiosks_enabled,
 	COALESCE(s.delivery_enabled, p.delivery_enabled, TRUE) AS delivery_enabled,
 
-    sset.activated,
+    COALESCE(sset.activated, FALSE),
 
     iue.store_id,
     iue.estimated_preparation_time,
@@ -876,7 +876,7 @@ SELECT
 	(COALESCE(s.kiosks_enabled, p.kiosks_enabled, TRUE) AND COALESCE(s.max_kiosks, 0) > 0) AS kiosks_enabled,
 	COALESCE(s.delivery_enabled, p.delivery_enabled, TRUE) AS delivery_enabled,
 
-    sset.activated,
+    COALESCE(sset.activated, FALSE),
 
     iue.store_id,
     iue.estimated_preparation_time,

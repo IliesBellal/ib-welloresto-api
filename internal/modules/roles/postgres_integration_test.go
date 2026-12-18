@@ -359,7 +359,7 @@ func seedRolesTestMerchant(t *testing.T, db *sql.DB, siret string) (intID int64,
 	if err := db.QueryRowContext(ctx, `
 		INSERT INTO merchant (fullname, address, street_number, street, zip_code, city, siret, web_site, merchanttel, token, timezone, lat, lng)
 		VALUES ($1, 'addr', '1', 'street', '75001', 'Paris', $2, 'https://example.com', '0600000000', $3, 'Europe/Paris', 1.0, 2.0)
-		RETURNING id`, "ITest Roles Lot6 "+siret, siret, "mtok-"+siret).Scan(&intID); err != nil {
+		RETURNING id`, "ITest Roles Lot6 "+siret, siret, "mt-"+siret).Scan(&intID); err != nil {
 		t.Fatalf("seed merchant %s: %v", siret, err)
 	}
 	strID = strconv.FormatInt(intID, 10)
@@ -380,7 +380,7 @@ func seedRolesTestUser(t *testing.T, db *sql.DB, userID, merchantID, roleID, tok
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO users (user_id, name, first_name, last_name, email, tel, password, token)
-		VALUES ($1, 'ITest User', 'ITest', 'User', $1 || '@example.com', '+33600000000', 'x', $1 || '-utok')
+		VALUES ($1::varchar, 'ITest User', 'ITest', 'User', $1::varchar || '@example.com', '+33600000000', 'x', $1::varchar || '-utok')
 		ON CONFLICT DO NOTHING`, userID); err != nil {
 		t.Fatalf("seed user %s: %v", userID, err)
 	}

@@ -59,7 +59,7 @@ func TestPerformanceRepository_Postgres(t *testing.T) {
 		t.Fatalf("seed forecast: %v", err)
 	}
 
-	repo := NewRepository(db, stubStats{tz: "UTC"})
+	repo := NewRepository(db, stubStats{tz: "UTC"}, nil) // les réglages ne servent qu'au service
 	dayKey := day.Format("2006-01-02")
 
 	planned, err := repo.ListPlannedByDayEmployee(ctx, merchantID, day, day)

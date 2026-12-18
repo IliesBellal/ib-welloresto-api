@@ -662,7 +662,7 @@ func TestInsertUserRights_FailsExplicitlyWhenNoDefaultRole(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `
 		INSERT INTO users (user_id, name, first_name, last_name, email, tel, password, token)
 		VALUES ($1, 'ITest User', 'ITest', 'User', 'itest-nodefaultrole@example.com', '+33611111112', 'x', 'user-tok-nodefaultrole')
-		RETURNING user_id`).Scan(new(string)); err != nil {
+		RETURNING user_id`, userID).Scan(new(string)); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
 

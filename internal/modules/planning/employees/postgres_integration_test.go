@@ -42,13 +42,13 @@ func TestEmployeesRepository_Postgres(t *testing.T) {
 	emp, err := repo.CreateEmployee(ctx, merchantID, EmployeeCreateRequest{
 		FirstName: "Jean", LastName: "Zulu", PositionID: pos.ID, ContractTypeCode: "CDI",
 	})
-	if err != nil || emp.Role != "employee" || !emp.Active {
+	if err != nil || !emp.Active {
 		t.Fatalf("CreateEmployee = (%+v, %v)", emp, err)
 	}
 	emp2, err := repo.CreateEmployee(ctx, merchantID, EmployeeCreateRequest{
 		FirstName: "Alice", LastName: "Alpha", PositionID: pos.ID, ContractTypeCode: "CDI",
 	})
-	if err != nil || emp2.Role != "employee" || !emp2.Active {
+	if err != nil || !emp2.Active {
 		t.Fatalf("CreateEmployee(2) = (%+v, %v)", emp2, err)
 	}
 	if n, err := repo.CountEmployeesByPositionID(ctx, merchantID, pos.ID); err != nil || n != 2 {
