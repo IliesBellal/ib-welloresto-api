@@ -2319,6 +2319,10 @@ func (r *OrdersLifeCycleRepository) deleteRemovedOrderItems(ctx context.Context,
 		"DELETE FROM without WHERE order_item_id IN (" + idPlaceholders + ")",
 		"DELETE FROM order_item_configuration WHERE order_item_id IN (" + idPlaceholders + ")",
 		"DELETE FROM session_orderitem WHERE order_item_id IN (" + idPlaceholders + ")",
+		// La liaison commande×remise pointe sur la ligne (clé étrangère sans cascade) :
+		// sans cette purge, retirer d'une commande une ligne remisée fait échouer toute la
+		// modification en 23503.
+		"DELETE FROM discount_redemptions WHERE order_item_id IN (" + idPlaceholders + ")",
 		"DELETE FROM order_comments WHERE order_item_id IN (" + idPlaceholders + ")",
 	}
 	for _, q := range subTables {

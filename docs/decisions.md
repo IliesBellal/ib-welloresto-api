@@ -6486,3 +6486,12 @@ Détail dans [fidelite-parcours-et-cadeaux.md](fidelite-parcours-et-cadeaux.md) 
 
 Déploiement : migration 231 avant le code. Statut : poussé sur les branches `staging` de l'API, du back-office et de ScanNOrder.
 
+### Retrait d'une ligne remisée à la modification d'une commande (2026-12-18)
+
+`POST /orders/{id}/update` échouait en `23503` (`fk_discount_redemptions_order_item_id`) dès qu'une ligne portant une promotion était retirée de la commande : `deleteRemovedOrderItems` purgeait `extra`, `without`, `order_item_configuration`, `session_orderitem` et `order_comments` mais pas `discount_redemptions`, et toute la modification était annulée. Vu sur staging (commande 58322) ; la prod a la même contrainte.
+
+- **`DELETE` explicite plutôt que `ON DELETE CASCADE`** : la fonction purge déjà ses sous-tables ainsi, sans migration ; la contrainte reste un garde-fou (une remise ne disparaît jamais sans que le code le décide). `SET NULL` est impossible (`chk_discount_redemptions_scope_order_item` exige un `order_item_id` pour `PRODUCT_LINE`).
+- Test : `TestDeleteRemovedOrderItems_PurgesDiscountRedemptions_Postgres` (échoue en 23503 sans le correctif, la ligne gardée conserve sa liaison).
+- Hors périmètre, à traiter à part : `upsertOrderItemDiscountRedemption` se dit « non bloquante » mais, dans une transaction Postgres, une erreur SQL fait échouer les requêtes suivantes (il faudrait un point de sauvegarde).
+
+Pas de migration. Statut : poussé sur la branche `staging` de l'API.
