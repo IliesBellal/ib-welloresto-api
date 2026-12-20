@@ -500,6 +500,10 @@ func (s *OrdersService) GetPricing(ctx context.Context, req *models.PricingReque
 	}
 
 	req.MerchantID = user.MerchantID
+	// Seul point d'entrée du pricing de la caisse (POST /orders/pricing, derrière
+	// l'authentification) : la borne et ScanNOrder appellent ComputePricing
+	// directement, avec leur propre canal.
+	req.Channel = models.ChannelPOS
 
 	return s.ComputePricing(ctx, req)
 }

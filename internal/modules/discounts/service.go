@@ -87,6 +87,10 @@ func (s *Service) UpdateDiscount(ctx context.Context, token string, discountID s
 		return nil, ErrInvalidDiscountID
 	}
 
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+
 	// Créneaux fournis (liste vide comprise = tous retirés) : la restriction
 	// horaire en découle, comme à la création.
 	if req.Schedules != nil {

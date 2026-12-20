@@ -243,6 +243,12 @@ type PricingRequest struct {
 	IsSNO                       bool          `json:"is_sno,omitempty"`
 	NotOrderableReason          string        `json:"not_orderable_reason,omitempty"`
 
+	// Channel : canal de vente (ChannelPOS, ChannelKiosk, ChannelSNO), posé par
+	// le point d'entrée du pricing et jamais lu dans le JSON — un client ne peut
+	// pas choisir son canal. Vide = appelant qui ne le précise pas : aucune
+	// promotion n'est filtrée par canal (docs/promotions-canaux.md).
+	Channel string `json:"-"`
+
 	QRCode           string `json:"qr_code,omitempty"`
 	IsInDeliveryZone bool   `json:"is_in_delivery_zone,omitempty"`
 
@@ -424,6 +430,7 @@ type WithoutLine struct {
 type DBDiscount struct {
 	DiscountID         string   `json:"discount_id"`
 	DiscountOrderType  string   `json:"discount_order_type,omitempty"` // e.g. "DELIVERY", "TAKE_AWAY", ...
+	DiscountChannels   string   `json:"discount_channels,omitempty"`   // "POS KIOSK SNO", vide = tous les canaux
 	DiscountCode       *string  `json:"discount_code,omitempty"`
 	DiscountName       *string  `json:"discount_name,omitempty"`
 	DiscountDesc       *string  `json:"discount_desc,omitempty"`

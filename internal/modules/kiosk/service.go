@@ -1821,6 +1821,7 @@ func (s *Service) ComputePricing(ctx context.Context, req *models.PricingRequest
 		return nil, err
 	}
 
+	req.Channel = models.ChannelKiosk
 	return s.ordersService.ComputePricing(ctx, req)
 }
 
@@ -1962,6 +1963,7 @@ func (s *Service) CreateOrder(ctx context.Context, req *models.RequestObject, ki
 
 	pricing, err := s.ordersService.ComputePricing(ctx, &models.PricingRequest{
 		MerchantID: kiosk.MerchantID,
+		Channel:    models.ChannelKiosk,
 		Order:      &req.Order,
 	})
 	if err != nil {

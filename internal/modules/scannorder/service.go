@@ -695,6 +695,7 @@ func (s *Service) GetPricingSNO(ctx context.Context, req *models.PricingRequest)
 
 	req.MerchantID = merchant.MerchantID
 	req.IsSNO = true
+	req.Channel = models.ChannelSNO
 	// 1 = lundi, ..., 7 = dimanche (1-7 standard)
 	req.DayOfWeek = helpers.ISOWeekday(now)
 	req.Time = now.Format("2006-01-02 15:04:05")

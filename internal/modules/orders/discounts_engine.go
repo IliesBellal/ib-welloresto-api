@@ -47,6 +47,10 @@ func (s *OrdersService) applyDiscounts(req *models.PricingRequest, products []mo
 		if d.DiscountOrderType != "" && !strings.Contains(d.DiscountOrderType, req.Order.OrderType) {
 			continue
 		}
+		// Canal de vente (caisse, borne, ScanNOrder) : vide = tous les canaux.
+		if !models.ChannelListHasChannel(d.DiscountChannels, req.Channel) {
+			continue
+		}
 		// Une remise protégée par un code (discount_code non nul) ne s'applique
 		// jamais sans saisie du code exact.
 		if d.DiscountCode != nil {

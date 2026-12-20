@@ -3,12 +3,14 @@ package discounts
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/logger"
+	"welloresto-api/internal/models"
 )
 
 type Repository struct {
@@ -33,7 +35,8 @@ func (r *Repository) GetActiveDiscounts(ctx context.Context, merchantID, localDa
 		       d.discount_value, d.discount_unit, d.valid_from, d.valid_to,
 		       d.min_order_value, d.min_order_unit, d.max_discount_value,
 		       d.max_discount_unit, d.discounted_quantity, d.is_cumulative,
-		       d.is_time_limited, d.available, d.enabled, d.creation_date
+		       d.is_time_limited, d.available, d.enabled, d.creation_date,
+			       d.discount_channels
 		FROM discounts d
 		WHERE d.merchant_id = ? AND d.enabled = true AND d.available = true
 		  AND `+dbx.UTCDate("d.valid_from")+` <= ? AND (d.valid_to IS NULL OR `+dbx.UTCDate("d.valid_to")+` >= ?)
@@ -50,7 +53,7 @@ func (r *Repository) GetActiveDiscounts(ctx context.Context, merchantID, localDa
 	for rows.Next() {
 		var d Discount
 		var discountIDNew int
-		var orderType sql.NullString
+		var orderType, channels sql.NullString
 		var validTo sql.NullTime
 
 		if err := rows.Scan(
@@ -60,6 +63,7 @@ func (r *Repository) GetActiveDiscounts(ctx context.Context, merchantID, localDa
 			&d.MinOrderValue, &d.MinOrderUnit, &d.MaxDiscountValue,
 			&d.MaxDiscountUnit, &d.DiscountedQuantity, &d.IsCumulative,
 			&d.IsTimeLimited, &d.Available, &d.Enabled, &d.CreationDate,
+			&channels,
 		); err != nil {
 			log.Error(err.Error())
 			return nil, err
@@ -70,6 +74,7 @@ func (r *Repository) GetActiveDiscounts(ctx context.Context, merchantID, localDa
 			ot := OrderType(orderType.String)
 			d.OrderType = &ot
 		}
+		d.Channels = models.SplitChannels(channels.String)
 		if validTo.Valid {
 			d.ValidTo = &validTo.Time
 		}
@@ -107,7 +112,8 @@ func (r *Repository) GetAllDiscounts(ctx context.Context, merchantID string) ([]
 		       d.discount_value, d.discount_unit, d.valid_from, d.valid_to,
 		       d.min_order_value, d.min_order_unit, d.max_discount_value,
 		       d.max_discount_unit, d.discounted_quantity, d.is_cumulative,
-		       d.is_time_limited, d.available, d.enabled, d.creation_date
+		       d.is_time_limited, d.available, d.enabled, d.creation_date,
+			       d.discount_channels
 		FROM discounts d
 		WHERE d.merchant_id = ? AND d.enabled = true
 		ORDER BY d.prefered_order ASC
@@ -123,7 +129,7 @@ func (r *Repository) GetAllDiscounts(ctx context.Context, merchantID string) ([]
 	for rows.Next() {
 		var d Discount
 		var discountIDNew int
-		var orderType sql.NullString
+		var orderType, channels sql.NullString
 		var validTo sql.NullTime
 
 		if err := rows.Scan(
@@ -133,6 +139,7 @@ func (r *Repository) GetAllDiscounts(ctx context.Context, merchantID string) ([]
 			&d.MinOrderValue, &d.MinOrderUnit, &d.MaxDiscountValue,
 			&d.MaxDiscountUnit, &d.DiscountedQuantity, &d.IsCumulative,
 			&d.IsTimeLimited, &d.Available, &d.Enabled, &d.CreationDate,
+			&channels,
 		); err != nil {
 			log.Error(err.Error())
 			return nil, err
@@ -143,6 +150,7 @@ func (r *Repository) GetAllDiscounts(ctx context.Context, merchantID string) ([]
 			ot := OrderType(orderType.String)
 			d.OrderType = &ot
 		}
+		d.Channels = models.SplitChannels(channels.String)
 		if validTo.Valid {
 			d.ValidTo = &validTo.Time
 		}
@@ -176,7 +184,7 @@ func (r *Repository) GetDiscountByID(ctx context.Context, merchantID string, dis
 
 	var d Discount
 	var scannedID int
-	var orderType sql.NullString
+	var orderType, channels sql.NullString
 	var validTo sql.NullTime
 
 	err := db.QueryRowContext(ctx, `
@@ -185,7 +193,8 @@ func (r *Repository) GetDiscountByID(ctx context.Context, merchantID string, dis
 		       d.discount_value, d.discount_unit, d.valid_from, d.valid_to,
 		       d.min_order_value, d.min_order_unit, d.max_discount_value,
 		       d.max_discount_unit, d.discounted_quantity, d.is_cumulative,
-		       d.is_time_limited, d.available, d.enabled, d.creation_date
+		       d.is_time_limited, d.available, d.enabled, d.creation_date,
+			       d.discount_channels
 		FROM discounts d
 		WHERE d.discount_id_new = ? AND d.merchant_id = ? AND d.enabled = true
 	`, discountIDNew, merchantID).Scan(
@@ -195,6 +204,7 @@ func (r *Repository) GetDiscountByID(ctx context.Context, merchantID string, dis
 		&d.MinOrderValue, &d.MinOrderUnit, &d.MaxDiscountValue,
 		&d.MaxDiscountUnit, &d.DiscountedQuantity, &d.IsCumulative,
 		&d.IsTimeLimited, &d.Available, &d.Enabled, &d.CreationDate,
+			&channels,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -209,6 +219,7 @@ func (r *Repository) GetDiscountByID(ctx context.Context, merchantID string, dis
 		ot := OrderType(orderType.String)
 		d.OrderType = &ot
 	}
+	d.Channels = models.SplitChannels(channels.String)
 	if validTo.Valid {
 		d.ValidTo = &validTo.Time
 	}
@@ -253,7 +264,13 @@ func (r *Repository) CreateDiscount(ctx context.Context, merchantID string, req 
 	}
 	req.DiscountID = strconv.Itoa(discountIDNew)
 
-	_, err := db.ExecContext(ctx, `
+	// Canaux : "" (aucun ou les trois) = NULL = tous les canaux.
+	channelsList, err := channelsColumn(req.Channels)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO discounts (
 			discount_id, discount_id_new, merchant_id, discount_name, discount_desc, prefered_order,
 			discount_code, discount_order_type, discount_value, discount_unit,
@@ -267,6 +284,7 @@ func (r *Repository) CreateDiscount(ctx context.Context, merchantID string, req 
 		req.ValidFrom, req.ValidTo, minOrderValue, req.MinOrderUnit,
 		req.MaxDiscountValue, req.MaxDiscountUnit, req.DiscountedQuantity,
 		req.IsCumulative, req.IsTimeLimited, req.Available, true, time.Now().UTC(),
+		channelsList,
 	)
 	if err != nil {
 		log.Error(err.Error())
@@ -333,6 +351,18 @@ func (r *Repository) UpdateDiscount(ctx context.Context, merchantID string, disc
 	if req.OrderType != nil {
 		updates = append(updates, "discount_order_type = ?")
 		args = append(args, *req.OrderType)
+	}
+	if req.Channels != nil {
+		channelsList, err := channelsColumn(*req.Channels)
+		if err != nil {
+			return nil, err
+		}
+		if channelsList == nil {
+			updates = append(updates, "discount_channels = NULL")
+		} else {
+			updates = append(updates, "discount_channels = ?")
+			args = append(args, channelsList)
+		}
 	}
 	if req.DiscountValue != nil {
 		updates = append(updates, "discount_value = ?")
@@ -542,4 +572,18 @@ func (r *Repository) getDiscountSchedules(ctx context.Context, discountIDNew int
 	}
 
 	return schedules, rows.Err()
+}
+
+// channelsColumn convertit la sélection de canaux en valeur de la colonne
+// discount_channels : nil (NULL) pour « tous les canaux », sinon les jetons
+// séparés par des espaces. Un canal inconnu est ErrInvalidChannels.
+func channelsColumn(channels []string) (interface{}, error) {
+	list, err := models.NormalizeChannels(channels)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidChannels, err)
+	}
+	if list == "" {
+		return nil, nil
+	}
+	return list, nil
 }
