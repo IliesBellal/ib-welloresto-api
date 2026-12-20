@@ -162,17 +162,22 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
 
 	for locRows.Next() {
 		var l BookingLocation
+		// locations.location_desc est nullable (les tables créées depuis
+		// l'éditeur de plan n'ont pas de description) : un NULL ne se lit pas
+		// dans un string et faisait échouer toute réservation placée dessus.
+		var desc sql.NullString
 
 		err := locRows.Scan(
 			&l.BookingID,
 			&l.LocationID,
 			&l.LocationName,
-			&l.LocationDesc,
+			&desc,
 			&l.AssignedBy,
 		)
 		if err != nil {
 			return nil, err
 		}
+		l.LocationDesc = desc.String
 
 		locationsByBooking[l.BookingID] = append(locationsByBooking[l.BookingID], l)
 	}

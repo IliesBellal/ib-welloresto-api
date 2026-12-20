@@ -116,7 +116,10 @@ func runStaffCreateBooking(t *testing.T, requestStatus, wantInsertedStatus strin
 		90, "", "staff_1", false,
 	)
 	mock.ExpectQuery("SELECT").WillReturnRows(fetchRow)
-	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows(bookingLocationColumns))
+	// Table sans description (location_desc NULL, cas des tables créées depuis
+	// l'éditeur de plan) : le rechargement ne doit pas échouer dessus.
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows(bookingLocationColumns).
+		AddRow("99", "7", "T7", nil, "staff"))
 	mock.ExpectCommit()
 
 	booking, err := svc.CreateBooking(ctx, req)
