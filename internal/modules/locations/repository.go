@@ -817,6 +817,40 @@ func (r *LocationsRepository) UpdateTable(ctx context.Context, merchantID, locat
 	return err
 }
 
+// TableNames renvoie le nom (location_name) des tables du marchand parmi ids,
+// indexé par identifiant. Une table inconnue est simplement absente.
+func (r *LocationsRepository) TableNames(ctx context.Context, merchantID string, ids []string) (map[string]string, error) {
+	names := map[string]string{}
+	if len(ids) == 0 {
+		return names, nil
+	}
+	db := dbx.GetDB(ctx, r.db)
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, merchantID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+
+	rows, err := db.QueryContext(ctx,
+		`SELECT location_id, location_name FROM locations WHERE merchant_id = ? AND location_id IN (`+placeholders+`)`,
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}
+
 func (r *LocationsRepository) DeleteTable(ctx context.Context, merchantID, locationID string) error {
 	db := dbx.GetDB(ctx, r.db)
 

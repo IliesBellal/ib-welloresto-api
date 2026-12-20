@@ -187,3 +187,41 @@ func TestPublishPlanErrorsMapToHTTPContract(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePublishPlan_ListsEveryInvalidTableByName(t *testing.T) {
+	plan := PublishPlanRequest{Tables: PublishTables{
+		Create: []PublishTableCreate{
+			{TempID: "tmp_a", FloorID: "1", LocationName: "A1", Seats: 2, Shape: "circle", X: 100, Y: 100, Width: 80, Height: 80},
+			{TempID: "tmp_b", FloorID: "1", LocationName: "B2", Seats: 0, Shape: "hexagon", X: 1200, Y: 100, Width: 10, Height: 80},
+		},
+		Update: []PublishTableUpdate{
+			{ID: "40", UpdateTableRequest: UpdateTableRequest{Width: f64(500)}},
+			{ID: "41", UpdateTableRequest: UpdateTableRequest{LocationName: str("C3"), Angle: f64(360)}},
+		},
+	}}
+
+	err := validatePublishPlanNamed(&plan, map[string]string{"40": "T40"})
+	if !errors.Is(err, models.ErrInvalidTableGeometry) {
+		t.Fatalf("got %v, want ErrInvalidTableGeometry", err)
+	}
+
+	details := models.ErrorDetails(err)
+	want := []string{
+		"Table « B2 » : position X 1200 hors limites (0 à 1000), largeur 10 hors limites (40 à 300), nombre de places 0 invalide (minimum 1), forme « hexagon » inconnue (circle, square, rectangle ou oval)",
+		"Table « T40 » : largeur 500 hors limites (40 à 300)",
+		"Table « C3 » : angle 360 hors limites (0 à 359)",
+	}
+	if len(details) != len(want) {
+		t.Fatalf("got %d details %q, want %d", len(details), details, len(want))
+	}
+	for i := range want {
+		if details[i] != want[i] {
+			t.Errorf("detail %d:\n got %q\nwant %q", i, details[i], want[i])
+		}
+	}
+
+	// Sans nom résolu, la table est désignée par son identifiant.
+	if d := models.ErrorDetails(validatePublishPlan(&plan)); len(d) < 2 || d[1] != "Table n°40 : largeur 500 hors limites (40 à 300)" {
+		t.Errorf("unnamed update should be labelled by id, got %q", d)
+	}
+}
