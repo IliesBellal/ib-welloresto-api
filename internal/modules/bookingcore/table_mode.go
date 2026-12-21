@@ -20,6 +20,11 @@ const (
 	// en mode couverts (§7).
 	engineBudget = 2 * time.Second
 
+	// reorgBudget : temps donné à la réorganisation d'une réservation
+	// (docs/reservation-tables-v2.md §4) ; au-delà, comportement d'avant.
+	// Pour la liste des créneaux, un budget commun à tous les créneaux.
+	reorgBudget = 500 * time.Millisecond
+
 	// slotLayout : format des créneaux de ComputeSlots (UTC).
 	slotLayout = "2006-01-02 15:04:05"
 )
@@ -59,6 +64,7 @@ func FilterSlotsByTables(slots []ComputedSlot, snap *TableSnapshot, party int, o
 	}()
 
 	deadline := time.Now().Add(engineBudget)
+	reorgDeadline := time.Now().Add(reorgBudget)
 	out = make([]ComputedSlot, len(slots))
 	copy(out, slots)
 	for i := range out {
@@ -73,9 +79,18 @@ func FilterSlotsByTables(slots []ComputedSlot, snap *TableSnapshot, party int, o
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		if _, ok := tables.Place(snap.Tables, snap.Combos, snap.Busy, snap.Request(party, start, end, online)); !ok {
-			out[i].Available = false
+		req := snap.Request(party, start, end, online)
+		if _, ok := tables.Place(snap.Tables, snap.Combos, snap.Busy, req); ok {
+			continue
 		}
+		// Proposé si des réservations placées automatiquement peuvent
+		// bouger ; revérifié à la création, sous le verrou.
+		if time.Now().Before(reorgDeadline) {
+			if _, ok := tables.Reorganize(snap.Tables, snap.Combos, snap.Busy, req, tables.ReorgLimits{Deadline: reorgDeadline}); ok {
+				continue
+			}
+		}
+		out[i].Available = false
 	}
 	return out, false
 }
@@ -97,6 +112,20 @@ func SafePlace(snap *TableSnapshot, req tables.Request) (p tables.Placement, ok,
 		return tables.Placement{}, false, true
 	}
 	return p, ok, false
+}
+
+// SafeReorganize : tables.Reorganize protégé (panique) et borné
+// (reorgBudget). ok = false : rien trouvé, budget épuisé ou erreur.
+func SafeReorganize(snap *TableSnapshot, req tables.Request) (plan tables.Plan, ok bool) {
+	if snap == nil {
+		return tables.Plan{}, false
+	}
+	defer func() {
+		if recover() != nil {
+			plan, ok = tables.Plan{}, false
+		}
+	}()
+	return tables.Reorganize(snap.Tables, snap.Combos, snap.Busy, req, tables.ReorgLimits{Deadline: time.Now().Add(reorgBudget)})
 }
 
 // tablesFit : les tables ids (déjà attribuées) conviennent encore pour req :

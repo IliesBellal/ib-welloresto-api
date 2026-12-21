@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -111,6 +112,7 @@ func LoadTableSnapshot(ctx context.Context, db *sql.DB, merchantID string, from,
 				return err
 			}
 			t.Rank = len(snap.Tables)
+			t.Floor = floor
 			snap.Floors[t.ID] = floor
 			snap.Tables = append(snap.Tables, t)
 		}
@@ -144,7 +146,10 @@ func LoadTableSnapshot(ctx context.Context, db *sql.DB, merchantID string, from,
 		rows, err = q.QueryContext(ctx, `
 			SELECT b.booking_id::text, b.booking_number, b.booking_date_from, b.booking_date_to, b.party_size,
 			       COALESCE((SELECT string_agg(bl.location_id::text, ',') FROM booked_location bl
-			                 WHERE bl.booking_id = b.booking_id), '')
+			                 WHERE bl.booking_id = b.booking_id), ''),
+			       b.status,
+			       COALESCE((SELECT bool_and(COALESCE(to_jsonb(bl)->>'assigned_by', 'staff') = 'auto') FROM booked_location bl
+			                 WHERE bl.booking_id = b.booking_id), FALSE)
 			FROM bookings b
 			WHERE b.merchant_id = ? AND b.status IN (`+ActiveStatusesSQL+`)
 			  AND b.booking_date_from < ? AND b.booking_date_to > ?`, merchantID, to.UTC(), from.UTC())
@@ -152,10 +157,11 @@ func LoadTableSnapshot(ctx context.Context, db *sql.DB, merchantID string, from,
 			return err
 		}
 		for rows.Next() {
-			var id, number, ids string
+			var id, number, ids, status string
 			var start, end time.Time
 			var party int
-			if err := rows.Scan(&id, &number, &start, &end, &party, &ids); err != nil {
+			var auto bool
+			if err := rows.Scan(&id, &number, &start, &end, &party, &ids, &status, &auto); err != nil {
 				rows.Close()
 				return err
 			}
@@ -166,6 +172,10 @@ func LoadTableSnapshot(ctx context.Context, db *sql.DB, merchantID string, from,
 			if ids != "" {
 				busy.TableIDs = strings.Split(ids, ",")
 			}
+			// Déplaçable (docs/reservation-tables-v2.md §4) : confirmée,
+			// placée automatiquement, pas le jour même (date locale fixée
+			// plus bas, avec les fermetures).
+			busy.Movable = auto && ids != "" && NormalizeLegacyStatus(status) == StatusConfirmed
 			snap.Busy = append(snap.Busy, busy)
 		}
 		rows.Close()
@@ -204,6 +214,18 @@ func LoadTableSnapshot(ctx context.Context, db *sql.DB, merchantID string, from,
 		return nil, err
 	}
 	snap.Closures = loadClosures(ctx, db, merchantID, from)
+	today := civilDate(now, snap.Loc)
+	for i := range snap.Busy {
+		b := &snap.Busy[i]
+		if !b.Movable {
+			continue
+		}
+		if !civilDate(b.Start, snap.Loc).After(today) {
+			b.Movable = false // jamais le jour même
+			continue
+		}
+		b.Closed = snap.ClosedOn(b.Start)
+	}
 	return snap, nil
 }
 
@@ -289,6 +311,7 @@ type PlacementOutcome struct {
 	Placed         []string // tables attribuées automatiquement
 	Kept           bool     // tables déjà attribuées gardées
 	NeedsPlacement bool
+	Moved          int // réservations déplacées pour faire de la place (§4)
 }
 
 type placementBooking struct {
@@ -413,9 +436,19 @@ func placeLocked(ctx context.Context, db *sql.DB, merchantID, bookingID string, 
 	if fellBack {
 		return out, errEngineFellBack
 	}
+	var moves []tables.Move
 	if !ok {
-		out.NeedsPlacement = true
-		return out, flagPlacement(ctx, db, events, merchantID, bookingID, b, true, "no_table")
+		// Réorganisation (docs/reservation-tables-v2.md §4) : déplacer des
+		// réservations placées automatiquement, jamais le jour même.
+		plan, found := SafeReorganize(snap, req)
+		if !found {
+			out.NeedsPlacement = true
+			return out, flagPlacement(ctx, db, events, merchantID, bookingID, b, true, "no_table")
+		}
+		if err := applyMoves(ctx, db, events, merchantID, bookingID, plan.Moves); err != nil {
+			return out, err
+		}
+		p, moves = plan.Placement, plan.Moves
 	}
 
 	for _, id := range p.TableIDs {
@@ -435,6 +468,13 @@ func placeLocked(ctx context.Context, db *sql.DB, merchantID, bookingID string, 
 	if t := placementTrigger(ctx); t != "" {
 		md["trigger"] = t
 	}
+	if len(moves) > 0 {
+		ids := make([]string, 0, len(moves))
+		for _, m := range moves {
+			ids = append(ids, m.Ref)
+		}
+		md["moved_booking_ids"] = ids
+	}
 	if err := events.Log(ctx, bookingevents.Event{
 		MerchantID: merchantID, BookingID: bookingID, EventType: bookingevents.TypeBookingAutoPlaced,
 		Source: bookingevents.SourceSystem, Metadata: md,
@@ -442,7 +482,50 @@ func placeLocked(ctx context.Context, db *sql.DB, merchantID, bookingID string, 
 		return out, err
 	}
 	out.Placed = p.TableIDs
+	out.Moved = len(moves)
 	return out, nil
+}
+
+// applyMoves écrit les déplacements d'une réorganisation, dans la
+// transaction du placement (tout ou rien). Chaque réservation déplacée
+// garde des tables 'auto' et reçoit un événement booking_moved.
+func applyMoves(ctx context.Context, db *sql.DB, events *bookingevents.Repository, merchantID, forBookingID string, moves []tables.Move) error {
+	q := dbx.GetDB(ctx, db)
+	for _, m := range moves {
+		// Revérifié sous le verrou : uniquement des tables 'auto'.
+		res, err := q.ExecContext(ctx, `
+			DELETE FROM booked_location bl
+			USING bookings b
+			WHERE bl.booking_id = b.booking_id AND b.merchant_id = ? AND b.booking_id = CAST(? AS INTEGER)
+			  AND to_jsonb(bl)->>'assigned_by' = 'auto'`, merchantID, m.Ref)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != int64(len(m.From)) {
+			return fmt.Errorf("reorganize: booking %s changed meanwhile", m.Ref)
+		}
+		for _, id := range m.To {
+			if _, err := q.ExecContext(ctx, `
+				INSERT INTO booked_location (booking_id, location_id, assigned_by)
+				VALUES (CAST(? AS INTEGER), CAST(? AS INTEGER), 'auto')`, m.Ref, id); err != nil {
+				return err
+			}
+		}
+		md := map[string]any{"from_location_ids": m.From, "to_location_ids": m.To, "for_booking_id": forBookingID}
+		if m.CombinationID != nil {
+			md["combination_id"] = *m.CombinationID
+		}
+		if t := placementTrigger(ctx); t != "" {
+			md["trigger"] = t
+		}
+		if err := events.Log(ctx, bookingevents.Event{
+			MerchantID: merchantID, BookingID: m.Ref, EventType: bookingevents.TypeBookingMoved,
+			Source: bookingevents.SourceSystem, Metadata: md,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // flagPlacement écrit needs_placement ; l'événement « à placer » n'est

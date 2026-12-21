@@ -16,6 +16,7 @@ type Table struct {
 	WalkInOnly bool
 	MinCovers  int
 	Rank       int
+	Floor      string // salle : une réservation déplacée y reste (Reorganize)
 }
 
 // FillMode : type de remplissage (docs/reservation-tables-v2.md §3).
@@ -58,6 +59,11 @@ type Busy struct {
 	End      time.Time
 	Party    int
 	Ref      string // booking_id ou order_id, pour les journaux
+	// Movable : réservation que Reorganize peut déplacer (placée
+	// automatiquement, pas le jour même ; décidé par l'appelant). Closed :
+	// ses tables fermées ce jour-là.
+	Movable bool
+	Closed  map[string]bool
 }
 
 // Request : réservation à placer sur [Start ; End[. Online : site public ou

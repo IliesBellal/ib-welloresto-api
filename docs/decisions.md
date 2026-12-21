@@ -1,3 +1,13 @@
+### Réservation, suite du lot E — réorganisation des réservations placées automatiquement (API, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §4 ; décisions R1 à R5 (§4.6).
+- **Sans table libre, le moteur déplace d'autres réservations** placées automatiquement pour faire de la place, en en déplaçant le moins possible ; jamais le jour même, toujours dans la même salle, sur des tables libres pendant toute la durée.
+- **En ligne** : le créneau est proposé si une réorganisation existe, puis elle est faite à la création, sous le verrou (tout ou rien).
+- **Bouton « Placement automatique »** : `POST /bookings/{booking_id}/auto-place`.
+- **Tout est noté** : `booking_moved` sur chaque réservation déplacée, `moved_booking_ids` sur celle placée.
+
+Pas de migration. Statut : API poussée sur `staging` ; écrans au lot 5.
+
 ### Réservation, suite du lot E — moteur de placement : remplissage, couverts minimum, fermetures, fin de la surréservation (API, 2026-12-21)
 
 Plan dans `docs/reservation-tables-v2.md` §3 ; décisions P1 à P6 (§3.7).

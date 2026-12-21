@@ -60,6 +60,10 @@ const (
 	// tables (location_ids), combinaison (combination_id), groupe (party_size).
 	TypeBookingAutoPlaced     = "booking_auto_placed"
 	TypeBookingNeedsPlacement = "booking_needs_placement"
+	// TypeBookingMoved : réservation placée automatiquement déplacée pour
+	// faire de la place à une autre (docs/reservation-tables-v2.md §4) ;
+	// metadata {from_location_ids, to_location_ids, for_booking_id}.
+	TypeBookingMoved = "booking_moved"
 
 	// Empreinte bancaire (docs/reservation-empreinte.md §11). Métadonnées :
 	// montant, tentative, code de refus, commande de frais ; jamais de donnée

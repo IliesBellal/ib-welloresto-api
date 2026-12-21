@@ -171,3 +171,56 @@ La migration `251_remove_overbooking` replie le pourcentage dans la capacité de
 | P4 | Ordre stocké dans `floors.booking_priority` et `locations.booking_priority`. | Indépendant de l'ordre d'affichage du plan (`location_order`), qui sert de départage. |
 | P5 | Capacité en mode « tables » = places des tables ouvertes, tables « sans réservation » comprises. | Elles accueillent aussi des clients ; les exclure du total donnerait un service plus petit que la salle. Le placement en ligne, lui, ne les utilise pas. |
 | P6 | Fermeture et réouverture par la caisse sans permission de paramétrage. | Fermer une table cassée pour la soirée est un geste de service. |
+
+## 4. Réorganisation des réservations placées automatiquement
+
+### 4.1 Règle
+
+Quand le placement d'une réservation ne trouve aucune table libre, le moteur cherche s'il peut **déplacer d'autres réservations** pour en libérer. Il retient la solution qui en déplace **le moins possible**. Il n'y a pas d'autre limite que le temps de calcul. Le client ne connaît jamais son numéro de table : un déplacement ne change rien pour lui.
+
+Réservations déplaçables (`tables.Busy.Movable`, fixé dans `LoadTableSnapshot`) :
+- confirmées, et toutes leurs tables attribuées automatiquement (`assigned_by = 'auto'`) ;
+- **jamais le jour même** : la date locale de la réservation déplacée doit être après aujourd'hui. Une réservation pour ce soir ne fait donc jamais bouger personne, puisque celles qui la chevauchent sont du même jour ;
+- jamais une réservation dont le personnel a choisi une table, ni une commande ouverte.
+
+Une réservation déplacée :
+- reste dans **sa salle** ;
+- va sur des tables libres pendant **toute sa durée** ;
+- suit les règles en ligne : ni table fermée ce jour-là, ni table réservée au passage, ni sous le minimum de couverts ;
+- ne bouge qu'une fois par calcul (pas de va-et-vient) ; une chaîne de déplacements reste possible.
+
+### 4.2 Moteur
+
+`tables.Reorganize` (pur, `bookingcore/tables/reorganize.go`) : recherche par nombre de déplacements croissant (1, 2, …). À chaque étape, on essaie les tables et combinaisons possibles de la demande dans l'ordre du type de remplissage ; les réservations gênées doivent être déplaçables et sont replacées à leur tour (le moins de places vides d'abord). Déterministe. Budget : 50 000 essais et 500 ms ; au-delà, rien n'est déplacé et on fait comme avant (« à placer », ou créneau non proposé). Tests : `TestReorganize*`, dont 400 salles aléatoires où chaque plan trouvé est vérifié (aucune table prise deux fois, salle gardée, places suffisantes, réservations fixes intactes).
+
+### 4.3 Où elle s'applique
+
+- **Créneaux en ligne** et créneaux de la caisse : un créneau est proposé si une réorganisation existe (budget de 500 ms commun à tous les créneaux du jour ; épuisé, les créneaux restants ne sont proposés que si une table est libre).
+- **Placement automatique** (`PlaceBooking`) : création en ligne ou par le personnel, acceptation, empreinte enregistrée, fermeture d'une table, réouverture. Les déplacements et le placement sont écrits dans la même transaction, sous le verrou de capacité de l'établissement : tout ou rien. Une réservation qui a changé entre-temps fait tout annuler (« à placer »).
+
+### 4.4 Bouton « Placement automatique »
+
+`POST /bookings/{booking_id}/auto-place` (gestion courante, caisse comprise) : place une réservation confirmée comme le ferait la réservation en ligne, réorganisation comprise. Réponse `{booking, placed, needs_placement, moved}`. Refus :
+- `409 table_mode_off` : mode couverts ;
+- `409 not_confirmed` : réservation non confirmée ;
+- `409 staff_tables` : la réservation a des tables choisies par l'équipe. Les retirer d'abord : le bouton ne défait jamais un choix du personnel.
+
+Le jour même, le bouton n'utilise que les tables libres (règle 4.1).
+
+### 4.5 Historique
+
+- Réservation déplacée : `booking_moved` `{from_location_ids, to_location_ids, for_booking_id, combination_id?, trigger?}`, source `system`.
+- Réservation placée grâce aux déplacements : `booking_auto_placed` avec `moved_booking_ids`.
+- `trigger` : `manual` (bouton), `closure:<id>`, `reopen:<id>`.
+
+Pas de nom du client dans le journal : l'écran affiche le numéro de la réservation pour laquelle on a déplacé.
+
+### 4.6 Décisions
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| R1 | Pas de plafond de déplacements, le moins possible, budget de 500 ms. | Décision d'Ilies : le jour même étant exclu, la salle n'est pas encore préparée, et le client ne voit pas sa table. |
+| R2 | La réorganisation vaut pour tout placement automatique, y compris une réservation saisie par le personnel sans table. | Le placement automatique doit donner le même résultat partout ; seuls des jours futurs sont touchés. |
+| R3 | Le bouton refuse une réservation qui a des tables choisies par l'équipe. | Règle du lot E : un choix du personnel n'est jamais défait automatiquement. |
+| R4 | Les réservations « à placer » ne bloquent pas la réorganisation. | Elles n'occupent aucune table et sont déjà signalées à l'équipe. |
+| R5 | Pas de passe d'optimisation la veille pour l'instant. | Décision d'Ilies ; à revoir sur les chiffres (`booking_moved`, « à placer »). |

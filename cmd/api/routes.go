@@ -2438,6 +2438,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Patch("/{booking_id}/complete", bookingsH.CompleteBooking)
 		r.Patch("/{booking_id}/no-show", bookingsH.NoShowBooking)
 		r.Patch("/{booking_id}/locations", bookingsH.AssignBookingLocations)
+		// Placement automatique à la demande (docs/reservation-tables-v2.md §4.4).
+		r.Post("/{booking_id}/auto-place", bookingsH.AutoPlaceBooking)
 
 		// Liste d'attente salle (staff)
 		r.Get("/waitlist", bookingsH.ListWaitlist)
