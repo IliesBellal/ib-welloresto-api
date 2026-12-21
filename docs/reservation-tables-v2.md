@@ -237,11 +237,19 @@ Réservations › Paramètres, carte « Placement automatique par table » et, e
 
 Fiche réservation : alerte « Table fermée » (`closed_location_ids`) ; bouton « Placement automatique » pour une réservation confirmée à placer ou sans table, sans table choisie par l'équipe ; historique des déplacements (`booking_moved`) et de leur origine.
 
-### 5.2 Caisse (`wello_resto_flutter`) — à faire après le code du lot E côté caisse
+### 5.2 Caisse (`wello_resto_flutter`) — fait le 2026-12-21 (`staging`)
 
-À brancher, mêmes routes que le back-office :
+Branché, mêmes routes que le back-office :
 - historique de la fiche : `GET /bookings/{booking_id}/history` (libellés : voir `bookingHistory.ts` du back-office) ;
 - fermeture d'une salle ou d'une table depuis le plan : `POST /bookings/closures` avec `scope: "today"` (« pour aujourd'hui ») ou `"open_ended"` (« sans limite »), `DELETE /bookings/closures/{id}` pour rouvrir, `GET /bookings/closures` pour l'afficher ; message « N réservations à replacer » d'après `effects` ;
 - alerte « Table fermée » sur la fiche (`closed_location_ids`) et avertissement quand l'équipe choisit une table fermée : `GET /bookings/availability/{date}` renvoie `closed_location_ids`, les tables fermées ce jour-là (mode « tables ») ;
 - bouton « Placement automatique » : `POST /bookings/{booking_id}/auto-place` ;
 - `overbooking_percent` vaut toujours 0 : le réglage peut disparaître de la caisse.
+
+Ce qui a été fait côté caisse :
+- fiche réservation : section HISTORIQUE (du plus récent au plus ancien, noms des tables lus dans `GET /bookings/availability/{date}` quand le journal cite une table qui n'est pas celle de la réservation) ; l'historique de l'empreinte n'est plus répété dans le bloc empreinte ;
+- alerte « Table fermée » et bouton « Placement automatique » (même condition que le back-office : confirmée, aucune table posée par l'équipe, à placer ou avec une suggestion) ;
+- écran d'attribution des tables : tables fermées ce jour-là listées sous le plan, confirmation avant d'y placer la réservation ;
+- plan de salle en consultation, mode « tables » seulement : « Fermer à la réservation » (cette table ou toute la salle ; « Pour aujourd'hui » ou « Sans limite ») et « Rouvrir » pour une fermeture active aujourd'hui (y compris une période datée posée depuis le back-office). Les périodes datées et « chaque année » restent dans le back-office.
+
+Non fait : aucun réglage de surréservation n'était affiché en caisse, rien à retirer.
