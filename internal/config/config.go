@@ -61,6 +61,15 @@ type App struct {
 	// dans diagnostic_events (docs/robustesse-alertes.md, A3). Facultative :
 	// vide, la tâche RunOpsAlerts ne fait rien (avertissement au démarrage).
 	OpsAlertEmail string
+	// TurnstileSecretKey est la clé secrète Cloudflare Turnstile qui contrôle,
+	// côté serveur, le captcha de la page Téléchargements du site vitrine
+	// (POST /v1/public/apps/{app}/download-link). Absente, ce point d'entrée
+	// répond 503 : jamais d'ouverture par défaut.
+	TurnstileSecretKey string
+	// AppDownloadRequireCaptcha (APP_DOWNLOAD_REQUIRE_CAPTCHA=true) ferme
+	// l'ancien lien direct GET /v1/public/apps/{app}/download (410). À activer
+	// une fois la vitrine déployée avec le captcha. docs/telechargements-apps.md.
+	AppDownloadRequireCaptcha bool
 }
 
 // OpsAlertRecipients renvoie les adresses de OPS_ALERT_EMAIL, sans espaces ni
@@ -84,6 +93,8 @@ func Load() *AppConfig {
 			SignupContextSigningKey:      os.Getenv("SIGNUP_CONTEXT_SIGNING_KEY"),
 			DemoRequestNotificationEmail: os.Getenv("DEMO_REQUEST_NOTIFICATION_EMAIL"),
 			OpsAlertEmail:                os.Getenv("OPS_ALERT_EMAIL"),
+			TurnstileSecretKey:           os.Getenv("TURNSTILE_SECRET_KEY"),
+			AppDownloadRequireCaptcha:    strings.EqualFold(strings.TrimSpace(os.Getenv("APP_DOWNLOAD_REQUIRE_CAPTCHA")), "true"),
 		},
 		Database:    loadDatabase(),
 		Google:      loadGoogle(),

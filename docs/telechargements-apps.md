@@ -35,6 +35,48 @@ lisible (le visiteur arrive par un lien), pas l'enveloppe JSON de l'API.
   version en pilote n'est donc **pas** proposée au public ; la page propose la version ouverte
   précédente jusqu'à la fin du pilote (étape 8 de `docs/procedures/publier-version-pos.md`).
 
+## Captcha Cloudflare Turnstile (2026-12-21)
+
+Objectif : qu'un robot (crawler IA, aspirateur de site) ne puisse pas récupérer les APK. Décision du
+fondateur, journal : `docs/decisions-log.md` de la vitrine, 2026-12-21.
+
+`POST /v1/public/apps/{app}/download-link`, body `{ "turnstileToken": "<jeton du widget>" }`, public.
+L'API contrôle le jeton auprès de Cloudflare (`siteverify`, avec l'IP du visiteur) **avant** de
+lire la base, puis répond `{ "url": "<APK>", "version_code": n }` (`Cache-Control: no-store`).
+
+| Cas | Réponse |
+|---|---|
+| Nom d'application inconnu | 404, **sans** consommer le jeton (usage unique) |
+| Jeton absent ou corps illisible | 400, `status = captcha_required` |
+| Jeton refusé (invalide, expiré, déjà utilisé) | 403, `status = captcha_invalid` |
+| Cloudflare injoignable | 502, `status = captcha_check_failed` |
+| `TURNSTILE_SECRET_KEY` absente | 503, `status = captcha_unavailable` : jamais d'ouverture par défaut |
+| Aucune version publique | 404 |
+
+Pas de limitation de débit dédiée (choix du fondateur) : le captcha suffit.
+
+**Variables** : `TURNSTILE_SECRET_KEY` (clé secrète du widget, Cloudflare › Turnstile) et
+`APP_DOWNLOAD_REQUIRE_CAPTCHA`. La clé de site (publique) se pose côté vitrine
+(`PUBLIC_TURNSTILE_SITE_KEY`), avec le domaine `welloresto.fr` autorisé dans le widget.
+
+**Déploiement en deux temps** (sinon le bouton de la vitrine en ligne casse) :
+
+1. Déployer l'API avec `TURNSTILE_SECRET_KEY`, `APP_DOWNLOAD_REQUIRE_CAPTCHA` absente. Le lien
+   direct `GET .../download` fonctionne encore.
+2. Déployer la vitrine (widget + appel du `POST`). Vérifier un vrai téléchargement.
+3. Passer `APP_DOWNLOAD_REQUIRE_CAPTCHA=true` : `GET .../download` répond `410` avec un texte
+   renvoyant vers la page. Les mises à jour des appareils (`/app/version/check`,
+   `/kiosk/app/version-check`, `/cds/app/version-check`) ne sont pas concernées.
+
+**Limite à connaître** : le captcha protège le chemin de la page, pas le fichier. Tant que
+`storage.welloresto.fr` sert les APK publiquement, quiconque connaît l'adresse exacte les télécharge.
+D'où la règle : **téléverser chaque APK dans un dossier au nom aléatoire** (`apps/<app>/<32 hex>/…`,
+voir `docs/procedures/publier-version-pos.md`, étape 4) et mettre cette adresse dans `download_url`.
+Pour les versions déjà en ligne : téléverser à nouveau sous un dossier aléatoire, faire un `UPDATE
+app_version SET download_url = …`, puis supprimer l'ancien fichier (les appareils ne lisent que
+`download_url`). Étape suivante possible (non faite) : bucket privé et liens signés de courte durée,
+qui obligent à signer aussi les trois `version-check`.
+
 ## Mise à jour automatique de l'affichage client
 
 `POST /cds/app/version-check` (CDSAuth, token de l'écran), body `{ "version_code": <build

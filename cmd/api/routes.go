@@ -695,7 +695,15 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	// ---- App releases : téléchargement de la dernière version de la caisse,
 	// de la borne et de l'affichage client (table app_version), pour la page
 	// Téléchargements du site vitrine. Voir docs/telechargements-apps.md.
-	appreleasesH := appreleasesModule.NewHandler(appreleasesModule.NewService(appreleasesModule.NewRepository(selectedDB)))
+	// Captcha Cloudflare Turnstile sur le téléchargement (2026-12-21) : l'adresse
+	// de l'APK n'est donnée qu'après contrôle du jeton côté serveur. Avec
+	// APP_DOWNLOAD_REQUIRE_CAPTCHA=true, le lien direct GET .../download est
+	// fermé (410).
+	appreleasesService := appreleasesModule.NewService(appreleasesModule.NewRepository(selectedDB))
+	if turnstile := appreleasesModule.NewTurnstileVerifier(cfg.App.TurnstileSecretKey); turnstile != nil {
+		appreleasesService.WithCaptcha(turnstile)
+	}
+	appreleasesH := appreleasesModule.NewHandler(appreleasesService).RequireCaptcha(cfg.App.AppDownloadRequireCaptcha)
 
 	// ---- Services ----
 	servicesRepo := servicesModule.NewServicesRepository(selectedDB)
@@ -1087,6 +1095,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			// la dernière version publique de chaque application (caisse,
 			// borne, cds) — remplace les pages PHP de storage.welloresto.fr.
 			r.Get("/apps/{app}/download", appreleasesH.Download)
+			// Même résultat, derrière le captcha Turnstile (jeton dans le
+			// corps) : c'est ce que la vitrine appelle depuis 2026-12-21.
+			r.Post("/apps/{app}/download-link", appreleasesH.DownloadLink)
 		})
 
 		r.Route("/auth", func(r chi.Router) {

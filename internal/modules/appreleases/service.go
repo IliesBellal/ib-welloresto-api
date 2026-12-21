@@ -15,11 +15,27 @@ type releaseReader interface {
 }
 
 type Service struct {
-	repo releaseReader
+	repo     releaseReader
+	verifier CaptchaVerifier
 }
 
 func NewService(repo releaseReader) *Service {
 	return &Service{repo: repo}
+}
+
+// WithCaptcha branche le contrôle du captcha utilisé par POST
+// /v1/public/apps/{app}/download-link. Sans lui (secret absent), ce point
+// d'entrée refuse toute demande : jamais d'ouverture par défaut.
+func (s *Service) WithCaptcha(v CaptchaVerifier) *Service {
+	s.verifier = v
+	return s
+}
+
+// IsPublicApp indique si name désigne une application exposée au public, sans
+// interroger la base ni consommer un jeton captcha.
+func (s *Service) IsPublicApp(name string) bool {
+	_, ok := publicApps[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 // Latest renvoie la dernière version publique de l'application nommée app

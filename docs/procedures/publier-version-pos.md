@@ -29,10 +29,17 @@ ceux déjà publiés et ne se réutilise jamais. Vérifier le plus haut `version
 ### 2. Construire et contrôler la signature
 
 ```powershell
-flutter build apk --release
+flutter build apk --release --obfuscate --split-debug-info=build\symbols
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio1\jbr"
 & "D:\Android\Sdk\build-tools\36.0.0\apksigner.bat" verify --print-certs build\app\outputs\flutter-apk\app-release.apk
 ```
+
+`--obfuscate` rend le code Dart illisible une fois l'APK décompilé (2026-12-21, protection contre la
+copie ; la CGU interdit déjà la rétro-ingénierie, art. 3.2). Garder le dossier `build\symbols` de
+chaque version (hors dépôt, avec l'APK) : il sert à relire une trace d'erreur
+(`flutter symbolize -i trace.txt -d build\symbols`). Vérifier la caisse sur une tablette avant de
+publier : le code du POS n'utilise ni `runtimeType.toString()` ni `Enum.toString()` (seuls cas que
+l'obfuscation casserait), mais un essai reste obligatoire.
 
 Le `SHA-256 digest` doit être exactement
 `6f568c32fb5ceec833b2ba46e2b9133ee3d4e4dfb427f37a6b9a47b9d57afef4`. **S'il diffère, ne pas publier.**
@@ -49,9 +56,12 @@ Garder la valeur affichée.
 
 ### 4. Téléverser
 
-Sur `storage.welloresto.fr/apps/reception/`, comme aujourd'hui (la méthode de téléversement n'est
-décrite dans aucun dépôt). Vérifier ensuite que le lien se télécharge et que la taille du fichier
-est correcte.
+Sur `storage.welloresto.fr/apps/reception/`, **dans un dossier au nom aléatoire** (2026-12-21) :
+`apps/reception/<32 caractères hexadécimaux>/app-reception-136.apk`, par exemple avec
+`openssl rand -hex 16`. L'adresse n'est ainsi devinable ni depuis la page Téléchargements ni depuis
+le nom de fichier ; elle n'est donnée que par l'API (captcha, ou mise à jour d'un appareil connecté).
+Ne jamais téléverser sous un nom prévisible. La méthode de téléversement n'est décrite dans aucun
+dépôt. Vérifier ensuite que le lien se télécharge et que la taille du fichier est correcte.
 
 ### 5. Déclarer la version en base de prod
 
@@ -62,7 +72,7 @@ INSERT INTO app_version
   (app_id, version_code, last_functional_version_code, download_url, checksum_sha256, release_date)
 VALUES
   ('WR_RECEPTION', 136, 0,
-   'https://storage.welloresto.fr/apps/reception/app-reception-136.apk',
+   'https://storage.welloresto.fr/apps/reception/<dossier aléatoire>/app-reception-136.apk',
    '<empreinte de l''étape 3>', '2026-10-20 02:00:00+02');
 ```
 

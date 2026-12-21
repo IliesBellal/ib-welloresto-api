@@ -119,3 +119,5 @@ func TestDownload_DatabaseErrorIs500(t *testing.T) {
 		t.Fatalf("status = %d, attendu 500", rec.Code)
 	}
 }
+
+func chiRouter() *chi.Mux { return chi.NewRouter() }
