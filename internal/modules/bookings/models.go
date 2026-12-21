@@ -42,6 +42,8 @@ type BookingAvailabilityResponse struct {
 	Slots      []BookingSlot          `json:"booking_slots"`
 	Date       string                 `json:"requested_date"`
 	DayOfWeek  int                    `json:"day_of_week"`
+	// ClosedLocationIDs : tables fermées à la réservation ce jour-là.
+	ClosedLocationIDs []string `json:"closed_location_ids,omitempty"`
 }
 
 type Location struct {

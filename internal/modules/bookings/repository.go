@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sort"
 	"strings"
 	"time"
 	"welloresto-api/internal/database/dbx"
@@ -1387,12 +1388,17 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 	// Mode « tables » (docs/reservation-tables.md §5.2) : vue du personnel,
 	// tables réservées au passage comprises. nil = mode couverts.
 	var tableFilter func([]bookingcore.ComputedSlot) []bookingcore.ComputedSlot
+	var closedIDs []string
 	if day, derr := time.ParseInLocation("2006-01-02", requestedDate, loc); derr == nil {
 		dayStart := day.UTC()
 		if snap := bookingcore.TablesForAvailability(ctx, r.database, merchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), ""); snap != nil {
 			// Capacité : les places des tables ouvertes ce jour-là, pas la
 			// valeur saisie par plage (docs/reservation-tables-v2.md §3).
 			seats := snap.OpenSeats(day)
+			for id := range snap.ClosedOn(day) {
+				closedIDs = append(closedIDs, id)
+			}
+			sort.Strings(closedIDs)
 			for i := range timeRanges {
 				timeRanges[i].BookingCapacity = seats
 			}
@@ -1443,6 +1449,9 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 		Date:       requestedDate,
 		DayOfWeek:  dayOfWeek,
 		Status:     "1",
+		// Tables fermées à la réservation ce jour-là (mode « tables ») :
+		// la caisse avertit avant d'y placer quelqu'un (§3.3).
+		ClosedLocationIDs: closedIDs,
 	}
 
 	return resp, nil

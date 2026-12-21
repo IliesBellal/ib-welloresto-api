@@ -242,6 +242,6 @@ Fiche réservation : alerte « Table fermée » (`closed_location_ids`) ; bouton
 À brancher, mêmes routes que le back-office :
 - historique de la fiche : `GET /bookings/{booking_id}/history` (libellés : voir `bookingHistory.ts` du back-office) ;
 - fermeture d'une salle ou d'une table depuis le plan : `POST /bookings/closures` avec `scope: "today"` (« pour aujourd'hui ») ou `"open_ended"` (« sans limite »), `DELETE /bookings/closures/{id}` pour rouvrir, `GET /bookings/closures` pour l'afficher ; message « N réservations à replacer » d'après `effects` ;
-- alerte « Table fermée » sur la fiche (`closed_location_ids`) et avertissement quand l'équipe choisit une table fermée ;
+- alerte « Table fermée » sur la fiche (`closed_location_ids`) et avertissement quand l'équipe choisit une table fermée : `GET /bookings/availability/{date}` renvoie `closed_location_ids`, les tables fermées ce jour-là (mode « tables ») ;
 - bouton « Placement automatique » : `POST /bookings/{booking_id}/auto-place` ;
 - `overbooking_percent` vaut toujours 0 : le réglage peut disparaître de la caisse.
