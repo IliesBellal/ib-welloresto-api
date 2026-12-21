@@ -224,3 +224,24 @@ Pas de nom du client dans le journal : l'écran affiche le numéro de la réserv
 | R3 | Le bouton refuse une réservation qui a des tables choisies par l'équipe. | Règle du lot E : un choix du personnel n'est jamais défait automatiquement. |
 | R4 | Les réservations « à placer » ne bloquent pas la réorganisation. | Elles n'occupent aucune table et sont déjà signalées à l'équipe. |
 | R5 | Pas de passe d'optimisation la veille pour l'instant. | Décision d'Ilies ; à revoir sur les chiffres (`booking_moved`, « à placer »). |
+
+## 5. Écrans
+
+### 5.1 Back-office (`wello-back-office`, branche `staging`)
+
+Réservations › Paramètres, carte « Placement automatique par table » et, en mode « tables » :
+- **Type de remplissage** : trois choix avec leur explication ; enregistré tout de suite (`PUT /bookings/settings` avec `table_fill_mode`).
+- **Ordre de priorité et couverts minimum** : salles puis tables à glisser (ou flèches), minimum de couverts par table (vide = aucun, pas plus que les places). L'ordre ne s'affiche qu'en mode « Ordre de priorité » ; le minimum, toujours.
+- **Fermetures à la réservation** : liste (période, motif, auteur), « Fermer une salle ou une table » (du / au, sans limite, chaque année, motif), « Rouvrir ». Après l'enregistrement, le message reprend `effects` : réservations déplacées, à replacer, gardées par l'équipe.
+- **Créneaux** : places en lecture seule en mode « tables » ; champ de surréservation supprimé.
+
+Fiche réservation : alerte « Table fermée » (`closed_location_ids`) ; bouton « Placement automatique » pour une réservation confirmée à placer ou sans table, sans table choisie par l'équipe ; historique des déplacements (`booking_moved`) et de leur origine.
+
+### 5.2 Caisse (`wello_resto_flutter`) — à faire après le code du lot E côté caisse
+
+À brancher, mêmes routes que le back-office :
+- historique de la fiche : `GET /bookings/{booking_id}/history` (libellés : voir `bookingHistory.ts` du back-office) ;
+- fermeture d'une salle ou d'une table depuis le plan : `POST /bookings/closures` avec `scope: "today"` (« pour aujourd'hui ») ou `"open_ended"` (« sans limite »), `DELETE /bookings/closures/{id}` pour rouvrir, `GET /bookings/closures` pour l'afficher ; message « N réservations à replacer » d'après `effects` ;
+- alerte « Table fermée » sur la fiche (`closed_location_ids`) et avertissement quand l'équipe choisit une table fermée ;
+- bouton « Placement automatique » : `POST /bookings/{booking_id}/auto-place` ;
+- `overbooking_percent` vaut toujours 0 : le réglage peut disparaître de la caisse.
