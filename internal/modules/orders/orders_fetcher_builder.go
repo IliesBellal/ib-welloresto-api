@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/modules/bookingcore"
 	"welloresto-api/internal/modules/deliveryzone"
 	"welloresto-api/internal/orderfees"
 
@@ -1060,7 +1062,53 @@ func (r *OrdersFetcher) FetchAndBuildOrders(ctx context.Context, merchantID stri
 		}
 	}
 
+	// Nombre de réservations des clients : calculé depuis bookings (la colonne
+	// customer_nb_bookings n'est jamais alimentée), en une requête pour toute
+	// la liste. Jamais bloquant : en cas d'échec, le compteur reste à 0.
+	r.attachCustomerBookingCounts(ctx, orders)
+
 	return orders, nil
+}
+
+// attachCustomerBookingCounts renseigne Customer.CustomerNbBookings des
+// commandes lues.
+func (r *OrdersFetcher) attachCustomerBookingCounts(ctx context.Context, orders []models.Order) {
+	seen := map[int64]struct{}{}
+	ids := []int64{}
+	for i := range orders {
+		c := orders[i].Customer
+		if c == nil || c.CustomerID == nil {
+			continue
+		}
+		id, err := strconv.ParseInt(*c.CustomerID, 10, 64)
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	counts, err := bookingcore.CustomerBookingCounts(ctx, dbx.GetDB(ctx, r.database), ids)
+	if err != nil {
+		logger.FromContext(ctx).Warn("customer booking counts not loaded", zap.Error(err))
+	}
+	for i := range orders {
+		c := orders[i].Customer
+		if c == nil || c.CustomerID == nil {
+			continue
+		}
+		id, err := strconv.ParseInt(*c.CustomerID, 10, 64)
+		if err != nil {
+			continue
+		}
+		n := counts[id]
+		c.CustomerNbBookings = &n
+	}
 }
 
 // temporaryAddressZone repère une livraison à adresse ponctuelle dont la zone

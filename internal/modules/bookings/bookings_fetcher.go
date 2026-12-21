@@ -30,7 +30,7 @@ func (f *BookingFetcher) FetchAndBuildBookings(ctx context.Context, req *Booking
             c.customer_id, b.sequence_number,
             c.customer_name, c.customer_tel, c.customer_email, b.comment,
             b.booking_date_from, b.booking_date_to, b.creation_date,
-            c.customer_nb_orders, c.customer_nb_bookings, bs.code,
+            c.customer_nb_orders, ` + bookingcore.CustomerBookingsCountSQL("c.customer_id") + `, bs.code,
             m.fullName AS business_name, m.address, m.timezone,
             bs.default_booking_duration, COALESCE(m.logo_url, ''),
             CASE
