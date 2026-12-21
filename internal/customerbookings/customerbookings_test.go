@@ -1,4 +1,4 @@
-package bookingcore
+package customerbookings
 
 import (
 	"strings"
@@ -19,8 +19,8 @@ func TestCustomerCountedStatusesSQL(t *testing.T) {
 	}
 }
 
-func TestCustomerBookingsCountSQLTargetsCustomer(t *testing.T) {
-	got := CustomerBookingsCountSQL("c.customer_id")
+func TestCountSQLTargetsCustomer(t *testing.T) {
+	got := CountSQL("c.customer_id")
 	if !strings.Contains(got, "cb.customer_id = c.customer_id") || !strings.HasPrefix(got, "(SELECT COUNT(*) FROM bookings cb") {
 		t.Errorf("sous-requête inattendue : %s", got)
 	}

@@ -12,7 +12,7 @@ import (
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/models"
-	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/customerbookings"
 	"welloresto-api/internal/modules/deliveryzone"
 	"welloresto-api/internal/orderfees"
 
@@ -1093,7 +1093,7 @@ func (r *OrdersFetcher) attachCustomerBookingCounts(ctx context.Context, orders 
 		return
 	}
 
-	counts, err := bookingcore.CustomerBookingCounts(ctx, dbx.GetDB(ctx, r.database), ids)
+	counts, err := customerbookings.Counts(ctx, dbx.GetDB(ctx, r.database), ids)
 	if err != nil {
 		logger.FromContext(ctx).Warn("customer booking counts not loaded", zap.Error(err))
 	}
