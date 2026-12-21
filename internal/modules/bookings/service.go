@@ -182,6 +182,10 @@ func (s *BookingsService) AcceptBooking(ctx context.Context, token, bookingID st
 	if err != nil {
 		return nil, err
 	}
+	if previousStatus != bookingcore.StatusConfirmed {
+		s.logStaffEvent(ctx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingAccepted,
+			map[string]interface{}{"previous_status": previousStatus})
+	}
 	// Mode « tables » : placée à l'acceptation (docs/reservation-tables.md §6.1).
 	bookingcore.PlaceBooking(ctx, s.db, user.MerchantID, bookingID)
 	s.broadcastBookingsUpdated(user.MerchantID)
@@ -236,8 +240,15 @@ func (s *BookingsService) DenyBooking(ctx context.Context, token, bookingID stri
 	if err != nil {
 		return nil, err
 	}
+	if previousStatus != bookingcore.StatusDenied {
+		metadata := map[string]interface{}{"previous_status": previousStatus}
+		if req != nil && req.DeletionReasonID != nil {
+			metadata["deletion_reason_id"] = *req.DeletionReasonID
+		}
+		s.logStaffEvent(ctx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingDenied, metadata)
+	}
 	s.broadcastBookingsUpdated(user.MerchantID)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -302,8 +313,8 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 		}
 	}
 
-	if s.events != nil {
-		metadata := map[string]interface{}{}
+	if s.events != nil && previousStatus != bookingcore.StatusCancelled {
+		metadata := map[string]interface{}{"previous_status": previousStatus}
 		if req != nil && req.DeletionReasonID != nil {
 			metadata["deletion_reason_id"] = *req.DeletionReasonID
 		}
@@ -314,7 +325,7 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeBookingCancelled,
-			Source:     bookingevents.SourcePOS,
+			Source:     bookingevents.StaffSource(ctx),
 			Actor:      user.UserID,
 			Metadata:   metadata,
 		}); err != nil && s.log != nil {
@@ -323,7 +334,7 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -458,32 +469,32 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		}
 		bookingcore.PlaceBooking(txCtx, s.db, user.MerchantID, bookingID)
 
+		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
+		if err != nil {
+			return err
+		}
+		// Écarts avant / après (dates UTC, couverts, client, tables
+		// replacées) ; la note n'est signalée que modifiée.
 		if s.events != nil {
 			if err := s.events.Log(txCtx, bookingevents.Event{
 				MerchantID: user.MerchantID,
 				BookingID:  bookingID,
 				EventType:  bookingevents.TypeBookingModified,
-				Source:     bookingevents.SourcePOS,
+				Source:     bookingevents.StaffSource(ctx),
 				Actor:      user.UserID,
-				Metadata: map[string]interface{}{
-					"booking_date_from": req.BookingDateFrom,
-					"booking_date_to":   req.BookingDateTo,
-					"party_size":        partySize,
-				},
+				Metadata:   bookingDiff(booking, result),
 			}); err != nil && s.log != nil {
 				s.log.Warn("booking reschedule event log failed", zap.Error(err))
 			}
 		}
-
-		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 	s.notifyBookingMessage(ctx, user.MerchantID, result, s.comm.SendModification)
 
 	return map[string]interface{}{
@@ -546,7 +557,14 @@ func (s *BookingsService) AssignBookingLocations(ctx context.Context, token, boo
 		bookingcore.SetNeedsPlacement(txCtx, s.db, user.MerchantID, bookingID, needs)
 
 		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
-		return err
+		if err != nil {
+			return err
+		}
+		if from, to := bookingLocationIDs(booking), bookingLocationIDs(result); !sameIDs(from, to) {
+			s.logStaffEvent(txCtx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingTablesChanged,
+				map[string]interface{}{"from_location_ids": from, "to_location_ids": to})
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

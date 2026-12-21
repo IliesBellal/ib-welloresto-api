@@ -47,14 +47,14 @@ func (s *BookingsService) NoShowBooking(ctx context.Context, token, bookingID st
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeNoShow,
-			Source:     bookingevents.SourcePOS,
+			Source:     bookingevents.StaffSource(ctx),
 			Actor:      user.UserID,
 			Metadata:   metadata,
 		}); err != nil && s.log != nil {
 			s.log.Warn("booking no_show event log failed", zap.Error(err))
 		}
 	}
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	// Notification temps réel POS (WebSocket + FCM).
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeBookingNoShow)

@@ -413,6 +413,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	bookingCommService.SetBrandResolver(merchantBrands)
 	bookingsRepo := bookingsModule.NewBookingsRepository(selectedDB, log)
 	bookingCommService.SetEmailChannelGate(bookingsRepo)
+	// Journal des réservations : messages remis au prestataire.
+	bookingCommService.SetEventLog(bookingEventsRepo)
 	bookingsService := bookingsModule.NewBookingsService(bookingsRepo, selectedDB, mailService, smsService, bookingEventsRepo, notificationService, bookingCommService, log)
 
 	// Empreinte bancaire des réservations (docs/reservation-empreinte.md) :
@@ -2410,6 +2412,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 		r.Post("/create", bookingsH.CreateBooking)
 		r.Get("/{booking_id}", bookingsH.GetBooking)
+		r.Get("/{booking_id}/history", bookingsH.GetBookingHistory)
 
 		// Empreinte bancaire (docs/reservation-empreinte.md §7.1) : aucune
 		// permission supplémentaire (D7).

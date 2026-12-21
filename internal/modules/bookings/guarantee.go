@@ -35,15 +35,16 @@ func (s *BookingsService) SetGuaranteeSync(g GuaranteeSync) {
 // syncGuarantee : après le COMMIT, sans retarder la réponse au personnel. Un
 // échec (Stripe injoignable) laisse l'empreinte telle quelle : la tâche de
 // rattrapage la libère plus tard.
-func (s *BookingsService) syncGuarantee(merchantID, bookingID, actor string) {
+func (s *BookingsService) syncGuarantee(ctx context.Context, merchantID, bookingID, actor string) {
 	g := s.guarantee
 	if g == nil {
 		return
 	}
+	source := bookingevents.StaffSource(ctx)
 	safego.Go("booking-guarantee-sync", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		g.SyncBooking(ctx, merchantID, bookingID, bookingevents.SourcePOS, actor)
+		g.SyncBooking(ctx, merchantID, bookingID, source, actor)
 	})
 }
 
@@ -123,6 +124,16 @@ func (s *BookingsService) ResolveAwaitingGuarantee(ctx context.Context, merchant
 	n, err := res.RowsAffected()
 	if err != nil {
 		return "", false, err
+	}
+	if n == 1 && status == bookingcore.StatusConfirmed {
+		// Acceptation automatique, une fois la carte enregistrée.
+		s.logEvent(ctx, bookingevents.Event{
+			MerchantID: merchantID,
+			BookingID:  bookingID,
+			EventType:  bookingevents.TypeBookingAccepted,
+			Source:     bookingevents.SourceSystem,
+			Metadata:   map[string]interface{}{"previous_status": bookingcore.StatusAwaitingGuarantee, "auto": true},
+		})
 	}
 	if n == 1 {
 		// Mode « tables » : placée à sa confirmation (docs/reservation-tables.md §6.1).

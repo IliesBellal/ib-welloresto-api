@@ -47,3 +47,60 @@ Une plage `hours_of_operation` porte à la fois les horaires d'ouverture (`day_o
 | H3 | « Réservations acceptées : non » par plage (colonne `bookings_enabled`). | Avant, il fallait supprimer la plage, ce qui fermait aussi l'établissement. |
 | H4 | Nouvelle plage sans plage d'origine : 0 place, avec un message dans le back-office. | Pas de valeur inventée (avant : 20). En mode tables, les places viennent des tables (§3). |
 | H5 | Réservations hors des nouveaux horaires signalées, jamais annulées. | Le restaurateur décide : prévenir le client ou garder la réservation. |
+
+---
+
+## 2. Historique de chaque réservation
+
+### 2.1 Règle
+
+Toute action sur une réservation est notée dans `booking_events` (migration 059), dans la même transaction que l'action quand il y en a une. Le journal ne contient **aucune donnée personnelle du client** : des identifiants (`customer_id`, tables, motif) et des écarts seulement. Le nom, le téléphone et l'e-mail vivent sur la fiche client ; l'anonymiser anonymise donc la réservation, ses commandes et son historique. La note de la réservation n'est jamais recopiée (`comment_changed: true` seulement).
+
+L'écriture passe par un point de sauvegarde (`bookingevents.Log`) : un échec du journal ne fait jamais échouer l'action, ni la transaction qui l'entoure sous Postgres.
+
+### 2.2 Événements
+
+| Événement | Quand | Source | Métadonnées |
+|---|---|---|---|
+| `booking_created` | Toute création (`bookingcore.CreateBooking`) | `pos` / `backoffice` (personnel), `public` (en ligne) | `status`, `party_size`, `booking_date_from/to` (UTC, RFC 3339), `channel` (`staff`, `web`, `widget`), `customer_id` |
+| `booking_accepted` | Demande acceptée par le personnel ; ou confirmée automatiquement après l'enregistrement de la carte (`source: system`, `auto: true`) | personnel / `system` | `previous_status` |
+| `booking_denied` | Demande refusée | personnel | `previous_status`, `deletion_reason_id` |
+| `booking_cancelled` | Annulation par le personnel, le client en ligne, par SMS, à l'expiration d'une demande ou d'une carte non enregistrée (existait) | personnel / `public` / `system` | `previous_status`, `deletion_reason_id`, `late_cancellation`, `reason` |
+| `booking_modified` | Modification par le personnel ou le client en ligne | personnel / `public` | Écarts `{from, to}` : `booking_date_from/to`, `party_size`, `customer_id`, `status`, `location_ids` ; `comment_changed` |
+| `booking_tables_changed` | Tables choisies par le personnel (seulement si elles changent) | personnel | `from_location_ids`, `to_location_ids` |
+| `booking_auto_placed`, `booking_needs_placement` | Placement automatique (lot E, existait) | `system` | tables, combinaison, motif |
+| `booking_seated`, `booking_completed`, `no_show` | Arrivée, départ, absence (existait) | personnel / `system` | `previous_status` |
+| `booking_message_sent` | Message remis au prestataire (Brevo) | `system` | `kind` (`confirmation`, `reminder`, `modification`, `cancellation`, `reconfirmation`), `channel` (`email`, `sms`), `provider_message_id` |
+| `guarantee_*`, `waitlist_*`, `sms_*`, `order_customer_kept` | Empreinte, liste d'attente, réponses SMS, commande liée (existaient) | — | — |
+
+**Personnel : caisse ou back-office.** Le middleware d'authentification dépose l'en-tête `X-App-Source` dans le contexte (`models.ContextAppSource`) ; `bookingevents.StaffSource(ctx)` donne `backoffice` pour le back-office, `pos` sinon. L'acteur est l'identifiant du membre du personnel. Avant ce lot, toutes les actions étaient notées `pos`, y compris celles du back-office.
+
+### 2.3 Lecture
+
+`GET /bookings/{booking_id}/history` (mêmes droits que la lecture de la réservation) :
+
+```json
+{ "status": "ok", "events": [
+  { "id": "bev_…", "event_type": "booking_modified", "source": "backoffice",
+    "actor_id": "usr_…", "actor_name": "Marie Martin",
+    "metadata": { "party_size": { "from": 2, "to": 4 } },
+    "created_at": "2026-12-21T18:02:11Z" } ] }
+```
+
+Du plus ancien au plus récent ; `actor_name` est le nom du membre du personnel (vide pour le client et les actions automatiques) ; `404` pour une réservation d'un autre établissement. Index facultatif : migration `249_booking_events_booking_index` (la lecture marche sans).
+
+Back-office : bloc « Historique » de la fiche réservation (il remplace celui de l'empreinte, dont les événements y figurent). Caisse : au lot 5.
+
+### 2.4 Bug corrigé au passage
+
+La modification en ligne (`POST /rsv/{slug}/booking/{number}/update`) vérifiait les places pour le nouveau nombre de couverts mais n'enregistrait que la date et le statut : le changement de couverts et de note était perdu sans message. Les deux sont maintenant enregistrés (couverts à 0 ou note absente : inchangés), avec les mêmes bornes de couverts qu'à la création.
+
+### 2.5 Décisions
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| J1 | Identifiants et écarts seulement, jamais le nom, le téléphone, l'e-mail ni le texte de la note. | L'anonymisation de la fiche client suffit (RGPD), sans repasser sur le journal. |
+| J2 | Le journal ne bloque jamais l'action (point de sauvegarde, erreur ignorée et journalisée). | Une réservation perdue coûte plus qu'une ligne d'historique manquante. |
+| J3 | Messages notés à la remise au prestataire, pas à la livraison. | La livraison arrive plus tard par webhook (`outbound_messages`) ; l'historique dit ce qui a été envoyé. |
+| J4 | Actions sans effet (accepter une réservation déjà confirmée, mêmes tables) non notées. | L'historique reste lisible. |
+| J5 | Expiration d'une demande : `booking_cancelled` avec `reason: pending_expired` (existant), pas de nouvel événement. | Même effet pour le client et le carnet. |

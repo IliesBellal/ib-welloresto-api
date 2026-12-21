@@ -12,6 +12,7 @@ import (
 	redisclient "welloresto-api/internal/infrastructure/redis"
 	"welloresto-api/internal/modules/bookingcomm"
 	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingevents"
 	"welloresto-api/internal/modules/bookingguarantee"
 	"welloresto-api/internal/modules/bookings"
 	"welloresto-api/internal/modules/bookingwidget"
@@ -484,6 +485,18 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 	}
 	requestedDateStr := bookingcore.NormalizeRequestedDate(startTime)
 
+	// Couverts absents : ceux de la réservation ; sinon mêmes bornes qu'à la
+	// création.
+	if req.Booking.PartySize <= 0 {
+		req.Booking.PartySize = stored.PartySize
+	}
+	if req.Booking.PartySize < merchant.ReserveMinimumPartySize {
+		return PublicBookingResponse{Status: "minimum_party_size_not_reached", Error: "Minimum party size not reached"}
+	}
+	if merchant.ReserveMaximumPartySize < req.Booking.PartySize {
+		return PublicBookingResponse{Status: "maximum_party_size_reached", Error: "Maximum party size reached"}
+	}
+
 	req.Booking.BookingID = stored.BookingID
 	req.Booking.Status = bookingcore.StatusPending
 	// 4. Auto-acceptation si activée
@@ -519,6 +532,15 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 		req.Booking.EndDate = startTime.Add(time.Duration(duration) * time.Minute).UTC().Format("2006-01-02 15:04:05")
 		if err := s.repo.UpdateBooking(txCtx, req.Booking); err != nil {
 			return err
+		}
+		if after, err := s.repo.GetBookingByNumber(txCtx, req.Booking.BookingNumber, merchant.MerchantID); err == nil && after != nil {
+			s.repo.LogEvent(txCtx, bookingevents.Event{
+				MerchantID: merchant.MerchantID,
+				BookingID:  stored.BookingID,
+				EventType:  bookingevents.TypeBookingModified,
+				Source:     bookingevents.SourcePublic,
+				Metadata:   publicBookingDiff(stored, after),
+			})
 		}
 		// Mode « tables » : tables gardées si elles conviennent encore,
 		// sinon replacée ou « à placer » (docs/reservation-tables.md §6.2).
@@ -597,6 +619,19 @@ func (s *reservationService) CancelReservation(ctx context.Context, qr string, b
 	err = s.repo.CancelBookingPublic(ctx, merchant.MerchantID, bookingNumber)
 	if err != nil {
 		return GenericResponse{Status: "2", Error: err.Error()}
+	}
+	if previous := bookingcore.NormalizeLegacyStatus(stored.Status); previous != bookingcore.StatusCancelled {
+		metadata := map[string]interface{}{"previous_status": previous}
+		if late {
+			metadata["late_cancellation"] = true
+		}
+		s.repo.LogEvent(ctx, bookingevents.Event{
+			MerchantID: merchant.MerchantID,
+			BookingID:  stored.BookingID,
+			EventType:  bookingevents.TypeBookingCancelled,
+			Source:     bookingevents.SourcePublic,
+			Metadata:   metadata,
+		})
 	}
 	if s.guarantee != nil {
 		s.guarantee.AfterPublicCancel(ctx, merchant.MerchantID, stored.BookingID, late)

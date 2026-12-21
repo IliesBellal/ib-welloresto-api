@@ -12,6 +12,8 @@ import (
 	"strings"
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
+	"welloresto-api/internal/models"
+	"welloresto-api/internal/utils/dbutils"
 )
 
 // Types d'événements journalisés.
@@ -29,6 +31,27 @@ const (
 	TypeBookingSeated     = "booking_seated"
 	TypeBookingCompleted  = "booking_completed"
 	TypeBookingReminder   = "booking_reminder_sent"
+	// Cycle de vie complet (docs/reservation-tables-v2.md §2). Aucune donnée
+	// personnelle du client dans les métadonnées : des identifiants et des
+	// écarts seulement (le nom, le téléphone et l'e-mail vivent sur la fiche
+	// client, anonymisée avec la réservation).
+	//
+	// booking_created : status, party_size, booking_date_from/to (UTC),
+	// channel (staff, web, widget…), customer_id.
+	TypeBookingCreated = "booking_created"
+	// booking_accepted : demande acceptée (auto=true quand l'acceptation
+	// automatique la confirme après l'enregistrement de la carte).
+	TypeBookingAccepted = "booking_accepted"
+	// booking_denied : demande refusée (deletion_reason_id).
+	TypeBookingDenied = "booking_denied"
+	// booking_tables_changed : tables choisies par le personnel
+	// (from_location_ids, to_location_ids).
+	TypeBookingTablesChanged = "booking_tables_changed"
+	// booking_message_sent : message remis au prestataire (kind :
+	// confirmation, reminder, modification, cancellation, reconfirmation ;
+	// channel : email, sms). Jamais l'adresse ni le numéro.
+	TypeBookingMessageSent = "booking_message_sent"
+
 	// TypeOrderCustomerKept : la commande ouverte sur la table de la
 	// réservation avait déjà un autre client, qui a été gardé.
 	TypeOrderCustomerKept = "order_customer_kept"
@@ -72,6 +95,16 @@ const (
 	SourceBackoffice = "backoffice"
 )
 
+// StaffSource : source d'une action du personnel, d'après l'en-tête
+// X-App-Source de la requête (le back-office envoie « backoffice », la caisse
+// rien).
+func StaffSource(ctx context.Context) string {
+	if v, _ := ctx.Value(models.ContextAppSource).(string); strings.EqualFold(strings.TrimSpace(v), SourceBackoffice) {
+		return SourceBackoffice
+	}
+	return SourcePOS
+}
+
 // Event décrit une entrée du journal. BookingID et WaitlistID sont optionnels
 // (l'un ou l'autre selon le contexte). Metadata est sérialisé en JSON.
 type Event struct {
@@ -94,7 +127,10 @@ func NewRepository(db *sql.DB) *Repository {
 }
 
 // Log insère un événement. Best-effort côté appelant : l'erreur est retournée
-// mais ne doit pas faire échouer l'action métier principale.
+// mais ne doit pas faire échouer l'action métier principale. Dans une
+// transaction, l'insertion passe par un point de sauvegarde : un échec (table
+// absente, valeur refusée) ne rend pas la transaction de l'appelant
+// inutilisable sous Postgres.
 func (r *Repository) Log(ctx context.Context, e Event) error {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -127,19 +163,22 @@ func (r *Repository) Log(ctx context.Context, e Event) error {
 		}
 	}
 
-	_, err := db.ExecContext(ctx, `
+	sctx := dbutils.WithSavepoints(ctx)
+	return dbutils.Isolated(sctx, func() error {
+		_, err := db.ExecContext(sctx, `
 		INSERT INTO booking_events (
 			id, merchant_id, booking_id, waitlist_id, event_type, source, actor, metadata
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		helpers.GeneratePrefixedID("bev"),
-		e.MerchantID,
-		bookingID,
-		waitlistID,
-		e.EventType,
-		source,
-		actor,
-		metadata,
-	)
-	return err
+			helpers.GeneratePrefixedID("bev"),
+			e.MerchantID,
+			bookingID,
+			waitlistID,
+			e.EventType,
+			source,
+			actor,
+			metadata,
+		)
+		return err
+	})
 }

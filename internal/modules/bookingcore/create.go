@@ -9,6 +9,7 @@ import (
 	"time"
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/models"
+	"welloresto-api/internal/modules/bookingevents"
 	"welloresto-api/internal/modules/customers"
 	"welloresto-api/internal/utils"
 	"welloresto-api/internal/utils/dbutils"
@@ -110,10 +111,37 @@ func CreateBooking(ctx context.Context, db *sql.DB, customerRepo *customers.Cust
 
 		bookingID = strconv.FormatInt(id, 10)
 		bookingNumber = number
+		logBookingCreated(txCtx, db, p, bookingID, *customerID)
 		return nil
 	})
 
 	return bookingID, bookingNumber, err
+}
+
+// logBookingCreated journalise la création (docs/reservation-tables-v2.md
+// §2), dans la transaction de l'insertion. Le personnel est l'acteur des
+// créations « staff » (caisse ou back-office) ; les autres viennent du client
+// en ligne. Best-effort : le journal ne bloque pas la réservation.
+func logBookingCreated(ctx context.Context, db *sql.DB, p CreateBookingParams, bookingID, customerID string) {
+	source, actor := bookingevents.SourcePublic, ""
+	if p.Source == "staff" {
+		source, actor = bookingevents.StaffSource(ctx), p.CreatedBy
+	}
+	_ = bookingevents.NewRepository(db).Log(ctx, bookingevents.Event{
+		MerchantID: p.MerchantID,
+		BookingID:  bookingID,
+		EventType:  bookingevents.TypeBookingCreated,
+		Source:     source,
+		Actor:      actor,
+		Metadata: map[string]interface{}{
+			"status":            p.Status,
+			"party_size":        p.PartySize,
+			"booking_date_from": p.StartLocal.UTC().Format(time.RFC3339),
+			"booking_date_to":   p.EndLocal.UTC().Format(time.RFC3339),
+			"channel":           p.Source,
+			"customer_id":       customerID,
+		},
+	})
 }
 
 // insertBooking insère la réservation et retourne le booking_id auto-généré.

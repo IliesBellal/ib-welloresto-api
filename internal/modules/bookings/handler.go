@@ -581,3 +581,18 @@ func (h *BookingsHandler) ListBookingsBackOffice(w http.ResponseWriter, r *http.
 		"bookings": resp.Bookings,
 	})
 }
+
+// GetBookingHistory : GET /bookings/{booking_id}/history — journal complet de
+// la réservation (docs/reservation-tables-v2.md §2), pour la caisse et le
+// back-office. Mêmes droits que la lecture de la réservation.
+func (h *BookingsHandler) GetBookingHistory(w http.ResponseWriter, r *http.Request) {
+	events, err := h.svc.BookingHistory(r.Context(), chi.URLParam(r, "booking_id"))
+	if err != nil {
+		models.SendErrorJSON(w, "bookings", "history", err)
+		return
+	}
+	models.SendJSON(w, http.StatusOK, "bookings", "history", map[string]interface{}{
+		"status": "ok",
+		"events": events,
+	})
+}

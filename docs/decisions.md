@@ -1,3 +1,14 @@
+### Réservation, suite du lot E — historique de chaque réservation (API + back-office, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §2 ; décisions J1 à J5 (§2.5).
+- **Toute action est notée dans `booking_events`** : création (personnel ou en ligne), acceptation, refus, annulation, modification avec écarts avant / après, tables choisies, messages remis au prestataire, en plus de l'existant (placement, arrivée, absence, empreinte, liste d'attente).
+- **Aucune donnée personnelle du client** dans le journal : identifiants et écarts seulement, la note signalée modifiée sans son texte.
+- **Caisse ou back-office** : la source vient de l'en-tête `X-App-Source` (avant, tout était noté `pos`).
+- **`GET /bookings/{booking_id}/history`** avec le nom du membre du personnel ; bloc « Historique » dans la fiche réservation du back-office.
+- **Bug corrigé** : une modification en ligne perdait le nouveau nombre de couverts et la note.
+
+Déploiement : migration 249 (index, facultative). Statut : poussé sur les branches `staging` de l'API et du back-office.
+
 ### Réservation, suite du lot E — horaires d'ouverture et créneaux de réservation séparés (API + back-office, 2026-12-21)
 
 Plan dans `docs/reservation-tables-v2.md` §1 ; décisions H1 à H5 (§1.4).
