@@ -55,7 +55,7 @@ func callDeliverySMS(t *testing.T, repo *fakeDeliverySMSRepo, premium bool, body
 
 func TestDeliverySMS_GetWithoutSettingsIsOffWithDefaults(t *testing.T) {
 	code, view := callDeliverySMS(t, &fakeDeliverySMSRepo{}, true, "")
-	want := DeliverySMSView{Template: defaultTrackingTemplate, SenderName: "Wello Resto", Premium: true, SMSAvailable: true, SMSUnitPrice: 7}
+	want := DeliverySMSView{Template: defaultTrackingTemplate, SenderName: "WelloResto", Premium: true, SMSAvailable: true, SMSUnitPrice: 7}
 	if code != http.StatusOK || view != want {
 		t.Fatalf("code = %d, view = %+v, want %+v", code, view, want)
 	}
@@ -75,7 +75,7 @@ func TestDeliverySMS_GetShowsLockedSettings(t *testing.T) {
 // Un nom trop long n'est pas utilisé à l'envoi : l'écran montre celui qui part.
 func TestDeliverySMS_GetShowsTheSenderReallyUsed(t *testing.T) {
 	repo := &fakeDeliverySMSRepo{row: &deliverySMSRow{SenderName: "Pizzeria Roma Metz"}}
-	if _, view := callDeliverySMS(t, repo, true, ""); view.SenderName != "Wello Resto" {
+	if _, view := callDeliverySMS(t, repo, true, ""); view.SenderName != "WelloResto" {
 		t.Fatalf("sender = %q, want the default sender", view.SenderName)
 	}
 }

@@ -24,7 +24,7 @@ Texte vide : texte par défaut (`defaultTrackingTemplate`).
 |---|---|
 | `enabled` | interrupteur de ce SMS, **seul champ modifiable** |
 | `template` | texte du SMS, en lecture seule |
-| `sender_name` | expéditeur qui partira vraiment (« Wello Resto » si le nom enregistré est vide ou dépasse 11 caractères), en lecture seule |
+| `sender_name` | expéditeur qui partira vraiment (« WelloResto » si le nom enregistré est vide ou dépasse 11 caractères), en lecture seule |
 | `premium`, `sms_unit_price` | en lecture seule : livraison premium, prix d'un SMS en centimes |
 | `sms_available` | toujours vrai, lu par les back-offices déjà en ligne |
 

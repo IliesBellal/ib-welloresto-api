@@ -77,7 +77,8 @@ func TestMarketingRepository_Postgres(t *testing.T) {
 		t.Fatalf("GetSMSUnitPrice(unknown merchant) = (%v, %v), want the default price", unitPrice, err)
 	}
 
-	// Premier enregistrement : INSERT, puis second : branche DO UPDATE (upsert)
+	// Premier enregistrement : INSERT, puis second : branche DO UPDATE (upsert).
+	// Un SMS de 3 segments puis un de 2, à 7 c le segment.
 	if err := repo.RecordSMSCost(ctx, merchantID, 3, 7); err != nil {
 		t.Fatalf("RecordSMSCost (insert) failed against postgres: %v", err)
 	}
@@ -85,14 +86,14 @@ func TestMarketingRepository_Postgres(t *testing.T) {
 		t.Fatalf("RecordSMSCost (upsert) failed against postgres: %v", err)
 	}
 
-	var smsCount, totalCost int
+	var smsCount, segmentCount, totalCost int
 	err = db.QueryRowContext(ctx, `
-		SELECT sms_count, total_cost FROM merchant_sms_monthly
-		WHERE merchant_id = $1`, merchantID).Scan(&smsCount, &totalCost)
+		SELECT sms_count, segment_count, total_cost FROM merchant_sms_monthly
+		WHERE merchant_id = $1`, merchantID).Scan(&smsCount, &segmentCount, &totalCost)
 	if err != nil {
 		t.Fatalf("read back: %v", err)
 	}
-	if smsCount != 5 || totalCost != 35 {
-		t.Fatalf("expected 5 sms / cost 35, got %d / %d", smsCount, totalCost)
+	if smsCount != 2 || segmentCount != 5 || totalCost != 35 {
+		t.Fatalf("expected 2 sms / 5 segments / cost 35, got %d / %d / %d", smsCount, segmentCount, totalCost)
 	}
 }

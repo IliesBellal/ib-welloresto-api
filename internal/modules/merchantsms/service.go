@@ -1,9 +1,11 @@
 // Package merchantsms est le point d'envoi des SMS faits pour le compte d'un
 // établissement (suivi de livraison, réservations, liste d'attente, planning,
 // confirmation ScanNOrder). Chaque SMS effectivement accepté par Brevo est
-// comptabilisé dans merchant_sms_monthly (nombre + coût au prix unitaire de
-// l'établissement). Les SMS propres à Wello (OTP, relances de paiement) ne
-// passent pas par ici et ne sont pas comptés.
+// comptabilisé dans merchant_sms_monthly au segment : nombre de messages,
+// nombre de segments (celui que Brevo facture, smsCount) et coût = segments ×
+// prix unitaire de l'établissement. Les SMS propres à Wello (OTP, relances de
+// paiement) ne passent pas par ici et ne sont pas comptés.
+// Voir docs/sms-comptage-segments.md.
 package merchantsms
 
 import (
@@ -23,13 +25,14 @@ import (
 // defaultSenderName est l'expéditeur utilisé quand l'établissement n'a pas de
 // nom d'expéditeur SMS exploitable (Brevo : 11 caractères alphanumériques max).
 const (
-	defaultSenderName   = "Wello Resto"
+	defaultSenderName   = "WelloResto"
 	maxSenderNameLength = 11
 )
 
-// Sender envoie un SMS de façon synchrone (brevo_sms.BrevoSMS.SendSMS).
+// Sender envoie un SMS de façon synchrone (brevo_sms.BrevoSMS.SendSMS) et
+// renvoie son identifiant et le nombre de segments facturés.
 type Sender interface {
-	SendSMS(senderID, phoneNumber, message string) (messageID string, err error)
+	SendSMS(senderID, phoneNumber, message string) (sms.SendResult, error)
 }
 
 // SMSService est le contrat consommé par le module delivery_sessions.
@@ -65,12 +68,17 @@ func (s *Service) Send(ctx context.Context, merchantID, senderID, phoneNumber, m
 	if s.sender == nil {
 		return "", errors.New("merchantsms: no SMS sender configured")
 	}
-	messageID, err := s.sender.SendSMS(senderID, phoneNumber, message)
+	result, err := s.sender.SendSMS(senderID, phoneNumber, message)
 	if err != nil {
 		return "", err
 	}
-	s.recordSent(ctx, merchantID)
-	return messageID, nil
+	segments := result.Segments
+	if segments <= 0 {
+		// Brevo n'a pas donné smsCount : estimation sur le texte envoyé.
+		segments = sms.Segments(message)
+	}
+	s.recordSent(ctx, merchantID, segments)
+	return result.MessageID, nil
 }
 
 // SendAsync est la variante non bloquante de Send. onSent n'est appelé qu'en
@@ -95,7 +103,7 @@ func (s *Service) SendAsync(ctx context.Context, merchantID, senderID, phoneNumb
 // SendOrderConfirmationSMS envoie, sans bloquer, la confirmation de commande
 // ScanNOrder au client de l'établissement.
 func (s *Service) SendOrderConfirmationSMS(ctx context.Context, merchantID, phoneNumber string, data sms.OrderConfirmationSMSData) {
-	s.SendAsync(ctx, merchantID, "WelloResto", phoneNumber, sms.OrderConfirmationMessage(data), nil)
+	s.SendAsync(ctx, merchantID, defaultSenderName, phoneNumber, sms.OrderConfirmationMessage(data), nil)
 }
 
 var internationalPhonePattern = regexp.MustCompile(`^\+[0-9]{8,15}$`)
@@ -159,7 +167,7 @@ func (s *Service) SendTransactional(ctx context.Context, merchantID, phone, mess
 	return err
 }
 
-func (s *Service) recordSent(ctx context.Context, merchantID string) {
+func (s *Service) recordSent(ctx context.Context, merchantID string, segments int) {
 	if strings.TrimSpace(merchantID) == "" {
 		s.log.Warn("merchantsms: SMS sent without merchant, not counted")
 		return
@@ -169,7 +177,7 @@ func (s *Service) recordSent(ctx context.Context, merchantID string) {
 		s.log.Warn("merchantsms: SMS unit price unavailable, default price applied", zap.String("merchant_id", merchantID), zap.Error(err))
 		unitPrice = defaultSMSUnitPrice
 	}
-	if err := s.repo.RecordSMSCost(ctx, merchantID, 1, unitPrice); err != nil {
+	if err := s.repo.RecordSMSCost(ctx, merchantID, segments, unitPrice); err != nil {
 		s.log.Error("merchantsms: failed to count sent SMS", zap.String("merchant_id", merchantID), zap.Error(err))
 	}
 }
