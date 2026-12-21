@@ -16,6 +16,7 @@ import (
 	deliverooModule "welloresto-api/internal/modules/deliveroo"
 	accountingExportModule "welloresto-api/internal/modules/pos/accounting"
 	ubereatsModule "welloresto-api/internal/modules/ubereats"
+	smsBillingModule "welloresto-api/internal/modules/smsbilling"
 	subscriptionInvoicesModule "welloresto-api/internal/modules/subscriptioninvoices"
 	subscriptionsModule "welloresto-api/internal/modules/subscriptions"
 	upsellModule "welloresto-api/internal/modules/upsell"
@@ -49,6 +50,9 @@ type TasksManager struct {
 	// SubscriptionInvoiceService — envoi des factures d'abonnement
 	// (RunSubscriptionInvoiceDocuments). Nil tant que SetupRoutes ne l'a pas branché.
 	SubscriptionInvoiceService *subscriptionInvoicesModule.Service
+	// SMSBillingService — consommation SMS ajoutée à la facture d'abonnement
+	// (RunSMSBilling). Nil tant que SetupRoutes ne l'a pas branché.
+	SMSBillingService *smsBillingModule.Service
 	// AccountingSyncService — envoi des écritures de ventes aux logiciels de
 	// comptabilité (RunAccountingSync). Nil tant que SetupRoutes ne l'a pas branché.
 	AccountingSyncService *accountingSyncModule.Service

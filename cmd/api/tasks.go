@@ -96,6 +96,10 @@ func SetupTasks(
 	// étend explicitement celui-ci plutôt que d'en enregistrer un second.
 	add("@hourly", taskManager.RunDunningCascade)
 	add("@hourly", taskManager.RunTrialExpiryCheck)
+	// Consommation SMS du mois écoulé ajoutée à la facture d'abonnement Stripe
+	// (docs/sms-facturation.md) : rejouable, un mois en attente d'abonnement
+	// facturable est repris au passage suivant.
+	add("@hourly", taskManager.RunSMSBilling)
 
 	// ── Conformité caisse (lot B) ────────────────────────────────────────────
 	// Clôtures fiscales journalières, mensuelles et annuelles scellées

@@ -87,6 +87,7 @@ import (
 	accountingSyncModule "welloresto-api/internal/modules/accountingsync"
 	pennylaneProvider "welloresto-api/internal/modules/accountingsync/providers/pennylane"
 	payoutsModule "welloresto-api/internal/modules/payouts"
+	smsBillingModule "welloresto-api/internal/modules/smsbilling"
 	subscriptionInvoicesModule "welloresto-api/internal/modules/subscriptioninvoices"
 	planningModule "welloresto-api/internal/modules/planning"
 	planningcommModule "welloresto-api/internal/modules/planningcomm"
@@ -932,6 +933,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	}
 	subscriptionInvoiceService := subscriptionInvoicesModule.NewService(subscriptionInvoicesModule.NewRepository(selectedDB), stripeManager, invoiceStore, mailService, log)
 	taskManager.SubscriptionInvoiceService = subscriptionInvoiceService
+	// SMS des établissements : RunSMSBilling (cron) ajoute la consommation du
+	// mois écoulé à la prochaine facture d'abonnement (docs/sms-facturation.md).
+	taskManager.SMSBillingService = smsBillingModule.NewService(smsBillingModule.NewRepository(selectedDB), stripeManager, log.Named("sms-billing"))
 	stripeWebhookService.SetSubscriptionInvoices(subscriptionInvoiceService)
 	subscriptionInvoicesH := subscriptionInvoicesModule.NewHandler(subscriptionInvoiceService)
 

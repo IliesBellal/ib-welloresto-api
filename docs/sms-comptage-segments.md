@@ -1,6 +1,6 @@
 # Comptage des SMS des établissements au segment
 
-Mis en place le 2026-12-21. Préalable à la facturation des SMS sur la facture Stripe des établissements (à venir).
+Mis en place le 2026-12-21. Préalable à la facturation des SMS sur la facture Stripe des établissements ([sms-facturation.md](sms-facturation.md)).
 
 ## Ce qui est compté
 
