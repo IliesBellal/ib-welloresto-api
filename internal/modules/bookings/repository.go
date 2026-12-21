@@ -1243,7 +1243,6 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 	}
 
 	occupation := r.computeOccupation(existingBookings, params, rules)
-	capacityMultiplier := 100 + params.OverbookingPercent
 
 	// Une plage doit couvrir toute la fenêtre demandée (bornes de service,
 	// first/last booking time) pour que la fenêtre soit jouable.
@@ -1281,7 +1280,12 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 		return false, nil
 	}
 
-	capacity := (coveringRange.BookingCapacity * capacityMultiplier) / 100
+	// Plus de surréservation ; en mode « tables », les places des tables
+	// ouvertes ce jour-là (docs/reservation-tables-v2.md §3).
+	capacity := coveringRange.BookingCapacity
+	if seats, ok := bookingcore.TableModeCapacity(ctx, r.database, merchantID, from); ok {
+		capacity = seats
+	}
 	interval := params.SlotIntervalMinutes
 	if interval <= 0 {
 		interval = 15
@@ -1386,12 +1390,18 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 	if day, derr := time.ParseInLocation("2006-01-02", requestedDate, loc); derr == nil {
 		dayStart := day.UTC()
 		if snap := bookingcore.TablesForAvailability(ctx, r.database, merchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), ""); snap != nil {
+			// Capacité : les places des tables ouvertes ce jour-là, pas la
+			// valeur saisie par plage (docs/reservation-tables-v2.md §3).
+			seats := snap.OpenSeats(day)
+			for i := range timeRanges {
+				timeRanges[i].BookingCapacity = seats
+			}
 			party := params.ReserveMinimumPartySize
 			if party < 1 {
 				party = 1
 			}
 			tableFilter = func(slots []bookingcore.ComputedSlot) []bookingcore.ComputedSlot {
-				filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, party, false, params.OverbookingPercent > 0)
+				filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, party, false)
 				if fellBack {
 					bookingcore.ReportTableEngineFailure(ctx, merchantID, "", "staff_availability", nil)
 				}

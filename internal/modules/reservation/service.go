@@ -784,6 +784,22 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		})
 	}
 
+	// Mode « tables » (docs/reservation-tables.md §5.2) : capacité = places
+	// des tables ouvertes ce jour-là (docs/reservation-tables-v2.md §3), puis
+	// seulement les créneaux où une table est libre. Aussi appelé sous le
+	// verrou de capacité à la création : même calcul, revérifié (§5.3).
+	var snap *bookingcore.TableSnapshot
+	if len(rawRanges) > 0 {
+		dayStart := requestedDateTime.UTC()
+		snap = s.repo.TablesForAvailability(ctx, merchant.MerchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), excludeBookingNumber)
+		if snap != nil {
+			seats := snap.OpenSeats(requestedDateTime)
+			for i := range rawRanges {
+				rawRanges[i].BookingCapacity = seats
+			}
+		}
+	}
+
 	slots := bookingcore.ComputeSlots(
 		bookingcore.SlotParams{
 			RequestedDate:   requestedDate,
@@ -796,18 +812,12 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		time.Now().UTC(),
 	)
 
-	// Mode « tables » (docs/reservation-tables.md §5.2) : seulement les
-	// créneaux où une table est libre. Aussi appelé sous le verrou de
-	// capacité à la création : même calcul, revérifié (§5.3).
-	if len(slots) > 0 {
-		dayStart := requestedDateTime.UTC()
-		if snap := s.repo.TablesForAvailability(ctx, merchant.MerchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), excludeBookingNumber); snap != nil {
-			filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, partySize, true, merchant.OverbookingPercent > 0)
-			if fellBack {
-				bookingcore.ReportTableEngineFailure(ctx, merchant.MerchantID, "", "public_availability", nil)
-			}
-			slots = filtered
+	if snap != nil && len(slots) > 0 {
+		filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, partySize, true)
+		if fellBack {
+			bookingcore.ReportTableEngineFailure(ctx, merchant.MerchantID, "", "public_availability", nil)
 		}
+		slots = filtered
 	}
 	return slots, nil
 }

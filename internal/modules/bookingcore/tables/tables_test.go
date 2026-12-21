@@ -125,6 +125,11 @@ func req(party int) Request {
 	return Request{Party: party, Start: at(1, 0), End: at(2, 30), Online: true}
 }
 
+func withFill(r Request, fill FillMode) Request {
+	r.Fill = fill
+	return r
+}
+
 func TestPlace(t *testing.T) {
 	two, four, six := Table{ID: "1", Seats: 2}, Table{ID: "2", Seats: 4}, Table{ID: "3", Seats: 6}
 	combo := Combination{ID: 7, TableIDs: []string{"1", "2"}, Seats: 6}
@@ -144,8 +149,10 @@ func TestPlace(t *testing.T) {
 		{"occupation qui finit au début : libre", []Table{four}, nil,
 			[]Busy{{TableIDs: []string{"2"}, Start: at(-1, 0), End: at(1, 0), Party: 2}}, req(3), []string{"2"}, false},
 		{"groupe seulement sans table seule", []Table{two, four}, []Combination{combo}, nil, req(5), []string{"1", "2"}, true},
-		{"table seule préférée à un groupe plus petit", []Table{two, four, six}, []Combination{{ID: 8, TableIDs: []string{"1", "2"}, Seats: 5}}, nil,
-			req(5), []string{"3"}, false},
+		{"éviter de rapprocher : table seule préférée à un groupe plus petit", []Table{two, four, six}, []Combination{{ID: 8, TableIDs: []string{"1", "2"}, Seats: 5}}, nil,
+			withFill(req(5), FillAvoidJoining), []string{"3"}, false},
+		{"remplir au mieux : groupe exact préféré à une table trop grande", []Table{two, four, six}, []Combination{{ID: 8, TableIDs: []string{"1", "2"}, Seats: 5}}, nil,
+			req(5), []string{"1", "2"}, true},
 		{"groupe dont une table est prise", []Table{two, four}, []Combination{combo},
 			[]Busy{{TableIDs: []string{"1"}, Start: at(1, 0), End: at(2, 0), Party: 2}}, req(5), nil, false},
 		{"réservée au passage exclue en ligne", []Table{{ID: "1", Seats: 4, WalkInOnly: true}, six}, nil, nil, req(3), []string{"3"}, false},
@@ -170,6 +177,127 @@ func TestPlace(t *testing.T) {
 				t.Fatalf("got %+v (%v), want %v", p, ok, c.want)
 			}
 		})
+	}
+}
+
+// La salle de l'exemple du cadrage (docs/reservation-tables-v2.md §3) : trois
+// tables de 2, une de 4, une de 6, une de 8, toutes rapprochables.
+func exampleRoom() ([]Table, []Combination) {
+	list := []Table{{ID: "1", Seats: 2}, {ID: "2", Seats: 2}, {ID: "3", Seats: 2}, {ID: "4", Seats: 4}, {ID: "6", Seats: 6}, {ID: "8", Seats: 8}}
+	seats := map[string]int{}
+	for _, t := range list {
+		seats[t.ID] = t.Seats
+	}
+	var combos []Combination
+	id := int64(0)
+	ids := []string{"1", "2", "3", "4", "6", "8"}
+	for i := 0; i < len(ids); i++ {
+		for j := i + 1; j < len(ids); j++ {
+			id++
+			combos = append(combos, Combination{ID: id, TableIDs: []string{ids[i], ids[j]}, Seats: seats[ids[i]] + seats[ids[j]]})
+			for k := j + 1; k < len(ids); k++ {
+				id++
+				combos = append(combos, Combination{ID: id, TableIDs: []string{ids[i], ids[j], ids[k]}, Seats: seats[ids[i]] + seats[ids[j]] + seats[ids[k]]})
+			}
+		}
+	}
+	return list, combos
+}
+
+func busyOn(ids ...string) []Busy {
+	var out []Busy
+	for _, id := range ids {
+		out = append(out, Busy{TableIDs: []string{id}, Start: at(1, 0), End: at(2, 30), Party: 2, Ref: "b" + id})
+	}
+	return out
+}
+
+func TestPlaceFillModes(t *testing.T) {
+	room, combos := exampleRoom()
+	cases := []struct {
+		name  string
+		busy  []Busy
+		party int
+		fill  FillMode
+		want  []string
+	}{
+		{"tout libre, groupe de 6 : la table de 6 (remplir au mieux)", nil, 6, FillBestFit, []string{"6"}},
+		{"tout libre, groupe de 6 : la table de 6 (éviter de rapprocher)", nil, 6, FillAvoidJoining, []string{"6"}},
+		{"T6 prise, groupe de 6 : T4 + T2, aucune place vide", busyOn("6"), 6, FillBestFit, []string{"1", "4"}},
+		{"T6 prise, groupe de 6 : T8 (éviter de rapprocher)", busyOn("6"), 6, FillAvoidJoining, []string{"8"}},
+		{"T4 prise, groupe de 4 : T2 + T2", busyOn("4"), 4, FillBestFit, []string{"1", "2"}},
+		{"T4 prise, groupe de 4 : T6 (éviter de rapprocher)", busyOn("4"), 4, FillAvoidJoining, []string{"6"}},
+		{"par défaut : remplir au mieux", busyOn("6"), 6, "", []string{"1", "4"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := req(c.party)
+			r.Fill = c.fill
+			p, ok := Place(room, combos, c.busy, r)
+			if !ok || !reflect.DeepEqual(p.TableIDs, c.want) {
+				t.Fatalf("got %v (%v), want %v", p.TableIDs, ok, c.want)
+			}
+		})
+	}
+}
+
+// À places vides et nombre de tables égaux, remplir au mieux garde le plus de
+// combinaisons libres.
+func TestPlaceBestFitKeepsCombinations(t *testing.T) {
+	list := []Table{{ID: "1", Seats: 4}, {ID: "2", Seats: 4}, {ID: "3", Seats: 4}}
+	// La 1 et la 3 se rapprochent de la 2 ; la 2 au milieu casse deux groupes.
+	combos := []Combination{{ID: 1, TableIDs: []string{"1", "2"}, Seats: 8}, {ID: 2, TableIDs: []string{"2", "3"}, Seats: 8}}
+	p, ok := Place(list, combos, nil, req(4))
+	if !ok || p.TableIDs[0] == "2" {
+		t.Fatalf("got %v, want une table du bout (1 ou 3)", p.TableIDs)
+	}
+}
+
+func TestPlacePriority(t *testing.T) {
+	// Ordre : la 8 d'abord (salle principale), puis la 2, puis la 4.
+	list := []Table{{ID: "2", Seats: 2, Rank: 2}, {ID: "4", Seats: 4, Rank: 3}, {ID: "8", Seats: 8, Rank: 1}}
+	combos := []Combination{{ID: 1, TableIDs: []string{"2", "4"}, Seats: 6}}
+	r := withFill(req(2), FillPriority)
+	if p, ok := Place(list, combos, nil, r); !ok || p.TableIDs[0] != "8" {
+		t.Fatalf("got %v, want la 8 (première de la liste)", p.TableIDs)
+	}
+	// Couverts minimum : la 8 ne part pas sur un couple.
+	list[2].MinCovers = 5
+	if p, ok := Place(list, combos, nil, r); !ok || p.TableIDs[0] != "2" {
+		t.Fatalf("got %v, want la 2 (la 8 demande 5 couverts)", p.TableIDs)
+	}
+	// Personnel : le minimum ne s'applique pas.
+	staff := r
+	staff.Online = false
+	if p, ok := Place(list, combos, nil, staff); !ok || p.TableIDs[0] != "8" {
+		t.Fatalf("personnel : got %v, want la 8", p.TableIDs)
+	}
+	// Aucune table seule : la première combinaison de la liste.
+	r6 := withFill(req(6), FillPriority)
+	list[2].MinCovers = 0
+	if p, ok := Place(list, combos, busyOn("8"), r6); !ok || p.CombinationID == nil {
+		t.Fatalf("got %+v, want la combinaison 2 + 4", p)
+	}
+}
+
+func TestPlaceClosedTables(t *testing.T) {
+	room, combos := exampleRoom()
+	r := req(6)
+	r.Closed = map[string]bool{"6": true, "4": true}
+	p, ok := Place(room, combos, nil, r)
+	if !ok {
+		t.Fatal("rien de placé")
+	}
+	for _, id := range p.TableIDs {
+		if id == "6" || id == "4" {
+			t.Fatalf("table fermée choisie : %v", p.TableIDs)
+		}
+	}
+	// Fermée : jamais choisie, même pour le personnel.
+	staff := r
+	staff.Online = false
+	if p, _ := Place([]Table{{ID: "6", Seats: 6}}, nil, nil, staff); len(p.TableIDs) > 0 {
+		t.Fatalf("personnel : table fermée proposée %v", p.TableIDs)
 	}
 }
 

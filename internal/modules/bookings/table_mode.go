@@ -71,6 +71,15 @@ func (s *BookingsService) attachTableMode(ctx context.Context, merchantID string
 	settings.TableMode = bookingcore.ReadTableMode(ctx, s.db, merchantID)
 	readiness := bookingcore.ReadTableModeReadiness(ctx, s.db, merchantID)
 	settings.TableModeReadiness = &readiness
+	settings.TableFillMode = s.repo.ReadFillMode(ctx, merchantID)
+	// Plus de surréservation (docs/reservation-tables-v2.md §3).
+	settings.OverbookingPercent = 0
+	if settings.TableMode == bookingcore.TableModeTables {
+		// Capacité calculée à partir des tables : l'avertissement « capacité
+		// supérieure aux places » ne s'applique pas.
+		settings.CapacityWarning = false
+		settings.TableSeats = settings.PhysicalCapacity
+	}
 }
 
 // applyTableMode écrit l'interrupteur (§8). Activation : plan utilisable

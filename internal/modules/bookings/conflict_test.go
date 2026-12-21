@@ -124,7 +124,6 @@ func TestPutBookingSettings_Validation(t *testing.T) {
 	invalidCases := []PutBookingSettingsRequest{
 		{MinBookingNoticeMinutes: -1, MaxBookingHorizonDays: 30, OverbookingPercent: 0, ReserveMinimumPartySize: 1, ReserveMaximumPartySize: 8},
 		{MinBookingNoticeMinutes: 0, MaxBookingHorizonDays: 0, OverbookingPercent: 0, ReserveMinimumPartySize: 1, ReserveMaximumPartySize: 8},
-		{MinBookingNoticeMinutes: 0, MaxBookingHorizonDays: 30, OverbookingPercent: 101, ReserveMinimumPartySize: 1, ReserveMaximumPartySize: 8},
 		{MinBookingNoticeMinutes: 0, MaxBookingHorizonDays: 30, OverbookingPercent: 0, ReserveMinimumPartySize: 9, ReserveMaximumPartySize: 8},
 	}
 
@@ -132,6 +131,18 @@ func TestPutBookingSettings_Validation(t *testing.T) {
 		if _, err := svc.PutBookingSettings(ctx, "tok", &req); !errors.Is(err, models.ErrInvalidInput) {
 			t.Fatalf("expected ErrInvalidInput, got %v for req %+v", err, req)
 		}
+	}
+}
+
+// La surréservation n'existe plus (docs/reservation-tables-v2.md §3.5) :
+// une valeur envoyée par un ancien client est remise à 0, jamais refusée.
+func TestPutBookingSettings_IgnoresOverbooking(t *testing.T) {
+	svc := &BookingsService{}
+	req := PutBookingSettingsRequest{MaxBookingHorizonDays: 30, OverbookingPercent: 101, ReserveMinimumPartySize: 9, ReserveMaximumPartySize: 8}
+	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
+	// Refusée pour la taille de groupe, pas pour le pourcentage, déjà remis à 0.
+	if _, err := svc.PutBookingSettings(ctx, "tok", &req); !errors.Is(err, models.ErrInvalidInput) || req.OverbookingPercent != 0 {
+		t.Fatalf("err = %v, overbooking = %d", err, req.OverbookingPercent)
 	}
 }
 

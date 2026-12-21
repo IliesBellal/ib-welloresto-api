@@ -25,20 +25,31 @@ const (
 )
 
 // TableSnapshot : tables, combinaisons et occupations d'un établissement,
-// chargées une fois par appel (pas une requête par créneau, §5.2).
+// chargées une fois par appel (pas une requête par créneau, §5.2). Fill :
+// type de remplissage ; Closures et Loc : fermetures à la réservation, par
+// date locale de l'établissement (docs/reservation-tables-v2.md §3).
 type TableSnapshot struct {
-	Tables []tables.Table
-	Combos []tables.Combination
-	Busy   []tables.Busy
+	Tables   []tables.Table
+	Combos   []tables.Combination
+	Busy     []tables.Busy
+	Fill     tables.FillMode
+	Closures []Closure
+	Floors   map[string]string // table → salle, pour les fermetures de salle
+	Loc      *time.Location
 }
 
-// FilterSlotsByTables retire les créneaux sans table libre pour party.
-// overbooking : surréservation réglée, le plafond en couverts suffit (§5.2,
-// étape 3) et les créneaux sont rendus tels quels. fellBack = true : erreur
-// ou calcul trop long, créneaux rendus tels quels (mode couverts) ; à
-// signaler par l'appelant.
-func FilterSlotsByTables(slots []ComputedSlot, snap *TableSnapshot, party int, online, overbooking bool) (out []ComputedSlot, fellBack bool) {
-	if snap == nil || overbooking || len(slots) == 0 {
+// Request : demande de placement complétée par le réglage et les fermetures
+// du jour de la réservation.
+func (s *TableSnapshot) Request(party int, start, end time.Time, online bool) tables.Request {
+	return tables.Request{Party: party, Start: start, End: end, Online: online, Fill: s.Fill, Closed: s.ClosedOn(start)}
+}
+
+// FilterSlotsByTables retire les créneaux sans table libre pour party (la
+// surréservation n'existe plus : docs/reservation-tables-v2.md §3).
+// fellBack = true : erreur ou calcul trop long, créneaux rendus tels quels
+// (mode couverts) ; à signaler par l'appelant.
+func FilterSlotsByTables(slots []ComputedSlot, snap *TableSnapshot, party int, online bool) (out []ComputedSlot, fellBack bool) {
+	if snap == nil || len(slots) == 0 {
 		return slots, false
 	}
 	defer func() {
@@ -62,9 +73,7 @@ func FilterSlotsByTables(slots []ComputedSlot, snap *TableSnapshot, party int, o
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		if _, ok := tables.Place(snap.Tables, snap.Combos, snap.Busy, tables.Request{
-			Party: party, Start: start, End: end, Online: online,
-		}); !ok {
+		if _, ok := tables.Place(snap.Tables, snap.Combos, snap.Busy, snap.Request(party, start, end, online)); !ok {
 			out[i].Available = false
 		}
 	}
@@ -91,14 +100,16 @@ func SafePlace(snap *TableSnapshot, req tables.Request) (p tables.Placement, ok,
 }
 
 // tablesFit : les tables ids (déjà attribuées) conviennent encore pour req :
-// toutes actives, assez de places, aucune occupée sur le créneau.
-func tablesFit(snap *TableSnapshot, ids []string, req tables.Request) bool {
+// toutes actives, assez de places, aucune occupée sur le créneau. strict
+// (tables attribuées automatiquement) : ni fermée ce jour-là, ni sous son
+// minimum de couverts ; le choix du personnel n'y est pas soumis.
+func tablesFit(snap *TableSnapshot, ids []string, req tables.Request, strict bool) bool {
 	if snap == nil || len(ids) == 0 {
 		return false
 	}
-	seats := map[string]int{}
+	byID := map[string]tables.Table{}
 	for _, t := range snap.Tables {
-		seats[t.ID] = t.Seats
+		byID[t.ID] = t
 	}
 	busy := map[string]bool{}
 	for _, b := range snap.Busy {
@@ -110,11 +121,14 @@ func tablesFit(snap *TableSnapshot, ids []string, req tables.Request) bool {
 	}
 	total := 0
 	for _, id := range ids {
-		s, ok := seats[id]
+		t, ok := byID[id]
 		if !ok || busy[id] {
 			return false
 		}
-		total += s
+		if strict && (req.Closed[id] || req.Party < t.MinCovers) {
+			return false
+		}
+		total += t.Seats
 	}
 	return total >= req.Party
 }

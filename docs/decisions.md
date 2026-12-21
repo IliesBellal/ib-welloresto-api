@@ -1,3 +1,14 @@
+### Réservation, suite du lot E — moteur de placement : remplissage, couverts minimum, fermetures, fin de la surréservation (API, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §3 ; décisions P1 à P6 (§3.7).
+- **Type de remplissage** : remplir au mieux (défaut, le moins de places perdues), éviter de rapprocher des tables (comportement d'avant) ou ordre de priorité (salles puis tables) ; vaut pour les placements suivants seulement.
+- **Couverts minimum par table** (facultatif) en ligne et en placement automatique ; le personnel passe outre.
+- **Fermetures à la réservation** d'une salle ou d'une table, par période (« chaque année » possible) ou depuis la caisse (aujourd'hui / sans limite) : réservations placées automatiquement replacées ou « à placer », celles du personnel gardées avec alerte, tout est noté.
+- **Mode « tables »** : capacité calculée à partir des tables ouvertes.
+- **Plus de surréservation** : pourcentage replié dans les capacités par la migration 251, ignoré par l'API.
+
+Déploiement : migrations 250 puis 251 avant l'API. Statut : API poussée sur `staging` ; écrans au lot 5.
+
 ### Réservation, suite du lot E — historique de chaque réservation (API + back-office, 2026-12-21)
 
 Plan dans `docs/reservation-tables-v2.md` §2 ; décisions J1 à J5 (§2.5).

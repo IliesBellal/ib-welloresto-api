@@ -72,6 +72,7 @@ func (s *BookingsService) GetBookingByID(ctx context.Context, token, bookingID s
 		return nil, err
 	}
 	s.attachSuggestedTables(ctx, user.MerchantID, booking)
+	s.attachClosedTables(ctx, user.MerchantID, booking)
 	return booking, nil
 }
 
@@ -630,9 +631,9 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 	if req.MaxBookingHorizonDays < 1 {
 		return nil, models.ErrInvalidInput
 	}
-	if req.OverbookingPercent < 0 || req.OverbookingPercent > 100 {
-		return nil, models.ErrInvalidInput
-	}
+	// Plus de surréservation (docs/reservation-tables-v2.md §3) : la valeur
+	// reçue est ignorée, la capacité de chaque plage l'intègre (migration 251).
+	req.OverbookingPercent = 0
 	if req.ReserveMinimumPartySize > req.ReserveMaximumPartySize {
 		return nil, models.ErrInvalidInput
 	}
@@ -646,6 +647,10 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 	if err != nil {
 		return nil, err
 	}
+	fillMode, err := validFillMode(req.TableFillMode)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := s.repo.UpsertBookingSettings(ctx, user.MerchantID, req); err != nil {
 		return nil, err
@@ -653,6 +658,11 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 
 	// Mode « tables » (docs/reservation-tables.md §8), après les autres
 	// réglages (la ligne existe alors forcément).
+	if fillMode != "" {
+		if err := s.repo.SetFillMode(ctx, user.MerchantID, fillMode); err != nil {
+			return nil, err
+		}
+	}
 	var activation *TableModeActivation
 	if tableMode != "" {
 		if activation, err = s.applyTableMode(ctx, user.MerchantID, tableMode); err != nil {

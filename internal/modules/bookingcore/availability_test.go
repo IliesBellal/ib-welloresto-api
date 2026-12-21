@@ -64,7 +64,9 @@ func TestResolveDurationMinutes_UsesMatchingRule(t *testing.T) {
 	}
 }
 
-func TestComputeSlots_AppliesOverbookingAndRangeTimes(t *testing.T) {
+// La surréservation n'existe plus (docs/reservation-tables-v2.md §3.5) :
+// un pourcentage resté en base ne change pas la capacité de la plage.
+func TestComputeSlots_IgnoresOverbookingAndAppliesRangeTimes(t *testing.T) {
 	settings := DefaultBookingSettings()
 	settings.OverbookingPercent = 10
 	settings.SlotIntervalMinutes = 15
@@ -89,8 +91,8 @@ func TestComputeSlots_AppliesOverbookingAndRangeTimes(t *testing.T) {
 	if slots[0].DateFrom != "2026-07-08 12:30:00" {
 		t.Fatalf("expected first slot at 12:30, got %s", slots[0].DateFrom)
 	}
-	if slots[0].Capacity != 44 {
-		t.Fatalf("expected overbooked capacity 44, got %d", slots[0].Capacity)
+	if slots[0].Capacity != 40 {
+		t.Fatalf("expected range capacity 40, got %d", slots[0].Capacity)
 	}
 	if slots[len(slots)-1].DateFrom != "2026-07-08 13:30:00" {
 		t.Fatalf("expected last slot at 13:30, got %s", slots[len(slots)-1].DateFrom)

@@ -7,10 +7,40 @@ import (
 
 // Table : une table réservable (places > 0). WalkInOnly : réservée au
 // passage, jamais choisie pour un placement automatique ou en ligne.
+// MinCovers : groupe minimum en ligne et au placement automatique (0 = aucun ;
+// le personnel peut passer outre). Rank : place dans l'ordre de priorité
+// (salle puis table, plus petit = d'abord), utilisé par FillPriority.
 type Table struct {
 	ID         string
 	Seats      int
 	WalkInOnly bool
+	MinCovers  int
+	Rank       int
+}
+
+// FillMode : type de remplissage (docs/reservation-tables-v2.md §3).
+type FillMode string
+
+const (
+	// FillBestFit (défaut) : le moins de places vides, puis le moins de
+	// tables, puis ce qui laisse le plus de combinaisons libres, puis le moins
+	// de trous dans le service.
+	FillBestFit FillMode = "best_fit"
+	// FillAvoidJoining : une table seule d'abord ; une combinaison seulement
+	// si aucune table seule ne suffit.
+	FillAvoidJoining FillMode = "avoid_joining"
+	// FillPriority : la première table de l'ordre de priorité qui suffit ;
+	// sinon la première combinaison (selon sa table la mieux classée).
+	FillPriority FillMode = "priority"
+)
+
+// ParseFillMode : valeur connue, ou FillBestFit.
+func ParseFillMode(v string) FillMode {
+	switch FillMode(v) {
+	case FillAvoidJoining, FillPriority:
+		return FillMode(v)
+	}
+	return FillBestFit
 }
 
 // Combination : groupe actif de tables (table_combinations, enabled).
@@ -31,13 +61,17 @@ type Busy struct {
 }
 
 // Request : réservation à placer sur [Start ; End[. Online : site public ou
-// placement automatique, qui excluent les tables réservées au passage ; le
-// personnel (Online = false) peut tout choisir.
+// placement automatique, qui excluent les tables réservées au passage et
+// respectent le minimum de couverts ; le personnel (Online = false) peut tout
+// choisir. Closed : tables fermées à la réservation ce jour-là, jamais
+// choisies (le personnel y place à la main). Fill : type de remplissage.
 type Request struct {
 	Party  int
 	Start  time.Time
 	End    time.Time
 	Online bool
+	Closed map[string]bool
+	Fill   FillMode
 }
 
 // Placement : tables choisies (triées) ; CombinationID si c'est un groupe.
@@ -57,10 +91,9 @@ const freeHorizon = 24 * time.Hour
 //  2. Les Busy sans table qui chevauchent sont placés d'abord (du plus grand
 //     groupe au plus petit) par la même règle ; sans place, ils sont ignorés
 //     (déjà « à placer »).
-//  3. La plus petite table libre qui suffit ; sinon le plus petit groupe dont
-//     toutes les tables sont libres. À places égales : la plage libre autour
-//     du créneau la plus courte (moins de trous dans le service), puis
-//     l'identifiant le plus petit.
+//  3. Le choix dépend de req.Fill (FillMode) ; à égalité, la plage libre
+//     autour du créneau la plus courte (moins de trous dans le service),
+//     puis l'identifiant le plus petit.
 func Place(tables []Table, combos []Combination, busy []Busy, req Request) (Placement, bool) {
 	if req.Party <= 0 || !req.End.After(req.Start) {
 		return Placement{}, false
@@ -101,7 +134,7 @@ func Place(tables []Table, combos []Combination, busy []Busy, req Request) (Plac
 
 	c := chooser{tables: byID, combos: sortedCombos(combos), taken: taken}
 	for _, u := range unplaced {
-		if p, ok := c.choose(Request{Party: u.Party, Start: req.Start, End: req.End, Online: req.Online}, nil); ok {
+		if p, ok := c.choose(Request{Party: u.Party, Start: req.Start, End: req.End, Online: req.Online, Closed: req.Closed, Fill: req.Fill}, nil); ok {
 			for _, id := range p.TableIDs {
 				taken[id] = true
 			}
@@ -158,15 +191,39 @@ func span(ids []string, windows map[string]window, req Request) time.Duration {
 }
 
 type candidate struct {
-	ids   []string
-	seats int
-	span  time.Duration
-	combo *int64
+	ids        []string
+	seats      int
+	span       time.Duration
+	combo      *int64
+	freeCombos int // combinaisons encore libres si on prend ces tables (FillBestFit)
+	rank       int // meilleure place dans l'ordre de priorité (FillPriority)
 }
 
-func (a candidate) better(b candidate) bool {
+func (a candidate) single() bool { return a.combo == nil }
+
+// better : a passe-t-il avant b pour le type de remplissage fill ?
+func (a candidate) better(b candidate, fill FillMode) bool {
+	switch fill {
+	case FillAvoidJoining:
+		if a.single() != b.single() {
+			return a.single()
+		}
+	case FillPriority:
+		if a.single() != b.single() {
+			return a.single()
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+	}
 	if a.seats != b.seats {
-		return a.seats < b.seats
+		return a.seats < b.seats // moins de places vides
+	}
+	if len(a.ids) != len(b.ids) {
+		return len(a.ids) < len(b.ids)
+	}
+	if fill == FillBestFit && a.freeCombos != b.freeCombos {
+		return a.freeCombos > b.freeCombos
 	}
 	if a.span != b.span {
 		return a.span < b.span
@@ -178,39 +235,85 @@ func (a candidate) better(b candidate) bool {
 }
 
 func (c chooser) usable(t Table, req Request) bool {
-	return !c.taken[t.ID] && !(req.Online && t.WalkInOnly)
+	if c.taken[t.ID] || req.Closed[t.ID] {
+		return false
+	}
+	return !req.Online || (!t.WalkInOnly && req.Party >= t.MinCovers)
 }
 
 func (c chooser) choose(req Request, windows map[string]window) (Placement, bool) {
-	var best *candidate
+	var cands []candidate
 	for _, t := range c.tables {
 		if t.Seats < req.Party || !c.usable(t, req) {
 			continue
 		}
-		cand := candidate{ids: []string{t.ID}, seats: t.Seats, span: span([]string{t.ID}, windows, req)}
-		if best == nil || cand.better(*best) {
-			best = &cand
-		}
+		cands = append(cands, candidate{ids: []string{t.ID}, seats: t.Seats, span: span([]string{t.ID}, windows, req), rank: t.Rank})
 	}
-	if best == nil {
-		for i := range c.combos {
-			combo := c.combos[i]
-			if combo.Seats < req.Party || !c.comboUsable(combo, req) {
-				continue
-			}
-			id := combo.ID
-			cand := candidate{ids: combo.TableIDs, seats: combo.Seats, span: span(combo.TableIDs, windows, req), combo: &id}
-			if best == nil || cand.better(*best) {
-				best = &cand
-			}
+	for i := range c.combos {
+		combo := c.combos[i]
+		if combo.Seats < req.Party || !c.comboUsable(combo, req) {
+			continue
 		}
+		id := combo.ID
+		cands = append(cands, candidate{ids: combo.TableIDs, seats: combo.Seats, span: span(combo.TableIDs, windows, req),
+			combo: &id, rank: c.bestRank(combo.TableIDs)})
 	}
-	if best == nil {
+	if len(cands) == 0 {
 		return Placement{}, false
+	}
+	fill := ParseFillMode(string(req.Fill))
+	if fill == FillBestFit {
+		for i := range cands {
+			cands[i].freeCombos = c.freeCombosWithout(cands[i].ids, req)
+		}
+	}
+	best := cands[0]
+	for _, cand := range cands[1:] {
+		if cand.better(best, fill) {
+			best = cand
+		}
 	}
 	ids := append([]string(nil), best.ids...)
 	sort.Slice(ids, func(i, j int) bool { return lessID(ids[i], ids[j]) })
 	return Placement{TableIDs: ids, CombinationID: best.combo}, true
+}
+
+// bestRank : meilleure place des tables ids dans l'ordre de priorité.
+func (c chooser) bestRank(ids []string) int {
+	best := 0
+	for i, id := range ids {
+		if r := c.tables[id].Rank; i == 0 || r < best {
+			best = r
+		}
+	}
+	return best
+}
+
+// freeCombosWithout : combinaisons encore utilisables si les tables ids sont
+// prises (départage de FillBestFit : garder de quoi accueillir un grand
+// groupe plus tard).
+func (c chooser) freeCombosWithout(ids []string, req Request) int {
+	used := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		used[id] = true
+	}
+	n := 0
+	for _, combo := range c.combos {
+		if !c.comboUsable(combo, req) {
+			continue
+		}
+		free := true
+		for _, id := range combo.TableIDs {
+			if used[id] {
+				free = false
+				break
+			}
+		}
+		if free {
+			n++
+		}
+	}
+	return n
 }
 
 // comboUsable : 2 tables au moins, toutes connues, distinctes et libres.

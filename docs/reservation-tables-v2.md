@@ -104,3 +104,70 @@ La modification en ligne (`POST /rsv/{slug}/booking/{number}/update`) vérifiait
 | J3 | Messages notés à la remise au prestataire, pas à la livraison. | La livraison arrive plus tard par webhook (`outbound_messages`) ; l'historique dit ce qui a été envoyé. |
 | J4 | Actions sans effet (accepter une réservation déjà confirmée, mêmes tables) non notées. | L'historique reste lisible. |
 | J5 | Expiration d'une demande : `booking_cancelled` avec `reason: pending_expired` (existant), pas de nouvel événement. | Même effet pour le client et le carnet. |
+
+## 3. Moteur de placement : remplissage, couverts minimum, fermetures, capacité
+
+S'applique en mode « tables » (lot E). En mode couverts, seule la fin de la surréservation (§3.5) change quelque chose.
+
+### 3.1 Type de remplissage
+
+Réglage `table_fill_mode` de `PUT /bookings/settings` (relu dans `GET /bookings/settings`). Un changement ne vaut que pour les placements suivants : rien n'est déplacé.
+
+| Valeur | Libellé | Choix, dans l'ordre |
+|---|---|---|
+| `best_fit` (défaut) | Remplir au mieux | Le moins de places vides → le moins de tables → la solution qui laisse libres le plus de combinaisons → le moins de trous dans le service → identifiant. Une combinaison de deux tables de 2 passe donc avant une table de 6 pour 4 personnes. |
+| `avoid_joining` | Éviter de rapprocher des tables | Une table seule si une convient ; une combinaison seulement sinon (comportement d'avant). |
+| `priority` | Ordre de priorité | La première table de l'ordre (salle puis table) qui suffit ; sinon la première combinaison. Seuls les couverts minimum protègent les grandes tables. |
+
+Moteur : `bookingcore/tables/place.go` (`FillMode`, `candidate.better`), déterministe, tests `TestPlaceFillModes`, `TestPlacePriority`, `TestPlaceBestFitKeepsCombinations`.
+
+### 3.2 Ordre de priorité et couverts minimum
+
+`GET /bookings/settings/table-priority` : salles actives puis tables dans l'ordre, avec `seats`, `walk_in_only`, `booking_min_covers` et le type de remplissage. `PUT` (permission « paramètres de réservation ») reçoit la même liste : rang = position, `booking_min_covers` 0 = aucun. Une table rangée dans une autre salle que la sienne, ou d'un autre établissement : `400 unknown_table`, rien n'est écrit. Une salle ou une table absente de la liste garde son rang.
+
+**Couverts minimum** : la table n'est proposée en ligne et placée automatiquement qu'à partir de ce nombre de personnes, combinaisons comprises si une de leurs tables l'exige. Le personnel peut y placer qui il veut.
+
+### 3.3 Fermetures à la réservation
+
+Une salle ou une table fermée reste au plan et en caisse ; elle n'est plus proposée en ligne ni placée automatiquement, et les combinaisons qui la contiennent sont écartées. Le personnel peut toujours y placer quelqu'un à la main (avertissement à l'écran, lot 5).
+
+| Route | Effet |
+|---|---|
+| `GET /bookings/closures` | Fermetures en cours ou à venir (et toutes les « chaque année »), avec le nom de la salle ou de la table et l'auteur. |
+| `POST /bookings/closures` | `{floor_id` **ou** `location_id, starts_on, ends_on, yearly, label}` (back-office : dates locales, bornes comprises, `ends_on` absent = sans limite) ou `{…, scope: "today" \| "open_ended"}` (caisse : pour aujourd'hui / à partir d'aujourd'hui sans limite, date du jour de l'établissement). |
+| `DELETE /bookings/closures/{id}` | Réouverture ; la ligne est gardée (`deleted_at`, `deleted_by`). |
+
+« Chaque année » : mois et jour seulement, période de moins d'un an, à cheval sur le Nouvel An possible (terrasse du 1er novembre au 31 mars).
+
+À la fermeture, sous le verrou de capacité, les réservations confirmées à venir (400 jours) placées sur une table concernée un jour fermé :
+- **placées automatiquement** : replacées ailleurs, ou « à placer » s'il n'y a plus de place ;
+- **placées par le personnel** : gardées ; la fiche renvoie `closed_location_ids` (alerte « Table fermée »).
+
+Réponse : `{closure, effects: {replaced, needs_placement, staff_kept}}` (identifiants), pour afficher « N réservations à replacer ». À la réouverture, les réservations « à placer » de la période sont retentées (`effects.replaced`). Chaque déplacement est noté (`booking_auto_placed` / `booking_needs_placement` avec `trigger: "closure:<id>"` ou `"reopen:<id>"`).
+
+Accès : gestion courante (comme le choix des tables), sans permission de paramétrage, la caisse devant pouvoir fermer une table pour la soirée.
+
+### 3.4 Capacité en mode « tables »
+
+Le nombre de places d'un créneau est celui des tables **ouvertes** ce jour-là (tables « sans réservation » comprises, puisqu'elles servent aussi) ; la capacité saisie par plage ne sert plus et `GET /bookings/settings` renvoie `table_seats` pour l'afficher en lecture seule. Pas de rythme d'arrivée pour l'instant. Les créneaux restent filtrés par l'existence d'une table libre pour le groupe.
+
+### 3.5 Fin de la surréservation
+
+La migration `251_remove_overbooking` replie le pourcentage dans la capacité de chaque plage (40 places + 10 % → 44, arrondi vers le bas), puis le met à 0 : le nombre de réservations acceptées en ligne ne change pas. L'API ignore `overbooking_percent` à l'écriture et le renvoie à 0 (les anciennes caisses restent compatibles).
+
+### 3.6 Déploiement
+
+1. Migration `250_booking_placement` (colonnes `table_fill_mode`, `booking_priority`, `booking_min_covers`, table `booking_closures`). Sans elle l'API marche comme avant (remplir au mieux, aucune fermeture) ; enregistrer un autre type de remplissage, l'ordre ou une fermeture répond `409 placement_migration_pending`.
+2. Migration `251_remove_overbooking`, **avant** l'API : sinon les établissements qui avaient un pourcentage perdent ces places en ligne jusqu'à la migration.
+3. API.
+
+### 3.7 Décisions
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| P1 | Couverts minimum dans une colonne, pas dans `attributes`. | Les anciens clients du plan réécrivent `attributes` en entier et l'effaceraient. |
+| P2 | Fermetures écartées de tout choix automatique, personnel compris (`SuggestTables`) ; seul le choix manuel passe outre. | Une table fermée proposée par la suggestion serait une contradiction à l'écran. |
+| P3 | Placement du personnel jamais déplacé par une fermeture. | Règle du lot E : le choix du personnel n'est jamais touché, seulement signalé. |
+| P4 | Ordre stocké dans `floors.booking_priority` et `locations.booking_priority`. | Indépendant de l'ordre d'affichage du plan (`location_order`), qui sert de départage. |
+| P5 | Capacité en mode « tables » = places des tables ouvertes, tables « sans réservation » comprises. | Elles accueillent aussi des clients ; les exclure du total donnerait un service plus petit que la salle. Le placement en ligne, lui, ne les utilise pas. |
+| P6 | Fermeture et réouverture par la caisse sans permission de paramétrage. | Fermer une table cassée pour la soirée est un geste de service. |
