@@ -837,6 +837,10 @@ type POSHoursOfOperation struct {
 	ValidFrom        *string `json:"valid_from,omitempty"`
 	ValidTo          *string `json:"valid_to,omitempty"`
 	Enabled          bool    `json:"enabled"`
+	// BookingsEnabled : la plage accepte des réservations (migration 248,
+	// TRUE sans elle). FALSE : ouverte (commande, ScanNOrder…) mais aucune
+	// réservation (docs/reservation-tables-v2.md §1).
+	BookingsEnabled bool `json:"bookings_enabled"`
 }
 
 type POSHoursOfOperationPatch struct {
@@ -851,6 +855,12 @@ type POSHoursOfOperationPatch struct {
 	ValidFrom        *string `json:"valid_from,omitempty"`
 	ValidTo          *string `json:"valid_to,omitempty"`
 	Enabled          *bool   `json:"enabled,omitempty"`
+	// Champs de réservation (booking_capacity, first/last_booking_time,
+	// bookings_enabled) : nil = inchangés sur une plage existante. Seul
+	// l'écran Réservations › Créneaux les modifie (PUT /bookings/settings/hours) ;
+	// l'écran des horaires d'ouverture ne les envoie qu'à la création d'une
+	// plage, pour reporter ceux de la plage d'origine (§1).
+	BookingsEnabled *bool `json:"bookings_enabled,omitempty"`
 }
 
 type POSSettingsInfo struct {

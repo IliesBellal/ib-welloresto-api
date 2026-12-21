@@ -256,6 +256,26 @@ func TestPOSRepository_Postgres(t *testing.T) {
 		t.Fatalf("UpdateHourOfOperation(absent) err = %v, want ErrNotFound", err)
 	}
 
+	// Les réglages de réservation ne sont pas touchés par les horaires
+	// d'ouverture (docs/reservation-tables-v2.md §1) : première heure gardée
+	// tant qu'elle reste dans la plage, remise à vide sinon ; « pas de
+	// réservations » conservé.
+	if updated.FirstBookingTime == nil || *updated.FirstBookingTime != "10:00:00" || updated.BookingCapacity == nil || *updated.BookingCapacity != 5 {
+		t.Fatalf("UpdateHourOfOperation a perdu les réglages de réservation: %+v", updated)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET bookings_enabled = FALSE WHERE id = $1`, created.ID); err != nil {
+		t.Fatalf("bookings_enabled: %v", err)
+	}
+	updated, err = repo.UpdateHourOfOperation(ctx, merchantID, created.ID, &models.POSHoursOfOperationPatch{
+		DayOfWeekFrom: 2, DayOfWeekTo: 6, HourFrom: "12:00:00", HourTo: "19:00:00", ValidFrom: &validFrom,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHourOfOperation(12h): %v", err)
+	}
+	if updated.FirstBookingTime != nil || updated.BookingCapacity == nil || *updated.BookingCapacity != 5 || updated.BookingsEnabled {
+		t.Fatalf("UpdateHourOfOperation(12h) row = %+v (first vide, places 5, sans réservations attendus)", updated)
+	}
+
 	// Upsert : maj de la ligne existante (ON CONFLICT) + insertion (id UUID généré)
 	if err := repo.UpsertHoursOfOperations(ctx, merchantID, []models.POSHoursOfOperationPatch{
 		{ID: &updated.ID, DayOfWeekFrom: 3, DayOfWeekTo: 7, HourFrom: "11:00:00", HourTo: "20:00:00", BookingCapacity: &cap5},
@@ -278,6 +298,33 @@ func TestPOSRepository_Postgres(t *testing.T) {
 	}
 	if !foundUpserted {
 		t.Fatalf("upsert n'a pas conservé l'id existant: %+v", hours)
+	}
+
+	// Upsert sans champs de réservation : places et heures de réservation
+	// gardées ; nouvelle plage sans places = 0 (colonne NOT NULL).
+	cap12 := 12
+	lb := "19:00:00"
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET booking_capacity = $1, last_booking_time = $2 WHERE id = $3`, cap12, lb, updated.ID); err != nil {
+		t.Fatalf("seed booking fields: %v", err)
+	}
+	if err := repo.UpsertHoursOfOperations(ctx, merchantID, []models.POSHoursOfOperationPatch{
+		{ID: &updated.ID, DayOfWeekFrom: 3, DayOfWeekTo: 7, HourFrom: "11:00:00", HourTo: "20:00:00"},
+		{DayOfWeekFrom: 1, DayOfWeekTo: 1, HourFrom: "08:00:00", HourTo: "09:00:00"},
+	}); err != nil {
+		t.Fatalf("UpsertHoursOfOperations(sans réservation): %v", err)
+	}
+	hours, err = repo.GetHoursOfOperations(ctx, merchantID)
+	if err != nil || len(hours) != 2 {
+		t.Fatalf("GetHoursOfOperations = (%d, %v), want 2", len(hours), err)
+	}
+	for _, h := range hours {
+		if h.ID == updated.ID {
+			if h.BookingCapacity == nil || *h.BookingCapacity != 12 || h.LastBookingTime == nil || *h.LastBookingTime != "19:00:00" {
+				t.Fatalf("upsert a perdu les réglages de réservation: %+v", h)
+			}
+		} else if h.BookingCapacity == nil || *h.BookingCapacity != 0 {
+			t.Fatalf("nouvelle plage sans places = %+v, want 0", h)
+		}
 	}
 
 	if err := repo.DeleteHourOfOperation(ctx, merchantID, updated.ID); err != nil {

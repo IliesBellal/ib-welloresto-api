@@ -4,6 +4,7 @@ package bookings
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -136,28 +137,54 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 		t.Fatalf("DeleteBookingDurationRule(2e) = %v, want ErrNotFound", err)
 	}
 
-	// --- horaires (upsert transactionnel, formats time/timestamp) ---
-	cap10 := 10
-	if err := repo.ReplaceBookingHours(ctx, merchantID, []models.POSHoursOfOperationPatch{
-		{DayOfWeekFrom: 1, DayOfWeekTo: 7, HourFrom: "10:00:00", HourTo: "22:00:00", BookingCapacity: &cap10},
+	// --- horaires : réglages de réservation seulement (docs/reservation-tables-v2.md §1) ---
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO hours_of_operation (id, merchant_id, day_of_week_from, day_of_week_to, hour_from, hour_to, booking_capacity, enabled)
+		VALUES ('itest-bkg-h1', $1, 1, 7, '10:00:00', '22:00:00', 10, TRUE),
+		       ('itest-bkg-h2', $1, 6, 7, '12:00:00', '14:00:00', 10, TRUE)`, merchantID); err != nil {
+		t.Fatalf("seed hours: %v", err)
+	}
+	winFirst, winLast := "11:00", "21:00"
+	cap30 := 30
+	off := false
+	if err := repo.UpdateBookingWindows(ctx, merchantID, []BookingWindowPatch{
+		{ID: "itest-bkg-h1", BookingCapacity: &cap30, FirstBookingTime: &winFirst, LastBookingTime: &winLast},
+		{ID: "itest-bkg-h2", BookingsEnabled: &off},
 	}); err != nil {
-		t.Fatalf("ReplaceBookingHours: %v", err)
+		t.Fatalf("UpdateBookingWindows: %v", err)
 	}
 	hoursList, err := repo.ListBookingHours(ctx, merchantID)
-	if err != nil || len(hoursList) != 1 || hoursList[0].HourFrom != "10:00:00" || hoursList[0].HourTo != "22:00:00" {
+	if err != nil || len(hoursList) != 2 {
 		t.Fatalf("ListBookingHours = (%+v, %v)", hoursList, err)
 	}
-	// second passage : maj de la ligne existante (ON CONFLICT) + nouvelle plage
-	firstID := hoursList[0].ID
-	if err := repo.ReplaceBookingHours(ctx, merchantID, []models.POSHoursOfOperationPatch{
-		{ID: &firstID, DayOfWeekFrom: 1, DayOfWeekTo: 7, HourFrom: "10:00:00", HourTo: "23:00:00", BookingCapacity: &cap10},
-		{DayOfWeekFrom: 6, DayOfWeekTo: 7, HourFrom: "12:00:00", HourTo: "14:00:00", BookingCapacity: &cap10},
-	}); err != nil {
-		t.Fatalf("ReplaceBookingHours(2e): %v", err)
+	for _, h := range hoursList {
+		switch h.ID {
+		case "itest-bkg-h1":
+			if h.HourFrom != "10:00:00" || h.HourTo != "22:00:00" || h.BookingCapacity == nil || *h.BookingCapacity != 30 ||
+				h.FirstBookingTime == nil || *h.FirstBookingTime != "11:00:00" || h.LastBookingTime == nil || *h.LastBookingTime != "21:00:00" || !h.BookingsEnabled {
+				t.Fatalf("h1 = %+v", h)
+			}
+		case "itest-bkg-h2":
+			if h.BookingsEnabled || h.BookingCapacity == nil || *h.BookingCapacity != 10 {
+				t.Fatalf("h2 = %+v", h)
+			}
+		}
 	}
-	hoursList, err = repo.ListBookingHours(ctx, merchantID)
-	if err != nil || len(hoursList) != 2 {
-		t.Fatalf("ListBookingHours après upsert = (%d, %v)", len(hoursList), err)
+	tooLate := "23:00"
+	if err := repo.UpdateBookingWindows(ctx, merchantID, []BookingWindowPatch{{ID: "itest-bkg-h1", LastBookingTime: &tooLate}}); !errors.Is(err, ErrBookingWindowOutsideOpening) {
+		t.Fatalf("UpdateBookingWindows(23:00) = %v, want ErrBookingWindowOutsideOpening", err)
+	}
+	if err := repo.UpdateBookingWindows(ctx, merchantID, []BookingWindowPatch{{ID: "inconnue"}}); !errors.Is(err, ErrHourNotFound) {
+		t.Fatalf("UpdateBookingWindows(inconnue) = %v, want ErrHourNotFound", err)
+	}
+	// Remise à vide : la réservation suit de nouveau la plage d'ouverture.
+	empty := ""
+	if err := repo.UpdateBookingWindows(ctx, merchantID, []BookingWindowPatch{{ID: "itest-bkg-h1", FirstBookingTime: &empty, LastBookingTime: &empty}}); err != nil {
+		t.Fatalf("UpdateBookingWindows(vide): %v", err)
+	}
+	// Valeurs attendues par la suite du test.
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET bookings_enabled = TRUE, booking_capacity = 10 WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("reset h2: %v", err)
 	}
 
 	// --- création staff avec table (bookingcore + booked_location) ---
@@ -194,6 +221,23 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 	wantFrom, _ := time.Parse("2006-01-02 15:04:05", tomorrow+" 14:00:00")
 	if booking.BookingDateFrom != wantFrom.Unix() {
 		t.Fatalf("fetcher booking_date_from = %d, want %d", booking.BookingDateFrom, wantFrom.Unix())
+	}
+
+	// --- réservations hors des horaires d'ouverture (§1) ---
+	outside, err := repo.ListBookingsOutsideOpening(ctx, merchantID, time.Now())
+	if err != nil || len(outside.Bookings) != 0 {
+		t.Fatalf("ListBookingsOutsideOpening = (%+v, %v), want aucune", outside, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET hour_from = '18:00:00' WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("hours 18h: %v", err)
+	}
+	outside, err = repo.ListBookingsOutsideOpening(ctx, merchantID, time.Now())
+	if err != nil || len(outside.Bookings) != 1 || outside.Bookings[0].BookingID != bookingID ||
+		outside.Bookings[0].Start != tomorrow+" 14:00" || outside.Bookings[0].CustomerName != custName {
+		t.Fatalf("ListBookingsOutsideOpening(18h) = (%+v, %v)", outside, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET hour_from = CASE WHEN id = 'itest-bkg-h1' THEN '10:00:00'::time ELSE '12:00:00'::time END WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("hours reset: %v", err)
 	}
 
 	// --- back-office (IN dynamique, LIKE, string_agg, pagination) ---
@@ -272,6 +316,26 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 	}
 	if !foundSlot {
 		t.Fatalf("slot 14:00 absent (%d slots)", len(avail.Slots))
+	}
+
+	// « Réservations : non » sur toutes les plages : aucun créneau, ouvert ou pas.
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET bookings_enabled = FALSE WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("bookings_enabled off: %v", err)
+	}
+	closedAvail, err := repo.GetBookingAvailability(ctx, merchantID, tomorrow)
+	if err != nil {
+		t.Fatalf("GetBookingAvailability(sans réservations): %v", err)
+	}
+	for _, slot := range closedAvail.Slots {
+		if slot.Available {
+			t.Fatalf("créneau proposé sur une plage sans réservations: %+v", slot)
+		}
+	}
+	if okClosed, err := repo.CheckCapacityForWindow(ctx, merchantID, tomorrow+" 16:00:00", tomorrow+" 17:00:00", 2, ""); err != nil || okClosed {
+		t.Fatalf("CheckCapacityForWindow(sans réservations) = (%v, %v), want false", okClosed, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET bookings_enabled = TRUE WHERE merchant_id = $1`, merchantID); err != nil {
+		t.Fatalf("bookings_enabled on: %v", err)
 	}
 
 	// --- CheckCapacityForWindow ---

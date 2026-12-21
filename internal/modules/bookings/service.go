@@ -747,33 +747,40 @@ func (s *BookingsService) PutBookingHours(ctx context.Context, token string, req
 	if req == nil {
 		return nil, models.ErrInvalidInput
 	}
-	if req.Hours == nil || len(req.Hours) == 0 {
+	if len(req.Hours) == 0 {
 		if s.log != nil {
 			s.log.Warn("rejecting empty booking hours payload", zap.String("merchant_id", user.MerchantID), zap.String("error", "hours_required"))
 		}
 		return nil, ErrHoursRequired
 	}
 
+	// Une plage peut arriver plusieurs fois (ancien écran : une ligne par jour
+	// d'une plage du lundi au vendredi) : la dernière l'emporte, comme avant.
+	byID := map[string]int{}
+	items := make([]BookingWindowPatch, 0, len(req.Hours))
+	skipped := 0
 	for _, h := range req.Hours {
-		if h.DayOfWeekFrom < 1 || h.DayOfWeekFrom > 7 || h.DayOfWeekTo < 1 || h.DayOfWeekTo > 7 {
-			return nil, models.ErrInvalidInput
-		}
-		if strings.TrimSpace(h.HourFrom) == "" || strings.TrimSpace(h.HourTo) == "" {
-			return nil, models.ErrInvalidInput
+		h.ID = strings.TrimSpace(h.ID)
+		if h.ID == "" {
+			skipped++
+			continue
 		}
 		if h.BookingCapacity != nil && *h.BookingCapacity < 0 {
 			return nil, models.ErrInvalidInput
 		}
-		if h.FirstBookingTime != nil && h.LastBookingTime != nil {
-			first, err1 := time.Parse("15:04:05", strings.TrimSpace(*h.FirstBookingTime))
-			last, err2 := time.Parse("15:04:05", strings.TrimSpace(*h.LastBookingTime))
-			if err1 != nil || err2 != nil || !first.Before(last) {
-				return nil, models.ErrInvalidInput
-			}
+		if i, ok := byID[h.ID]; ok {
+			items[i] = h
+			continue
 		}
+		byID[h.ID] = len(items)
+		items = append(items, h)
+	}
+	if skipped > 0 && s.log != nil {
+		s.log.Warn("booking hours: lines without id ignored (opening hours are edited in the opening hours screen)",
+			zap.String("merchant_id", user.MerchantID), zap.Int("skipped", skipped))
 	}
 
-	if err := s.repo.ReplaceBookingHours(ctx, user.MerchantID, req.Hours); err != nil {
+	if err := s.repo.UpdateBookingWindows(ctx, user.MerchantID, items); err != nil {
 		return nil, err
 	}
 

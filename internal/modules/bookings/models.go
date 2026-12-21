@@ -223,8 +223,12 @@ type BookingSettingsHoursResponse struct {
 	Hours []models.POSHoursOfOperation `json:"hours"`
 }
 
+// PutBookingSettingsHoursRequest : réglages de réservation des plages
+// d'ouverture existantes (hours_window.go). Une ligne sans id (plage à créer,
+// envoyée par un ancien back-office) est ignorée : les plages se créent dans
+// les horaires d'ouverture.
 type PutBookingSettingsHoursRequest struct {
-	Hours []models.POSHoursOfOperationPatch `json:"hours"`
+	Hours []BookingWindowPatch `json:"hours"`
 }
 
 type DenyBookingRequest struct {

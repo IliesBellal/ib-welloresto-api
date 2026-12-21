@@ -11,6 +11,7 @@ import (
 	"welloresto-api/internal/modules/bookingcore"
 	"welloresto-api/internal/modules/bookingwidget"
 	"welloresto-api/internal/modules/customers"
+	"welloresto-api/internal/modules/openinghours"
 	settingspkg "welloresto-api/internal/modules/planning/settings"
 	"welloresto-api/internal/utils/dbutils"
 
@@ -144,8 +145,10 @@ func (r *reservationRepository) GetOperationHoursByQR(ctx context.Context, qr st
 	query := fmt.Sprintf(`
 		SELECT
 			hoo.day_of_week_from,
+			hoo.day_of_week_to,
 			hoo.hour_from,
-			hoo.hour_to
+			hoo.hour_to,
+			`+openinghours.BookingsEnabledSQL("hoo")+`
 		FROM hours_of_operation hoo
 		INNER JOIN bookings_settings bs ON bs.merchant_id = hoo.merchant_id
 		WHERE bs.code = ?
@@ -165,7 +168,7 @@ func (r *reservationRepository) GetOperationHoursByQR(ctx context.Context, qr st
 	var hours []OperationHour
 	for rows.Next() {
 		var h OperationHour
-		if err := rows.Scan(&h.DayOfWeek, &h.HourFrom, &h.HourTo); err != nil {
+		if err := rows.Scan(&h.DayOfWeek, &h.DayOfWeekTo, &h.HourFrom, &h.HourTo, &h.BookingsEnabled); err != nil {
 			log.Error(err.Error())
 			return nil, err
 		}
@@ -181,9 +184,10 @@ func (r *reservationRepository) GetOperationRanges(ctx context.Context, merchant
 
 	query := `
 		SELECT id, hour_from, hour_to, booking_capacity, first_booking_time, last_booking_time
-		FROM hours_of_operation
+		FROM hours_of_operation hoo
 		WHERE merchant_id = ?
 		  AND enabled = true
+		  AND ` + openinghours.BookingsEnabledSQL("hoo") + `
 		  AND (
 				(day_of_week_from <= day_of_week_to AND ? BETWEEN day_of_week_from AND day_of_week_to)
 				OR

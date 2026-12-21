@@ -533,7 +533,8 @@ func (r *POSRepository) GetHoursOfOperations(ctx context.Context, merchantID str
 			CASE WHEN hoo.last_booking_time IS NULL THEN NULL ELSE ` + posTimeFmt("hoo.last_booking_time") + ` END AS last_booking_time,
 			CASE WHEN hoo.valid_from IS NULL THEN NULL ELSE ` + posDateTimeFmt("hoo.valid_from") + ` END AS valid_from,
 			CASE WHEN hoo.valid_to IS NULL THEN NULL ELSE ` + posDateTimeFmt("hoo.valid_to") + ` END AS valid_to,
-			CASE WHEN hoo.enabled THEN 1 ELSE 0 END
+			CASE WHEN hoo.enabled THEN 1 ELSE 0 END,
+			` + openinghours.BookingsEnabledSQL("hoo") + `
 		FROM hours_of_operation hoo
 		WHERE hoo.merchant_id = ?
 		AND hoo.enabled
@@ -568,6 +569,7 @@ func (r *POSRepository) GetHoursOfOperations(ctx context.Context, merchantID str
 			&validFrom,
 			&validTo,
 			&enabledInt,
+			&item.BookingsEnabled,
 		)
 		if err != nil {
 			return nil, err
@@ -707,7 +709,7 @@ func (r *POSRepository) UpsertHoursOfOperations(ctx context.Context, merchantID 
 				)
 				VALUES (
 					COALESCE(NULLIF(?, ''), CAST(gen_random_uuid() AS TEXT)),
-					?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+					?, ?, ?, ?, ?, COALESCE(CAST(? AS integer), 0), ?, ?, ?, ?, ?
 				)
 				ON CONFLICT (id) DO UPDATE SET
 					merchant_id = EXCLUDED.merchant_id,
@@ -715,16 +717,16 @@ func (r *POSRepository) UpsertHoursOfOperations(ctx context.Context, merchantID 
 					day_of_week_to = EXCLUDED.day_of_week_to,
 					hour_from = EXCLUDED.hour_from,
 					hour_to = EXCLUDED.hour_to,
-					booking_capacity = EXCLUDED.booking_capacity,
-					first_booking_time = EXCLUDED.first_booking_time,
-					last_booking_time = EXCLUDED.last_booking_time,
+					booking_capacity = COALESCE(CAST(? AS integer), hours_of_operation.booking_capacity),
+					first_booking_time = COALESCE(CAST(? AS time), hours_of_operation.first_booking_time),
+					last_booking_time = COALESCE(CAST(? AS time), hours_of_operation.last_booking_time),
 					valid_from = EXCLUDED.valid_from,
 					valid_to = EXCLUDED.valid_to,
 					enabled = EXCLUDED.enabled
 			`
 			}
 
-			if _, err := db.ExecContext(txCtx, upsertQuery,
+			args := []interface{}{
 				id,
 				merchantID,
 				item.DayOfWeekFrom,
@@ -737,13 +739,49 @@ func (r *POSRepository) UpsertHoursOfOperations(ctx context.Context, merchantID 
 				validFrom,
 				validTo,
 				enabled,
-			); err != nil {
+			}
+			if dbx.ActiveDialect() == dbx.Postgres {
+				// Champs de réservation absents = inchangés sur une plage
+				// existante (docs/reservation-tables-v2.md §1).
+				args = append(args, item.BookingCapacity, firstBooking, lastBooking)
+			}
+			if _, err := db.ExecContext(txCtx, upsertQuery, args...); err != nil {
 				return err
+			}
+			if item.BookingsEnabled != nil && !*item.BookingsEnabled && id != "" {
+				if _, err := db.ExecContext(txCtx, `UPDATE hours_of_operation SET bookings_enabled = FALSE WHERE id = ? AND merchant_id = ?`, id, merchantID); err != nil {
+					return err
+				}
 			}
 		}
 
-		return nil
+		return normalizeBookingWindows(txCtx, db, merchantID)
 	})
+}
+
+// normalizeBookingWindows remet à vide la première ou la dernière heure de
+// réservation d'une plage quand une modification des horaires d'ouverture
+// l'a laissée hors de la plage (ou dans le désordre) : la réservation suit
+// alors la plage d'ouverture (docs/reservation-tables-v2.md §1). Les plages
+// qui passent minuit ne sont pas touchées (heures non comparables simplement).
+func normalizeBookingWindows(ctx context.Context, db *dbx.DB, merchantID string) error {
+	for _, q := range []string{
+		`UPDATE hours_of_operation SET first_booking_time = NULL
+		 WHERE merchant_id = ? AND first_booking_time IS NOT NULL AND hour_from < hour_to
+		   AND (first_booking_time < hour_from OR first_booking_time > hour_to)`,
+		`UPDATE hours_of_operation SET last_booking_time = NULL
+		 WHERE merchant_id = ? AND last_booking_time IS NOT NULL AND hour_from < hour_to
+		   AND (last_booking_time < hour_from OR last_booking_time > hour_to)`,
+		`UPDATE hours_of_operation SET first_booking_time = NULL, last_booking_time = NULL
+		 WHERE merchant_id = ? AND hour_from < hour_to
+		   AND first_booking_time IS NOT NULL AND last_booking_time IS NOT NULL
+		   AND first_booking_time > last_booking_time`,
+	} {
+		if _, err := db.ExecContext(ctx, q, merchantID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *POSRepository) CreateHourOfOperation(ctx context.Context, merchantID string, req *models.POSHoursOfOperationPatch) (*models.POSHoursOfOperation, error) {
@@ -801,7 +839,7 @@ func (r *POSRepository) CreateHourOfOperation(ctx context.Context, merchantID st
 			valid_to,
 			enabled
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, COALESCE(CAST(? AS integer), 0), ?, ?, ?, ?, ?)
 	`,
 		hourID,
 		merchantID,
@@ -816,6 +854,14 @@ func (r *POSRepository) CreateHourOfOperation(ctx context.Context, merchantID st
 		validTo,
 		enabled,
 	); err != nil {
+		return nil, err
+	}
+	if req.BookingsEnabled != nil && !*req.BookingsEnabled {
+		if _, err := db.ExecContext(ctx, `UPDATE hours_of_operation SET bookings_enabled = FALSE WHERE id = ? AND merchant_id = ?`, hourID, merchantID); err != nil {
+			return nil, err
+		}
+	}
+	if err := normalizeBookingWindows(ctx, db, merchantID); err != nil {
 		return nil, err
 	}
 
@@ -863,9 +909,9 @@ func (r *POSRepository) UpdateHourOfOperation(ctx context.Context, merchantID st
 			day_of_week_to = ?,
 			hour_from = ?,
 			hour_to = ?,
-			booking_capacity = ?,
-			first_booking_time = ?,
-			last_booking_time = ?,
+			booking_capacity = COALESCE(?, booking_capacity),
+			first_booking_time = COALESCE(?, first_booking_time),
+			last_booking_time = COALESCE(?, last_booking_time),
 			valid_from = ?,
 			valid_to = ?,
 			enabled = ?
@@ -894,6 +940,9 @@ func (r *POSRepository) UpdateHourOfOperation(ctx context.Context, merchantID st
 	}
 	if affected == 0 {
 		return nil, models.ErrNotFound
+	}
+	if err := normalizeBookingWindows(ctx, db, merchantID); err != nil {
+		return nil, err
 	}
 
 	return r.GetHourOfOperationByID(ctx, merchantID, hourID)
@@ -937,7 +986,8 @@ func (r *POSRepository) GetHourOfOperationByID(ctx context.Context, merchantID s
 			CASE WHEN hoo.last_booking_time IS NULL THEN NULL ELSE ` + posTimeFmt("hoo.last_booking_time") + ` END AS last_booking_time,
 			CASE WHEN hoo.valid_from IS NULL THEN NULL ELSE ` + posDateTimeFmt("hoo.valid_from") + ` END AS valid_from,
 			CASE WHEN hoo.valid_to IS NULL THEN NULL ELSE ` + posDateTimeFmt("hoo.valid_to") + ` END AS valid_to,
-			CASE WHEN hoo.enabled THEN 1 ELSE 0 END
+			CASE WHEN hoo.enabled THEN 1 ELSE 0 END,
+			` + openinghours.BookingsEnabledSQL("hoo") + `
 		FROM hours_of_operation hoo
 		WHERE hoo.id = ? AND hoo.merchant_id = ?
 	`
@@ -962,6 +1012,7 @@ func (r *POSRepository) GetHourOfOperationByID(ctx context.Context, merchantID s
 		&validFrom,
 		&validTo,
 		&enabledInt,
+		&item.BookingsEnabled,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {

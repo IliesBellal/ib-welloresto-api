@@ -135,26 +135,28 @@ func TestPutBookingSettings_Validation(t *testing.T) {
 	}
 }
 
-func TestPutBookingHours_Validation(t *testing.T) {
-	svc := &BookingsService{}
-	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
-
-	first := "12:00:00"
-	last := "11:00:00"
-	capacity := 10
-	_, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{
-		Hours: []models.POSHoursOfOperationPatch{{
-			DayOfWeekFrom:    1,
-			DayOfWeekTo:      1,
-			HourFrom:         "10:00:00",
-			HourTo:           "14:00:00",
-			BookingCapacity:  &capacity,
-			FirstBookingTime: &first,
-			LastBookingTime:  &last,
-		}},
-	})
-	if !errors.Is(err, models.ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for invalid hours payload, got %v", err)
+func TestValidateBookingWindow(t *testing.T) {
+	cases := []struct {
+		name                       string
+		from, to, first, last      string
+		want                       error
+	}{
+		{"vide", "12:00:00", "14:30:00", "", "", nil},
+		{"dans la plage", "12:00:00", "14:30:00", "12:00", "13:45", nil},
+		{"bornes comprises", "12:00:00", "14:30:00", "12:00:00", "14:30:00", nil},
+		{"une seule heure", "12:00:00", "14:30:00", "13:00", "13:00", nil},
+		{"premiere avant ouverture", "12:00:00", "14:30:00", "11:30", "", ErrBookingWindowOutsideOpening},
+		{"derniere apres fermeture", "12:00:00", "14:30:00", "", "15:00", ErrBookingWindowOutsideOpening},
+		{"ordre", "10:00:00", "14:00:00", "12:00:00", "11:00:00", ErrBookingWindowOrder},
+		{"illisible", "12:00:00", "14:30:00", "midi", "", ErrBookingWindowFormat},
+		{"apres minuit", "19:00:00", "01:00:00", "23:00", "00:30", nil},
+		{"apres minuit ordre", "19:00:00", "01:00:00", "00:30", "23:00", ErrBookingWindowOrder},
+		{"apres minuit hors plage", "19:00:00", "01:00:00", "", "02:00", ErrBookingWindowOutsideOpening},
+	}
+	for _, c := range cases {
+		if got := ValidateBookingWindow(c.from, c.to, normalizeClock(c.first), normalizeClock(c.last)); !errors.Is(got, c.want) {
+			t.Errorf("%s: ValidateBookingWindow = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -162,13 +164,26 @@ func TestPutBookingHours_RejectsEmptyPayload(t *testing.T) {
 	svc := &BookingsService{log: zap.NewNop()}
 	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
 
-	_, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{Hours: []models.POSHoursOfOperationPatch{}})
+	_, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{Hours: []BookingWindowPatch{}})
 	if !errors.Is(err, ErrHoursRequired) {
 		t.Fatalf("expected ErrHoursRequired, got %v", err)
 	}
 }
 
-func TestPutBookingHours_ValidPayloadReturnsSevenRows(t *testing.T) {
+func TestPutBookingHours_RejectsNegativeCapacity(t *testing.T) {
+	svc := &BookingsService{log: zap.NewNop()}
+	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
+
+	_, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{Hours: []BookingWindowPatch{{ID: "h1", BookingCapacity: intPtr(-1)}}})
+	if !errors.Is(err, models.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+}
+
+// Une ligne par jour d'une même plage (ancien écran) : une seule mise à jour,
+// la dernière ligne l'emporte ; une ligne sans id est ignorée ; aucune plage
+// n'est désactivée ni créée.
+func TestPutBookingHours_UpdatesOnlyBookingFields(t *testing.T) {
 	db, mock, _ := newCapturingMockDB(t)
 	defer db.Close()
 
@@ -176,50 +191,55 @@ func TestPutBookingHours_ValidPayloadReturnsSevenRows(t *testing.T) {
 	svc := NewBookingsService(repo, db, nil, nil, nil, nil, nil, zap.NewNop())
 	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
 
-	hours := make([]models.POSHoursOfOperationPatch, 0, 7)
-	for day := 1; day <= 7; day++ {
-		hours = append(hours, models.POSHoursOfOperationPatch{
-			DayOfWeekFrom:   day,
-			DayOfWeekTo:     day,
-			HourFrom:        "09:00:00",
-			HourTo:          "22:00:00",
-			BookingCapacity: intPtr(10),
-		})
+	first, last := "12:00", "13:30"
+	hours := []BookingWindowPatch{
+		{ID: "h1", BookingCapacity: intPtr(10)},
+		{ID: "h1", BookingCapacity: intPtr(30), FirstBookingTime: &first, LastBookingTime: &last},
+		{ID: "", BookingCapacity: intPtr(99)},
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectExec("anything").WillReturnResult(sqlmock.NewResult(0, 7))
-	for i := 0; i < 7; i++ {
-		mock.ExpectExec("anything").WillReturnResult(sqlmock.NewResult(0, 1))
-	}
+	mock.ExpectQuery("anything").WithArgs("h1", "m_1").
+		WillReturnRows(sqlmock.NewRows([]string{"hour_from", "hour_to", "first", "last"}).AddRow("12:00:00", "14:30:00", nil, nil))
+	mock.ExpectExec("anything").WithArgs("12:00:00", "13:30:00", intPtr(30), "h1", "m_1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	rows := sqlmock.NewRows([]string{
-		"id",
-		"day_of_week_from",
-		"day_of_week_to",
-		"hour_from",
-		"hour_to",
-		"booking_capacity",
-		"first_booking_time",
-		"last_booking_time",
-		"valid_from",
-		"valid_to",
-		"enabled",
-	})
-	for day := 1; day <= 7; day++ {
-		rows.AddRow(fmt.Sprintf("%d", day), day, day, "09:00:00", "22:00:00", 10, nil, nil, nil, nil, 1)
-	}
+		"id", "day_of_week_from", "day_of_week_to", "hour_from", "hour_to", "booking_capacity",
+		"first_booking_time", "last_booking_time", "valid_from", "valid_to", "enabled", "bookings_enabled",
+	}).AddRow("h1", 1, 5, "12:00:00", "14:30:00", 30, "12:00:00", "13:30:00", nil, nil, 1, true)
 	mock.ExpectQuery("anything").WillReturnRows(rows)
 
 	result, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{Hours: hours})
 	if err != nil {
 		t.Fatalf("PutBookingHours() error = %v", err)
 	}
-	if len(result) != 7 {
-		t.Fatalf("expected 7 rows after replace, got %d", len(result))
+	if len(result) != 1 || result[0].HourFrom != "12:00:00" || !result[0].BookingsEnabled {
+		t.Fatalf("result = %+v", result)
 	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
 
+func TestPutBookingHours_OutsideOpeningRollsBack(t *testing.T) {
+	db, mock, _ := newCapturingMockDB(t)
+	defer db.Close()
+
+	repo := NewBookingsRepository(db, zap.NewNop())
+	svc := NewBookingsService(repo, db, nil, nil, nil, nil, nil, zap.NewNop())
+	ctx := middleware.WithUser(context.Background(), &auth.UserLoginRow{MerchantID: "m_1"})
+
+	last := "15:00"
+	mock.ExpectBegin()
+	mock.ExpectQuery("anything").WithArgs("h1", "m_1").
+		WillReturnRows(sqlmock.NewRows([]string{"hour_from", "hour_to", "first", "last"}).AddRow("12:00:00", "14:30:00", nil, nil))
+	mock.ExpectRollback()
+
+	_, err := svc.PutBookingHours(ctx, "tok", &PutBookingSettingsHoursRequest{Hours: []BookingWindowPatch{{ID: "h1", LastBookingTime: &last}}})
+	if !errors.Is(err, ErrBookingWindowOutsideOpening) {
+		t.Fatalf("err = %v, want ErrBookingWindowOutsideOpening", err)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}

@@ -2387,6 +2387,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/settings", bookingsH.GetBookingSettings)
 		r.Get("/settings/duration-rules", bookingsH.ListBookingDurationRules)
 		r.Get("/settings/hours", bookingsH.GetBookingSettingsHours)
+		r.Get("/settings/hours/outside", bookingsH.GetBookingsOutsideOpening)
 		r.Get("/settings/guarantee", bookingGuaranteeH.GetSettings)
 
 		// RBAC lot 10 : bookings.manage — CONFIGURATION des paramètres de

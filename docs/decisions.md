@@ -1,3 +1,12 @@
+### Réservation, suite du lot E — horaires d'ouverture et créneaux de réservation séparés (API + back-office, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §1 ; décisions H1 à H5 (§1.4).
+- **Bug corrigé, présent aussi en production** : enregistrer les horaires de Réservations › Paramètres remplaçait les heures d'ouverture par les heures de réservation (lues aussi par la caisse, ScanNOrder, la livraison, Uber Eats) et ne gardait qu'un jour d'une plage du lundi au vendredi ; enregistrer les horaires d'ouverture effaçait la première et la dernière heure de réservation.
+- **`PUT /bookings/settings/hours` ne modifie plus que les réglages de réservation** des plages existantes (places, première / dernière heure dans la plage, « Réservations acceptées ») ; les horaires d'ouverture gardent ces réglages quand ils ne les envoient pas.
+- **« Réservations acceptées : non » par plage** (migration 248, à appliquer avant l'API) ; réservations à venir hors des nouveaux horaires signalées par `GET /bookings/settings/hours/outside`, jamais annulées.
+
+Statut : poussé sur les branches `staging` de l'API et du back-office.
+
 ### Lot F du plan réservation — widget pour le site du restaurant (API, 2026-12-14)
 
 Plan dans `docs/reservation-widget.md` ; décisions prises en codant au §13.1 (W9 à W17) ; mesure d'audience dans `docs/mesure-audience.md` (R1 à R5).

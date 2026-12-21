@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -82,17 +83,24 @@ func (s *reservationService) GetOpenHours(ctx context.Context, qr string) OpenHo
 		5: "Vendredi", 6: "Samedi", 7: "Dimanche",
 	}
 
+	rangesByDay := map[string][]string{}
+	// Une plage couvre chacun de ses jours (avant : seul le premier jour d'une
+	// plage du lundi au vendredi était lu). Les horaires affichés restent ceux
+	// d'ouverture ; seuls les jours avec une plage qui accepte des
+	// réservations sont réservables (docs/reservation-tables-v2.md §1).
 	for _, row := range operationHours {
-		jsOpenDaysMap[row.DayOfWeek] = true
+		for _, day := range row.Days() {
+			if row.BookingsEnabled {
+				jsOpenDaysMap[day] = true
+			}
 
-		dayName := dayMap[row.DayOfWeek]
-		timeRange := formatTime(row.HourFrom) + " - " + formatTime(row.HourTo)
-
-		if existing, ok := openHoursByDay[dayName]; ok {
-			openHoursByDay[dayName] = existing + " / " + timeRange
-		} else {
-			openHoursByDay[dayName] = timeRange
+			dayName := dayMap[day]
+			rangesByDay[dayName] = append(rangesByDay[dayName], formatTime(row.HourFrom)+" - "+formatTime(row.HourTo))
 		}
+	}
+	for dayName, ranges := range rangesByDay {
+		sort.Strings(ranges)
+		openHoursByDay[dayName] = strings.Join(ranges, " / ")
 	}
 
 	// Finalisation de la map de la semaine

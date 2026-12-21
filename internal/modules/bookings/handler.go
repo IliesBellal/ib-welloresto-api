@@ -495,6 +495,24 @@ func (h *BookingsHandler) PutBookingSettingsHours(w http.ResponseWriter, r *http
 			})
 			return
 		}
+		for _, e := range []struct {
+			err     error
+			status  int
+			message string
+		}{
+			{ErrHourNotFound, http.StatusNotFound, "Cette plage d'ouverture n'existe plus : rechargez la page."},
+			{ErrBookingWindowFormat, http.StatusBadRequest, "Heure de réservation illisible."},
+			{ErrBookingWindowOutsideOpening, http.StatusBadRequest, "Les heures de réservation doivent être comprises dans la plage d'ouverture."},
+			{ErrBookingWindowOrder, http.StatusBadRequest, "La première heure de réservation doit précéder la dernière."},
+		} {
+			if errors.Is(err, e.err) {
+				models.SendJSON(w, e.status, "bookings", "put_settings_hours", map[string]string{
+					"error":   e.err.Error(),
+					"message": e.message,
+				})
+				return
+			}
+		}
 		models.SendErrorJSON(w, "bookings", "put_settings_hours", err)
 		return
 	}
