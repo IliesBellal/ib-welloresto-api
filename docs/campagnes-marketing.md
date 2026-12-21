@@ -54,7 +54,7 @@ Conséquence : au lancement, **le SMS joindra beaucoup plus de clients que l'e-m
 Déjà là :
 
 - **Envoi Brevo** SMS (`internal/infrastructure/brevo_sms`) et e-mail (`internal/infrastructure/brevo_mailer`).
-- **`merchantsms`** : envoi pour le compte d'un établissement, nom d'expéditeur propre (`merchant_marketing_settings.sms_sender_name`, 11 caractères max), comptage du coût par établissement et par mois (`merchant_sms_monthly`, prix unitaire `sms_unit_price`, 7 c par défaut).
+- **`merchantsms`** : envoi pour le compte d'un établissement, nom d'expéditeur propre (`merchant_marketing_settings.sms_sender_name`, 11 caractères max), comptage du coût par établissement et par mois (`merchant_sms_monthly`, prix unitaire `sms_unit_price`, 7 c par défaut), au segment depuis le 2026-12-21 ([sms-comptage-segments.md](sms-comptage-segments.md)).
 - **Codes promo panier** : `discounts.discount_code`, `max_redemptions_per_customer`.
 - **Données de segmentation** sur la fiche : nombre de commandes, total dépensé, dernière commande (tâche `internal/tasks/customer_stats.go`).
 - **Tâches de fond** (`internal/tasks/manager.go`) pour les envois programmés.
@@ -107,7 +107,7 @@ L'écran affiche, avant confirmation :
 - Coût = segments × `sms_unit_price` de l'établissement. La **mention STOP** ajoutée compte dans la longueur (texte exact à vérifier avec Brevo).
 - Pièges en français : `ê â î ô û œ`, l'apostrophe typographique `’`, les guillemets `« »` et les emoji font passer le message en Unicode et **multiplient le coût par 2 à 3**. Proposition : remplacer automatiquement `’ « »` par `' "`, signaler les autres caractères (« ce caractère double le coût ») dans l'aperçu.
 - L'éditeur affiche en direct : caractères, encodage, segments par SMS.
-- Le comptage réel (`merchant_sms_monthly`) doit passer **au segment**, à partir du `smsCount` renvoyé par Brevo (§2 point 6, §6.1). Le rapport compare estimation et réel.
+- Le comptage réel (`merchant_sms_monthly`) se fait **au segment**, à partir du `smsCount` renvoyé par Brevo (fait le 2026-12-21, [sms-comptage-segments.md](sms-comptage-segments.md)). Le rapport compare estimation et réel.
 
 **E-mail** : modèle de facturation à décider (question ouverte Q2).
 
@@ -133,7 +133,7 @@ Le modèle joue à la marge, mais **le verrouiller supprime les causes de spam q
 ## 6. SMS (P3)
 
 - Texte libre, variables `{prenom}`, `{code}`, `{lien}` (lien court ScanNOrder de l'établissement).
-- Expéditeur = `sms_sender_name` de l'établissement (11 caractères), défaut « Wello Resto » à éviter pour du marketing : proposition de rendre le nom d'expéditeur obligatoire pour envoyer une campagne.
+- Expéditeur = `sms_sender_name` de l'établissement (11 caractères), défaut « WelloResto » à éviter pour du marketing : proposition de rendre le nom d'expéditeur obligatoire pour envoyer une campagne.
 - Envoi en `type: marketing`, mention STOP ajoutée, STOP traité par webhook (coupe le SMS seulement, `comptes-client.md` §9.6).
 - **Plages d'envoi** (règle des opérateurs pour le SMS commercial) : du lundi au samedi, 8h-20h, hors jours fériés, à l'heure de l'établissement. « Envoyer maintenant » en dehors de ces plages propose le prochain créneau.
 

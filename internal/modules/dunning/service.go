@@ -198,7 +198,7 @@ func (s *Service) sendSecondFailureNotice(ctx context.Context, merchantID string
 	}
 	s.email.SendAsync("Wello Resto", mailer.InvoiceEmail, contact.Email, "Action requise sur votre abonnement"+est.SubjectSuffix(), "dunning_second_notice.html", data)
 	if contact.Tel != "" {
-		s.sms.SendSMSAsync("Wello Resto", contact.Tel, "Un second prélèvement a échoué. Régularisez avant le "+deadline.Format("02/01/2006")+" pour éviter la suspension de votre compte.")
+		s.sms.SendSMSAsync("WelloResto", contact.Tel, "Un second prélèvement a échoué. Régularisez avant le "+deadline.Format("02/01/2006")+" pour éviter la suspension de votre compte.")
 	}
 	return nil
 }
@@ -237,7 +237,7 @@ func (s *Service) sendFinalNotice(ctx context.Context, merchantID string, deadli
 	}
 	s.email.SendAsync("Wello Resto", mailer.InvoiceEmail, contact.Email, "Dernier rappel avant suspension"+est.SubjectSuffix(), "dunning_final_notice.html", data)
 	if contact.Tel != "" {
-		s.sms.SendSMSAsync("Wello Resto", contact.Tel, "Dernier rappel : votre compte sera suspendu le "+deadline.Format("02/01/2006")+" sans régularisation.")
+		s.sms.SendSMSAsync("WelloResto", contact.Tel, "Dernier rappel : votre compte sera suspendu le "+deadline.Format("02/01/2006")+" sans régularisation.")
 	}
 	return nil
 }

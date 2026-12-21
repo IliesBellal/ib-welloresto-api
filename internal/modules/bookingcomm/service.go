@@ -26,7 +26,7 @@ import (
 	"go.uber.org/zap"
 )
 
-const smsSender = "Wello Resto"
+const smsSender = "WelloResto"
 
 type Service struct {
 	mailer      mailer.Service

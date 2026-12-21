@@ -29,6 +29,8 @@ type BrevoSMS struct {
 
 type sendSMSResponse struct {
 	MessageID interface{} `json:"messageId"`
+	// SMSCount : nombre de segments facturés par Brevo pour ce message.
+	SMSCount int `json:"smsCount"`
 }
 
 // NewBrevoSMS creates a new instance of the BrevoSMS service
@@ -59,22 +61,23 @@ func (b *BrevoSMS) SendSMSAsync(senderID, phoneNumber, message string) {
 // messageId through the callback when available.
 func (b *BrevoSMS) SendSMSAsyncWithMessageID(senderID, phoneNumber, message string, onSent func(messageID string)) {
 	safego.Go("brevo_sms.send_with_message_id", func() {
-		messageID, err := b.sendSMSViaBrevo(senderID, phoneNumber, message)
+		result, err := b.sendSMSViaBrevo(senderID, phoneNumber, message)
 		if err != nil {
 			log.Printf("ERROR sending SMS via Brevo to %s: %v", phoneNumber, err)
 			asyncSendFailed(err)
 			return
 		}
 		if onSent != nil {
-			onSent(messageID)
+			onSent(result.MessageID)
 		}
 		log.Printf("SMS sent successfully via Brevo to %s (sender: %s)", phoneNumber, senderID)
 	})
 }
 
-// SendSMS sends an SMS synchronously and returns the Brevo messageId, so the
-// caller knows whether it was accepted (merchantsms counts only accepted SMS).
-func (b *BrevoSMS) SendSMS(senderID, phoneNumber, message string) (string, error) {
+// SendSMS sends an SMS synchronously and returns the Brevo messageId and the
+// number of segments Brevo billed, so the caller knows whether it was
+// accepted and what it cost (merchantsms counts only accepted SMS, by segment).
+func (b *BrevoSMS) SendSMS(senderID, phoneNumber, message string) (sms.SendResult, error) {
 	return b.sendSMSViaBrevo(senderID, phoneNumber, message)
 }
 
@@ -98,16 +101,16 @@ func (b *BrevoSMS) TriggerTestSMS(writer http.ResponseWriter, request *http.Requ
 }
 
 // sendSMSViaBrevo envoie le SMS puis, une fois accepté, sa copie (copy.go).
-func (b *BrevoSMS) sendSMSViaBrevo(senderID, phoneNumber, message string) (string, error) {
-	messageID, err := b.postSMS(senderID, phoneNumber, message)
+func (b *BrevoSMS) sendSMSViaBrevo(senderID, phoneNumber, message string) (sms.SendResult, error) {
+	result, err := b.postSMS(senderID, phoneNumber, message)
 	if err == nil {
 		safego.Go("brevo_sms.send_copy", func() { b.sendCopy(senderID, phoneNumber, message) })
 	}
-	return messageID, err
+	return result, err
 }
 
 // postSMS sends the actual SMS via Brevo API
-func (b *BrevoSMS) postSMS(senderID, phoneNumber, message string) (string, error) {
+func (b *BrevoSMS) postSMS(senderID, phoneNumber, message string) (sms.SendResult, error) {
 	// Prepare the request payload according to Brevo SMS API
 	// Reference: https://developers.brevo.com/reference/sendtransactional-sms
 	payload := map[string]interface{}{
@@ -119,13 +122,13 @@ func (b *BrevoSMS) postSMS(senderID, phoneNumber, message string) (string, error
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return sms.SendResult{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	// Create the HTTP request
 	req, err := http.NewRequest("POST", "https://api.brevo.com/v3/transactionalSMS/send", bytes.NewBuffer(bodyBytes))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return sms.SendResult{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Set headers
@@ -135,29 +138,32 @@ func (b *BrevoSMS) postSMS(senderID, phoneNumber, message string) (string, error
 	// Send the request
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return sms.SendResult{}, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 
 	// Check response status
 	if resp.StatusCode >= 400 {
-		return "", &apiError{status: resp.StatusCode, body: string(respBody)}
+		return sms.SendResult{}, &apiError{status: resp.StatusCode, body: string(respBody)}
 	}
 
+	// Réponse illisible : le SMS est quand même parti (statut 2xx), le nombre
+	// de segments sera estimé par l'appelant.
 	var parsed sendSMSResponse
-	if err := json.Unmarshal(respBody, &parsed); err == nil {
-		switch v := parsed.MessageID.(type) {
-		case string:
-			return strings.TrimSpace(v), nil
-		case float64:
-			return strconv.FormatInt(int64(v), 10), nil
-		case int64:
-			return strconv.FormatInt(v, 10), nil
-		}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return sms.SendResult{}, nil
 	}
-
-	return "", nil
+	result := sms.SendResult{Segments: parsed.SMSCount}
+	switch v := parsed.MessageID.(type) {
+	case string:
+		result.MessageID = strings.TrimSpace(v)
+	case float64:
+		result.MessageID = strconv.FormatInt(int64(v), 10)
+	case int64:
+		result.MessageID = strconv.FormatInt(v, 10)
+	}
+	return result, nil
 }
 
 func (b *BrevoSMS) SendOTP(tel, otp string) {

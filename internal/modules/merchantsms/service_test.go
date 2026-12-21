@@ -3,6 +3,7 @@ package merchantsms
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 type recordedCost struct {
 	merchantID string
-	count      int
+	segments   int
 	unitPrice  float64
 }
 
@@ -47,10 +48,10 @@ func (f *fakeRepo) GetSMSUnitPrice(ctx context.Context, merchantID string) (floa
 	return f.unitPrice, f.unitPriceErr
 }
 
-func (f *fakeRepo) RecordSMSCost(ctx context.Context, merchantID string, count int, unitPrice float64) error {
+func (f *fakeRepo) RecordSMSCost(ctx context.Context, merchantID string, segments int, unitPrice float64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.recorded = append(f.recorded, recordedCost{merchantID, count, unitPrice})
+	f.recorded = append(f.recorded, recordedCost{merchantID, segments, unitPrice})
 	return nil
 }
 
@@ -66,23 +67,25 @@ type fakeSender struct {
 	mu   sync.Mutex
 	err  error
 	sent []sentSMS
+	// segments : smsCount renvoyé par Brevo (0 = absent de la réponse).
+	segments int
 }
 
-func (f *fakeSender) SendSMS(senderID, phoneNumber, message string) (string, error) {
+func (f *fakeSender) SendSMS(senderID, phoneNumber, message string) (sms.SendResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return "", f.err
+		return sms.SendResult{}, f.err
 	}
 	f.sent = append(f.sent, sentSMS{senderID, phoneNumber, message})
-	return "brevo-msg-1", nil
+	return sms.SendResult{MessageID: "brevo-msg-1", Segments: f.segments}, nil
 }
 
 func TestSend_CountsOneSMSAtMerchantUnitPrice(t *testing.T) {
 	repo := &fakeRepo{unitPrice: 9}
 	svc := NewService(repo, &fakeSender{}, nil)
 
-	messageID, err := svc.Send(context.Background(), "merchant_1", "Wello Resto", "+33612345678", "hello")
+	messageID, err := svc.Send(context.Background(), "merchant_1", "WelloResto", "+33612345678", "hello")
 	if err != nil || messageID != "brevo-msg-1" {
 		t.Fatalf("Send() = (%q, %v)", messageID, err)
 	}
@@ -91,11 +94,48 @@ func TestSend_CountsOneSMSAtMerchantUnitPrice(t *testing.T) {
 	}
 }
 
+func TestSend_CountsTheSegmentsBilledByBrevo(t *testing.T) {
+	repo := &fakeRepo{unitPrice: 7}
+	svc := NewService(repo, &fakeSender{segments: 3}, nil)
+
+	if _, err := svc.Send(context.Background(), "merchant_1", "WelloResto", "+33612345678", "hello"); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if got := repo.records(); len(got) != 1 || got[0] != (recordedCost{"merchant_1", 3, 7}) {
+		t.Fatalf("recorded = %+v, want 3 segments at 7", got)
+	}
+}
+
+func TestSend_EstimatesSegmentsWhenBrevoGivesNoCount(t *testing.T) {
+	repo := &fakeRepo{unitPrice: 7}
+	svc := NewService(repo, &fakeSender{}, nil)
+
+	// 200 caractères GSM : 2 segments de 153.
+	if _, err := svc.Send(context.Background(), "merchant_1", "WelloResto", "+33612345678", strings.Repeat("a", 200)); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if got := repo.records(); len(got) != 1 || got[0].segments != 2 {
+		t.Fatalf("recorded = %+v, want 2 estimated segments", got)
+	}
+}
+
+func TestSend_DefaultSenderIsWelloResto(t *testing.T) {
+	sender := &fakeSender{}
+	svc := NewService(&fakeRepo{unitPrice: 7}, sender, nil)
+
+	if _, err := svc.Send(context.Background(), "merchant_1", senderName(""), "+33612345678", "hello"); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if len(sender.sent) != 1 || sender.sent[0].sender != "WelloResto" {
+		t.Fatalf("sent = %+v, want sender WelloResto", sender.sent)
+	}
+}
+
 func TestSend_FailedSendIsNotCounted(t *testing.T) {
 	repo := &fakeRepo{unitPrice: 7}
 	svc := NewService(repo, &fakeSender{err: errors.New("brevo SMS API error (status 400)")}, nil)
 
-	if _, err := svc.Send(context.Background(), "merchant_1", "Wello Resto", "+33612345678", "hello"); err == nil {
+	if _, err := svc.Send(context.Background(), "merchant_1", "WelloResto", "+33612345678", "hello"); err == nil {
 		t.Fatalf("Send() error = nil, want the Brevo error")
 	}
 	if got := repo.records(); len(got) != 0 {
@@ -107,7 +147,7 @@ func TestSend_UnitPriceUnavailableFallsBackToDefault(t *testing.T) {
 	repo := &fakeRepo{unitPriceErr: errors.New("db down")}
 	svc := NewService(repo, &fakeSender{}, nil)
 
-	if _, err := svc.Send(context.Background(), "merchant_1", "Wello Resto", "+33612345678", "hello"); err != nil {
+	if _, err := svc.Send(context.Background(), "merchant_1", "WelloResto", "+33612345678", "hello"); err != nil {
 		t.Fatalf("Send() error = %v", err)
 	}
 	if got := repo.records(); len(got) != 1 || got[0].unitPrice != defaultSMSUnitPrice {
@@ -121,7 +161,7 @@ func TestSendAsync_CountsAndCallsOnSentAfterRequestContextIsCanceled(t *testing.
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan string, 1)
-	svc.SendAsync(ctx, "merchant_1", "Wello Resto", "+33612345678", "hello", func(messageID string) { done <- messageID })
+	svc.SendAsync(ctx, "merchant_1", "WelloResto", "+33612345678", "hello", func(messageID string) { done <- messageID })
 	cancel()
 
 	select {
