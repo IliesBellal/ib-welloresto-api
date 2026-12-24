@@ -6,31 +6,51 @@ import (
 	"welloresto-api/internal/models"
 )
 
-// Un produit not_available disparaît du menu de la borne, un produit épuisé
-// (out_of_stock) reste affiché ; sous-produits d'un groupe compris.
-func TestFlattenKioskProducts_HidesNotAvailable(t *testing.T) {
+// Sur la borne, un produit indisponible (not_available), épuisé (out_of_stock)
+// ou dont un composant est en rupture reste affiché, avec available=false ;
+// sous-produits d'un groupe compris.
+func TestFlattenKioskProducts_ListsUnavailableAsNotOrderable(t *testing.T) {
 	yes := true
-	mk := func(id, status string) models.ProductEntry {
-		return models.ProductEntry{ProductID: id, Name: id, Status: status}
+	mk := func(id, status string, componentStatuses ...string) models.ProductEntry {
+		p := models.ProductEntry{ProductID: id, Name: id, Status: status}
+		for _, s := range componentStatuses {
+			p.Components = append(p.Components, models.ComponentUsage{ComponentID: "c", Status: s})
+		}
+		return p
 	}
 	group := mk("g", "available")
 	group.IsProductGroup = &yes
-	group.SubProducts = []models.ProductEntry{mk("sub-ok", "available"), mk("sub-hidden", "not_available")}
+	group.SubProducts = []models.ProductEntry{mk("sub-ok", "available"), mk("sub-na", "not_available")}
 
-	products := []models.ProductEntry{mk("ok", "available"), mk("hidden", "not_available"), mk("sold", "out_of_stock"), group}
-	availability := map[string]bool{"ok": true, "hidden": true, "sold": true, "g": true, "sub-ok": true, "sub-hidden": true}
-
-	var got []string
-	for _, p := range flattenKioskProducts(products, availability, nil, models.OrderTypeTakeAway) {
-		got = append(got, p.ID)
+	products := []models.ProductEntry{
+		mk("ok", "available", "available", "1", ""),
+		mk("legacy", "1"),
+		mk("na", "not_available"),
+		mk("legacy-off", "0"),
+		mk("sold", "out_of_stock"),
+		mk("missing-component", "available", "available", "out_of_stock"),
+		mk("off-kiosk", "available"),
+		group,
 	}
-	want := []string{"ok", "sold", "sub-ok"}
+	onKiosk := map[string]bool{}
+	for _, id := range []string{"ok", "legacy", "na", "legacy-off", "sold", "missing-component", "g", "sub-ok", "sub-na"} {
+		onKiosk[id] = true
+	}
+
+	want := []struct {
+		id        string
+		available bool
+	}{
+		{"ok", true}, {"legacy", true}, {"na", false}, {"legacy-off", false},
+		{"sold", false}, {"missing-component", false}, {"sub-ok", true}, {"sub-na", false},
+	}
+	got := flattenKioskProducts(products, onKiosk, nil, models.OrderTypeTakeAway)
 	if len(got) != len(want) {
-		t.Fatalf("produits = %v, attendu %v", got, want)
+		t.Fatalf("produits = %v, attendu %v", kioskProductIDs(got), want)
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("produits = %v, attendu %v", got, want)
+	for i, w := range want {
+		if got[i].ID != w.id || got[i].Available != w.available {
+			t.Errorf("produit %d = (%s, available=%v), attendu (%s, available=%v)", i, got[i].ID, got[i].Available, w.id, w.available)
 		}
 	}
 }

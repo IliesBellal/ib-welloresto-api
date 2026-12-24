@@ -5197,3 +5197,29 @@ d'images / « Mes images » en JSON `{"image_url"}`. Le corps est borné à 5 Mo
 allègement ; l'ancien fichier est supprimé une fois le nouveau enregistré si
 sa clé diffère. Réponse en cas d'échec : mêmes codes `imagepick` que les autres
 uploads (`file_too_large_or_invalid`, `invalid_image_type`, `missing_file_field`).
+
+## Borne : produits indisponibles affichés grisés — 2026-12-24
+
+| `products.status` | Menu borne |
+|---|---|
+| `available` / `1` | affiché, commandable |
+| `out_of_stock` | affiché, `available: false` |
+| `not_available` (et `0`, `false`, `unavailable`) | affiché, `available: false` |
+| `removed_from_menu` | absent |
+
+Un produit dont un composant obligatoire est en rupture sort aussi avec
+`available: false`. Avant, `available` ne tenait pas compte du statut : un produit
+épuisé paraissait commandable jusqu'au panier, et `not_available` était retiré du
+menu (2e308181). Même règle que `orders.GetUnavailableProducts`, qui bloque le
+panier.
+
+Propre à la borne : ScanNOrder, Uber Eats et Deliveroo continuent de masquer
+`not_available`. Un produit `not_available` reste exclu des suggestions et refusé
+au pricing et à la commande (`GetAvailableKioskProductIDs`).
+
+Les bornes installées gèrent déjà `available: false` (carte grisée, non ajoutable).
+Limite côté app : une catégorie dont tous les produits sont indisponibles reste
+masquée.
+
+Implémentation : `isKioskProductOrderable` (`service.go`). Test :
+`hidden_status_test.go`.
