@@ -474,6 +474,22 @@ Fenêtre du widget : **panneau ancré** de 400 px à côté du bouton si l'écra
 - **À vérifier sur appareil réel** : iPhone (clavier ouvert dans la feuille, barre d'adresse de Safari) et formulaire de carte Stripe dans le panneau de 400 px.
 - Vitrine : le cadre de la démonstration (`.wr-demo-inline`, fond gris, 640 px de haut au moins) laisse une bande grise sous le parcours, plus court qu'avant. Non modifié.
 
+### 17.5 Animations (2026-12-24)
+
+Demande d'Ilies : des animations fluides et plaisantes. Règles : mouvements courts (0,15 à 0,45 s), une seule courbe (`ease-soft`), aucun geste retardé, et rien ne bouge si le visiteur a demandé moins d'animations sur son appareil.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W37 | Le fond du choix en cours **glisse** d'une case à l'autre (convives, sept jours, calendrier). Les horaires se posent l'un après l'autre (0,2 s d'écart au plus) quand ils répondent à un autre choix, pas quand les mêmes sont relus. | On voit ce qui a changé. |
+| W38 | L'écran part vers la gauche en avançant, vers la droite en revenant. La sortie dure 0,14 s et laisse voir l'horaire choisi. Le calendrier tourne ses pages dans le même sens. | Repère dans le parcours. |
+| W39 | Dans la fenêtre du widget, le cadre prend sa hauteur finale **tout de suite** et seule la fenêtre glisse (`--wr-h`). Hors widget, ce sont les blocs qui glissent (`SmoothHeight`). | Animer la hauteur dans le cadre enverrait un message par image et ferait clignoter la barre de défilement. |
+| W40 | Ouverture : le panneau grandit depuis le coin du bouton, la feuille monte du bas. Fermeture animée (`CLOSE_MS`, 0,2 s), mais le widget est considéré fermé aussitôt (focus rendu, défilement libéré) et peut être rouvert entre-temps. | Le site du restaurant n'attend jamais. |
+| W41 | Confirmation : coche dessinée, halo, puis les lignes se posent. « Votre table est prête » : la cloche se balance deux fois. | Seuls moments où l'animation attire l'attention. |
+
+**Code** : `src/components/Motion.tsx` (`Pill`, `SmoothHeight`, `Swap`), mouvements dans `tailwind.config.ts` (`rise`, `fade`, `pop`, `slide-next`, `slide-prev`, `shimmer`, `ring`) et `.wr-cascade` dans `src/index.css` ; feuille de style de `src/widget/widget.ts`.
+
+**Vérifié** : 77 tests unitaires, types, construction, `npm run test:widget-e2e` (son API simulée ne dépend plus de l'heure : il échouait après 19 h), mêmes parcours et mêmes tailles qu'au §17.4, mouvement réduit, captures ralenties. À l'ouverture du widget, dans Chromium avec une API simulée : premiers contenus en 0,4 s, tout est posé en 0,6 s. **À voir sur téléphone réel** : la fluidité.
+
 ---
 
 ## Sources
