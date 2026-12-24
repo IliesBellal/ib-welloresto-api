@@ -284,7 +284,7 @@ Test d'intégration Postgres : capacité restante 2 couverts, deux `CreateReserv
 - `mailer.OpsAlertData` ([ops_alert.go](../internal/infrastructure/mailer/ops_alert.go)) porte l'objet (`Subject()`) ; gabarit `ops_alert.html` sur `partial_layout`. Expéditeur « Wello Resto - Alertes » `security@welloresto.fr`.
 - **Écart au plan** : `SendOpsAlert` n'est pas ajoutée à l'interface `mailer.Service` mais à `BrevoMailer` seul ; la tâche dépend d'une petite interface `tasks.OpsAlertSender`, branchée dans `routes.go`. Évite de modifier les trois faux mailers des tests et l'interface partagée par 15 modules.
 - Un e-mail par destinataire ; l'envoi compte comme réussi dès qu'un destinataire l'a reçu (une adresse invalide n'empêche pas de prévenir les autres).
-- Migration **236** (`migrations/todo/236_ops_alerts`) : le numéro 235 est déjà pris deux fois (local `235_users_haccp_temp_reminders`, distant `235_customer_advertising_consent_default`).
+- Migration **236** (`migrations/todo/236_ops_alerts`) : le numéro 235 est déjà pris deux fois (local `235_users_haccp_temp_reminders`, distant `235_customer_advertising_consent_default`, renumérotée 255 le 2026-12-24).
 
 ### 8.4 A4 — Verrou de capacité
 

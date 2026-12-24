@@ -1,3 +1,4 @@
+-- Anciennement 235 (numéro en double) : déjà appliquée sous ce numéro.
 -- Consentement marketing (customer.advertising_consent) : une fiche n'est
 -- jamais contactable par défaut (docs/campagnes-marketing.md § 2).
 --
