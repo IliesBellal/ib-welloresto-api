@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/logger"
 	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingevents"
 	"welloresto-api/internal/modules/bookingwidget"
 	"welloresto-api/internal/modules/customers"
+	"welloresto-api/internal/modules/openinghours"
 	settingspkg "welloresto-api/internal/modules/planning/settings"
 	"welloresto-api/internal/utils/dbutils"
 
@@ -47,6 +50,8 @@ type ReservationRepository interface {
 	// docs/reservation-widget.md §7.2), dans la transaction de sa création ;
 	// jamais d'échec.
 	RecordAttribution(ctx context.Context, a bookingwidget.Attribution)
+	// LogEvent : journal de la réservation (booking_events), best-effort.
+	LogEvent(ctx context.Context, e bookingevents.Event)
 }
 
 type reservationRepository struct {
@@ -144,8 +149,10 @@ func (r *reservationRepository) GetOperationHoursByQR(ctx context.Context, qr st
 	query := fmt.Sprintf(`
 		SELECT
 			hoo.day_of_week_from,
+			hoo.day_of_week_to,
 			hoo.hour_from,
-			hoo.hour_to
+			hoo.hour_to,
+			`+openinghours.BookingsEnabledSQL("hoo")+`
 		FROM hours_of_operation hoo
 		INNER JOIN bookings_settings bs ON bs.merchant_id = hoo.merchant_id
 		WHERE bs.code = ?
@@ -165,7 +172,7 @@ func (r *reservationRepository) GetOperationHoursByQR(ctx context.Context, qr st
 	var hours []OperationHour
 	for rows.Next() {
 		var h OperationHour
-		if err := rows.Scan(&h.DayOfWeek, &h.HourFrom, &h.HourTo); err != nil {
+		if err := rows.Scan(&h.DayOfWeek, &h.DayOfWeekTo, &h.HourFrom, &h.HourTo, &h.BookingsEnabled); err != nil {
 			log.Error(err.Error())
 			return nil, err
 		}
@@ -181,9 +188,10 @@ func (r *reservationRepository) GetOperationRanges(ctx context.Context, merchant
 
 	query := `
 		SELECT id, hour_from, hour_to, booking_capacity, first_booking_time, last_booking_time
-		FROM hours_of_operation
+		FROM hours_of_operation hoo
 		WHERE merchant_id = ?
 		  AND enabled = true
+		  AND ` + openinghours.BookingsEnabledSQL("hoo") + `
 		  AND (
 				(day_of_week_from <= day_of_week_to AND ? BETWEEN day_of_week_from AND day_of_week_to)
 				OR
@@ -420,14 +428,29 @@ func (r *reservationRepository) GetBookingByNumber(ctx context.Context, bookingN
 func (r *reservationRepository) UpdateBooking(ctx context.Context, b *BookingData) error {
 	db := dbx.GetDB(ctx, r.database)
 
+	// Couverts et note modifiés par le client : jusqu'ici seuls la date et le
+	// statut étaient écrits, le reste était perdu sans message. Couverts à 0
+	// ou note absente : inchangés.
+	var comment interface{}
+	if b.Comment != nil {
+		comment = strings.TrimSpace(*b.Comment)
+	}
 	query := `
-		UPDATE bookings 
-		SET booking_date_from = ?, booking_date_to = ?, status = ?, sequence_number = sequence_number + 1
+		UPDATE bookings
+		SET booking_date_from = ?, booking_date_to = ?, status = ?,
+		    party_size = CASE WHEN CAST(? AS integer) > 0 THEN CAST(? AS integer) ELSE party_size END,
+		    comment = COALESCE(CAST(? AS text), comment),
+		    sequence_number = sequence_number + 1
 		WHERE booking_id = ?`
 
-	// On utilise db.ExecContext directement, pas besoin de transaction pour une requête unique
-	_, err := db.ExecContext(ctx, query, b.StartDate, b.EndDate, b.Status, b.BookingID)
+	_, err := db.ExecContext(ctx, query, b.StartDate, b.EndDate, b.Status, b.PartySize, b.PartySize, comment, b.BookingID)
 	return err
+}
+
+func (r *reservationRepository) LogEvent(ctx context.Context, e bookingevents.Event) {
+	if err := bookingevents.NewRepository(r.database).Log(ctx, e); err != nil {
+		logger.FromContext(ctx).Warn("booking event log failed", zap.String("event_type", e.EventType), zap.Error(err))
+	}
 }
 
 func (r *reservationRepository) CancelBookingDB(ctx context.Context, bookingNumber string) error {

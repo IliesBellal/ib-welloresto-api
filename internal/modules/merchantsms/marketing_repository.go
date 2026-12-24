@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"time"
 
 	"welloresto-api/internal/database/dbx"
@@ -16,7 +17,7 @@ const defaultSMSUnitPrice = 7
 type MarketingRepository interface {
 	GetMarketingSettings(ctx context.Context, merchantID string) (*MarketingSettings, error)
 	GetSMSUnitPrice(ctx context.Context, merchantID string) (float64, error)
-	RecordSMSCost(ctx context.Context, merchantID string, count int, unitPrice float64) error
+	RecordSMSCost(ctx context.Context, merchantID string, segments int, unitPrice float64) error
 	GetOrderTrackingRef(ctx context.Context, merchantID, orderID string) (*OrderTrackingRef, error)
 }
 
@@ -109,53 +110,63 @@ func (r *marketingRepository) GetOrderTrackingRef(ctx context.Context, merchantI
 	return &OrderTrackingRef{PublicID: publicID.String, OrderNum: orderNum.String}, nil
 }
 
+// RecordSMSCost compte un SMS accepté par Brevo pour le mois courant (UTC) :
+// sms_count + 1 (messages), segment_count + segments (SMS facturés par
+// Brevo) et total_cost + segments × prix unitaire (centimes).
+//
+// Tant que la migration 252 (segment_count) n'est pas jouée, retombe sur
+// l'ancien upsert sans segment_count, coût déjà calculé au segment : le
+// comptage ne s'interrompt jamais.
 func (r *marketingRepository) RecordSMSCost(
 	ctx context.Context,
 	merchantID string,
-	count int,
+	segments int,
 	unitPrice float64,
 ) error {
 	db := dbx.GetDB(ctx, r.db)
 
+	if segments < 1 {
+		segments = 1
+	}
 	// Premier jour du mois courant (UTC), calculé côté Go pour rester
 	// identique sur les deux dialectes (remplace DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-01')).
 	now := time.Now().UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 
-	// Coût calculé côté Go : `? * ?` en SQL laisse les deux paramètres sans
-	// type inférable en Postgres (erreur « operator is not unique »).
-	cost := unitPrice * float64(count)
+	// Coût calculé côté Go (centimes entiers, total_cost est un int4) : `? * ?`
+	// en SQL laisse les deux paramètres sans type inférable en Postgres
+	// (erreur « operator is not unique »).
+	cost := int64(math.Round(unitPrice * float64(segments)))
 
-	// L'upsert n'a pas de syntaxe commune : ON DUPLICATE KEY UPDATE (MySQL)
-	// vs ON CONFLICT ... DO UPDATE (Postgres, sur la PK (merchant_id, month)).
-	// Les paramètres sont identiques dans les deux variantes.
-	query := `
-	INSERT INTO merchant_sms_monthly(merchant_id, month, sms_count, total_cost)
-	VALUES(?, ?, ?, ?)
-	ON DUPLICATE KEY UPDATE
-	sms_count = sms_count + ?,
-	total_cost = total_cost + ?
-	`
 	if dbx.ActiveDialect() == dbx.Postgres {
-		query = `
-	INSERT INTO merchant_sms_monthly(merchant_id, month, sms_count, total_cost)
-	VALUES(?, ?, ?, ?)
+		_, err := db.ExecContext(ctx, `
+	INSERT INTO merchant_sms_monthly(merchant_id, month, sms_count, segment_count, total_cost)
+	VALUES(?, ?, 1, ?, ?)
 	ON CONFLICT (merchant_id, month) DO UPDATE SET
-	sms_count = merchant_sms_monthly.sms_count + ?,
-	total_cost = merchant_sms_monthly.total_cost + ?
-	`
+	sms_count = merchant_sms_monthly.sms_count + 1,
+	segment_count = merchant_sms_monthly.segment_count + EXCLUDED.segment_count,
+	total_cost = merchant_sms_monthly.total_cost + EXCLUDED.total_cost
+	`, merchantID, month, segments, cost)
+		if err == nil || !dbx.IsMissingSchema(err) {
+			return err
+		}
+		_, err = db.ExecContext(ctx, `
+	INSERT INTO merchant_sms_monthly(merchant_id, month, sms_count, total_cost)
+	VALUES(?, ?, 1, ?)
+	ON CONFLICT (merchant_id, month) DO UPDATE SET
+	sms_count = merchant_sms_monthly.sms_count + 1,
+	total_cost = merchant_sms_monthly.total_cost + EXCLUDED.total_cost
+	`, merchantID, month, cost)
+		return err
 	}
 
-	_, err := db.ExecContext(
-		ctx,
-		query,
-		merchantID,
-		month,
-		count,
-		cost,
-		count,
-		cost,
-	)
-
+	// Ancien dialecte MySQL (plus de cible vivante) : pas de segment_count.
+	_, err := db.ExecContext(ctx, `
+	INSERT INTO merchant_sms_monthly(merchant_id, month, sms_count, total_cost)
+	VALUES(?, ?, 1, ?)
+	ON DUPLICATE KEY UPDATE
+	sms_count = sms_count + 1,
+	total_cost = total_cost + ?
+	`, merchantID, month, cost, cost)
 	return err
 }

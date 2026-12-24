@@ -186,7 +186,6 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 	}
 
 	minBookingNoticeBoundary := now.Add(60 * time.Minute)
-	capacityMultiplier := 100 + settings.OverbookingPercent
 	slots := []ComputedSlot{}
 	nowStr := now.Format("2006-01-02")
 
@@ -233,7 +232,9 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 				cur = cur.Add(time.Duration(settings.SlotIntervalMinutes) * time.Minute)
 			}
 
-			capacity := (tr.BookingCapacity * capacityMultiplier) / 100
+			// Plus de surréservation : la capacité de la plage fait foi
+			// (docs/reservation-tables-v2.md §3).
+			capacity := tr.BookingCapacity
 			remaining := capacity - startOcc
 			if capacity-maxOcc < params.PartySize {
 				available = false

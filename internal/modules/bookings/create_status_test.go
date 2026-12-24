@@ -102,6 +102,12 @@ func runStaffCreateBooking(t *testing.T, requestStatus, wantInsertedStatus strin
 			"staff_1",
 		).
 		WillReturnResult(sqlmock.NewResult(99, 1))
+	// Journal : création par le personnel (caisse, sans X-App-Source).
+	mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("INSERT INTO booking_events").
+		WithArgs(sqlmock.AnyArg(), "m_1", int64(99), nil, "booking_created", "pos", "staff_1", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("RELEASE SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
 	expectCoversMode(mock, true)
 
 	fetchRow := sqlmock.NewRows(bookingFetchColumns).AddRow(

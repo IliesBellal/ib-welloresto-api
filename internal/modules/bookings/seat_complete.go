@@ -45,7 +45,7 @@ func (s *BookingsService) SeatBooking(ctx context.Context, token, bookingID stri
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeBookingSeated,
-			Source:     bookingevents.SourcePOS,
+			Source:     bookingevents.StaffSource(ctx),
 			Actor:      user.UserID,
 			Metadata:   metadata,
 		}); err != nil && s.log != nil {
@@ -53,7 +53,7 @@ func (s *BookingsService) SeatBooking(ctx context.Context, token, bookingID stri
 		}
 	}
 	if wasNoShow {
-		s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+		s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
@@ -91,14 +91,14 @@ func (s *BookingsService) CompleteBooking(ctx context.Context, token, bookingID 
 		return nil, err
 	}
 	// Client venu : la carte de l'empreinte est libérée.
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	if s.events != nil {
 		if err := s.events.Log(ctx, bookingevents.Event{
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeBookingCompleted,
-			Source:     bookingevents.SourcePOS,
+			Source:     bookingevents.StaffSource(ctx),
 			Actor:      user.UserID,
 		}); err != nil && s.log != nil {
 			s.log.Warn("booking complete event log failed", zap.Error(err))

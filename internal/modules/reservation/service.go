@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	redisclient "welloresto-api/internal/infrastructure/redis"
 	"welloresto-api/internal/modules/bookingcomm"
 	"welloresto-api/internal/modules/bookingcore"
+	"welloresto-api/internal/modules/bookingevents"
 	"welloresto-api/internal/modules/bookingguarantee"
 	"welloresto-api/internal/modules/bookings"
 	"welloresto-api/internal/modules/bookingwidget"
@@ -82,17 +84,24 @@ func (s *reservationService) GetOpenHours(ctx context.Context, qr string) OpenHo
 		5: "Vendredi", 6: "Samedi", 7: "Dimanche",
 	}
 
+	rangesByDay := map[string][]string{}
+	// Une plage couvre chacun de ses jours (avant : seul le premier jour d'une
+	// plage du lundi au vendredi était lu). Les horaires affichés restent ceux
+	// d'ouverture ; seuls les jours avec une plage qui accepte des
+	// réservations sont réservables (docs/reservation-tables-v2.md §1).
 	for _, row := range operationHours {
-		jsOpenDaysMap[row.DayOfWeek] = true
+		for _, day := range row.Days() {
+			if row.BookingsEnabled {
+				jsOpenDaysMap[day] = true
+			}
 
-		dayName := dayMap[row.DayOfWeek]
-		timeRange := formatTime(row.HourFrom) + " - " + formatTime(row.HourTo)
-
-		if existing, ok := openHoursByDay[dayName]; ok {
-			openHoursByDay[dayName] = existing + " / " + timeRange
-		} else {
-			openHoursByDay[dayName] = timeRange
+			dayName := dayMap[day]
+			rangesByDay[dayName] = append(rangesByDay[dayName], formatTime(row.HourFrom)+" - "+formatTime(row.HourTo))
 		}
+	}
+	for dayName, ranges := range rangesByDay {
+		sort.Strings(ranges)
+		openHoursByDay[dayName] = strings.Join(ranges, " / ")
 	}
 
 	// Finalisation de la map de la semaine
@@ -476,6 +485,18 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 	}
 	requestedDateStr := bookingcore.NormalizeRequestedDate(startTime)
 
+	// Couverts absents : ceux de la réservation ; sinon mêmes bornes qu'à la
+	// création.
+	if req.Booking.PartySize <= 0 {
+		req.Booking.PartySize = stored.PartySize
+	}
+	if req.Booking.PartySize < merchant.ReserveMinimumPartySize {
+		return PublicBookingResponse{Status: "minimum_party_size_not_reached", Error: "Minimum party size not reached"}
+	}
+	if merchant.ReserveMaximumPartySize < req.Booking.PartySize {
+		return PublicBookingResponse{Status: "maximum_party_size_reached", Error: "Maximum party size reached"}
+	}
+
 	req.Booking.BookingID = stored.BookingID
 	req.Booking.Status = bookingcore.StatusPending
 	// 4. Auto-acceptation si activée
@@ -511,6 +532,15 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 		req.Booking.EndDate = startTime.Add(time.Duration(duration) * time.Minute).UTC().Format("2006-01-02 15:04:05")
 		if err := s.repo.UpdateBooking(txCtx, req.Booking); err != nil {
 			return err
+		}
+		if after, err := s.repo.GetBookingByNumber(txCtx, req.Booking.BookingNumber, merchant.MerchantID); err == nil && after != nil {
+			s.repo.LogEvent(txCtx, bookingevents.Event{
+				MerchantID: merchant.MerchantID,
+				BookingID:  stored.BookingID,
+				EventType:  bookingevents.TypeBookingModified,
+				Source:     bookingevents.SourcePublic,
+				Metadata:   publicBookingDiff(stored, after),
+			})
 		}
 		// Mode « tables » : tables gardées si elles conviennent encore,
 		// sinon replacée ou « à placer » (docs/reservation-tables.md §6.2).
@@ -589,6 +619,19 @@ func (s *reservationService) CancelReservation(ctx context.Context, qr string, b
 	err = s.repo.CancelBookingPublic(ctx, merchant.MerchantID, bookingNumber)
 	if err != nil {
 		return GenericResponse{Status: "2", Error: err.Error()}
+	}
+	if previous := bookingcore.NormalizeLegacyStatus(stored.Status); previous != bookingcore.StatusCancelled {
+		metadata := map[string]interface{}{"previous_status": previous}
+		if late {
+			metadata["late_cancellation"] = true
+		}
+		s.repo.LogEvent(ctx, bookingevents.Event{
+			MerchantID: merchant.MerchantID,
+			BookingID:  stored.BookingID,
+			EventType:  bookingevents.TypeBookingCancelled,
+			Source:     bookingevents.SourcePublic,
+			Metadata:   metadata,
+		})
 	}
 	if s.guarantee != nil {
 		s.guarantee.AfterPublicCancel(ctx, merchant.MerchantID, stored.BookingID, late)
@@ -741,6 +784,22 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		})
 	}
 
+	// Mode « tables » (docs/reservation-tables.md §5.2) : capacité = places
+	// des tables ouvertes ce jour-là (docs/reservation-tables-v2.md §3), puis
+	// seulement les créneaux où une table est libre. Aussi appelé sous le
+	// verrou de capacité à la création : même calcul, revérifié (§5.3).
+	var snap *bookingcore.TableSnapshot
+	if len(rawRanges) > 0 {
+		dayStart := requestedDateTime.UTC()
+		snap = s.repo.TablesForAvailability(ctx, merchant.MerchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), excludeBookingNumber)
+		if snap != nil {
+			seats := snap.OpenSeats(requestedDateTime)
+			for i := range rawRanges {
+				rawRanges[i].BookingCapacity = seats
+			}
+		}
+	}
+
 	slots := bookingcore.ComputeSlots(
 		bookingcore.SlotParams{
 			RequestedDate:   requestedDate,
@@ -753,18 +812,12 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		time.Now().UTC(),
 	)
 
-	// Mode « tables » (docs/reservation-tables.md §5.2) : seulement les
-	// créneaux où une table est libre. Aussi appelé sous le verrou de
-	// capacité à la création : même calcul, revérifié (§5.3).
-	if len(slots) > 0 {
-		dayStart := requestedDateTime.UTC()
-		if snap := s.repo.TablesForAvailability(ctx, merchant.MerchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), excludeBookingNumber); snap != nil {
-			filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, partySize, true, merchant.OverbookingPercent > 0)
-			if fellBack {
-				bookingcore.ReportTableEngineFailure(ctx, merchant.MerchantID, "", "public_availability", nil)
-			}
-			slots = filtered
+	if snap != nil && len(slots) > 0 {
+		filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, partySize, true)
+		if fellBack {
+			bookingcore.ReportTableEngineFailure(ctx, merchant.MerchantID, "", "public_availability", nil)
 		}
+		slots = filtered
 	}
 	return slots, nil
 }

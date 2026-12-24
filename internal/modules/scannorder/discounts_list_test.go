@@ -22,6 +22,8 @@ func TestGetDiscounts_AllOrderTypesAndLocalClock(t *testing.T) {
 		for _, fragment := range []string{
 			"COALESCE(d.discount_order_type, '')",
 			"(COALESCE(d.discount_order_type, '') = '' OR d.discount_order_type LIKE ?)",
+			// Canal : ScanNOrder n'affiche que les promotions « tous canaux » ou qui la/le citent.
+			"(COALESCE(d.discount_channels, '') = '' OR d.discount_channels LIKE ?)",
 			"COALESCE(d.min_order_unit, '')",
 			"ds.available_from <= ? AND (ds.available_to > ? OR ds.available_to = '00:00:00')",
 			dbx.UTCDate("d.valid_from") + " <= ?",
@@ -50,7 +52,7 @@ func TestGetDiscounts_AllOrderTypesAndLocalClock(t *testing.T) {
 	// Lundi 21/09 00:30 heure locale : date locale 2026-09-21 (en UTC il
 	// serait encore dimanche 20/09 22:30).
 	mock.ExpectQuery("").
-		WithArgs("42", "%IN%", "2026-09-21", "2026-09-21", "00:30:00", "00:30:00", 1).
+		WithArgs("42", "%IN%", "%SNO%", "2026-09-21", "2026-09-21", "00:30:00", "00:30:00", 1).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"discount_id", "discount_order_type", "discount_code", "discount_desc", "discount_name",
 			"discount_value", "discount_unit", "min_order_value", "min_order_unit", "max_discount_value",

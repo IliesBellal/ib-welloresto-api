@@ -2,6 +2,7 @@ package discounts
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -92,6 +93,10 @@ func (h *Handler) CreateDiscount(w http.ResponseWriter, r *http.Request) {
 
 	discount, err := h.service.CreateDiscount(r.Context(), token, &req)
 	if err != nil {
+		if errors.Is(err, ErrInvalidChannels) {
+			models.SendJSON(w, http.StatusBadRequest, "discounts", "create", map[string]string{"error": "invalid_channels", "message": err.Error()})
+			return
+		}
 		models.SendErrorJSON(w, "discounts", "create", err)
 		return
 	}
@@ -126,6 +131,10 @@ func (h *Handler) UpdateDiscount(w http.ResponseWriter, r *http.Request) {
 
 	discount, err := h.service.UpdateDiscount(r.Context(), token, discountIDStr, &req)
 	if err != nil {
+		if errors.Is(err, ErrInvalidChannels) {
+			models.SendJSON(w, http.StatusBadRequest, "discounts", "update", map[string]string{"error": "invalid_channels", "message": err.Error()})
+			return
+		}
 		models.SendErrorJSON(w, "discounts", "update", err)
 		return
 	}

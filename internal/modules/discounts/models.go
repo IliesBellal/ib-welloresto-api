@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"welloresto-api/internal/models"
 )
 
 // TimeOfDay represents a time of day in HH:MM format for JSON serialization
@@ -99,6 +101,9 @@ type Discount struct {
 	PreferredOrder     int                `json:"preferred_order"`
 	DiscountCode       *string            `json:"discount_code,omitempty"`
 	OrderType          *OrderType         `json:"order_type,omitempty"` // nil = all types
+	// Channels : canaux où la promotion s'applique (models.ChannelPOS, ChannelKiosk,
+	// ChannelSNO) ; null = tous les canaux.
+	Channels           []string           `json:"channels"`
 	DiscountValue      *int               `json:"discount_value"`
 	DiscountUnit       DiscountUnit       `json:"discount_unit"`
 	ValidFrom          time.Time          `json:"valid_from"`         // UTC
@@ -130,6 +135,7 @@ type CreateDiscountRequest struct {
 	PreferredOrder     int                     `json:"preferred_order"`
 	DiscountCode       *string                 `json:"discount_code,omitempty"`
 	OrderType          *OrderType              `json:"order_type,omitempty"`
+	Channels           []string                `json:"channels,omitempty"` // vide = tous les canaux
 	DiscountValue      float64                 `json:"discount_value"`
 	DiscountUnit       DiscountUnit            `json:"discount_unit"`
 	ValidFrom          time.Time               `json:"valid_from"`
@@ -232,6 +238,7 @@ type CreateDiscountRequestHelper struct {
 	PreferredOrder     *int                    `json:"preferred_order,omitempty"`
 	DiscountCode       *string                 `json:"discount_code,omitempty"`
 	OrderType          *OrderType              `json:"order_type,omitempty"`
+	Channels           []string                `json:"channels,omitempty"`
 	DiscountValue      float64                 `json:"discount_value"`
 	DiscountUnit       DiscountUnit            `json:"discount_unit"`
 	ValidFrom          string                  `json:"valid_from"`         // YYYY-MM-DD format
@@ -267,6 +274,7 @@ func (r *CreateDiscountRequest) UnmarshalJSON(data []byte) error {
 	}
 	r.DiscountCode = helper.DiscountCode
 	r.OrderType = helper.OrderType
+	r.Channels = helper.Channels
 	r.DiscountValue = helper.DiscountValue
 	r.DiscountUnit = helper.DiscountUnit
 	r.MinOrderValue = helper.MinOrderValue
@@ -319,6 +327,8 @@ type UpdateDiscountRequest struct {
 	PreferredOrder     *int                    `json:"preferred_order,omitempty"`
 	DiscountCode       *string                 `json:"discount_code,omitempty"`
 	OrderType          *OrderType              `json:"order_type,omitempty"`
+	// Channels : absent = inchangé ; liste vide ou null = tous les canaux.
+	Channels           *[]string               `json:"channels,omitempty"`
 	DiscountValue      *float64                `json:"discount_value,omitempty"`
 	DiscountUnit       *DiscountUnit           `json:"discount_unit,omitempty"`
 	ValidFrom          *time.Time              `json:"valid_from,omitempty"`
@@ -348,6 +358,7 @@ type UpdateDiscountRequestHelper struct {
 	PreferredOrder     *int                    `json:"preferred_order,omitempty"`
 	DiscountCode       *string                 `json:"discount_code,omitempty"`
 	OrderType          *OrderType              `json:"order_type,omitempty"`
+	Channels           *[]string               `json:"channels,omitempty"`
 	DiscountValue      *float64                `json:"discount_value,omitempty"`
 	DiscountUnit       *DiscountUnit           `json:"discount_unit,omitempty"`
 	ValidFrom          *string                 `json:"valid_from,omitempty"`         // YYYY-MM-DD format
@@ -379,6 +390,10 @@ func (r *UpdateDiscountRequest) UnmarshalJSON(data []byte) error {
 	r.PreferredOrder = helper.PreferredOrder
 	r.DiscountCode = helper.DiscountCode
 	r.OrderType = helper.OrderType
+	r.Channels = helper.Channels
+	if r.Channels == nil && isExplicitNull(data, "channels") {
+		r.Channels = &[]string{} // "channels": null = tous les canaux
+	}
 	r.DiscountValue = helper.DiscountValue
 	r.DiscountUnit = helper.DiscountUnit
 	r.MinOrderValue = helper.MinOrderValue
@@ -429,6 +444,20 @@ func (r *CreateDiscountRequest) Validate() error {
 	}
 	if r.IsTimeLimited && len(r.Schedules) == 0 {
 		return ErrInvalidSchedules
+	}
+	if _, err := models.NormalizeChannels(r.Channels); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidChannels, err)
+	}
+	return nil
+}
+
+// Validate checks the channels of an UpdateDiscountRequest (the other fields
+// are optional and were never validated on update).
+func (r *UpdateDiscountRequest) Validate() error {
+	if r.Channels != nil {
+		if _, err := models.NormalizeChannels(*r.Channels); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidChannels, err)
+		}
 	}
 	return nil
 }

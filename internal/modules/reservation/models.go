@@ -48,8 +48,32 @@ type Merchant struct {
 // OperationHour représente une ligne de la table hours_of_operation
 type OperationHour struct {
 	DayOfWeek int
-	HourFrom  string
-	HourTo    string
+	// DayOfWeekTo : dernier jour de la plage (= DayOfWeek pour une plage
+	// d'un jour ; plage du lundi au vendredi : 1 → 5, dimanche → lundi : 7 → 1).
+	DayOfWeekTo int
+	HourFrom    string
+	HourTo      string
+	// BookingsEnabled : la plage accepte des réservations (migration 248).
+	BookingsEnabled bool
+}
+
+// Days : jours (1 = lundi … 7 = dimanche) couverts par la plage.
+func (h OperationHour) Days() []int {
+	from, to := h.DayOfWeek, h.DayOfWeekTo
+	if from < 1 || from > 7 {
+		return nil
+	}
+	if to < 1 || to > 7 {
+		to = from
+	}
+	days := []int{}
+	for d := from; ; d = d%7 + 1 {
+		days = append(days, d)
+		if d == to || len(days) == 7 {
+			break
+		}
+	}
+	return days
 }
 
 // OpenHoursResponse est la structure de réponse pour l'API

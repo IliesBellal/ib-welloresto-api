@@ -197,6 +197,9 @@ type CustomerSearchResult struct {
 	CustomerAddress    *string `json:"customer_address"`
 	CustomerEmail      *string `json:"customer_email"`
 	CustomerNbOrders   int     `json:"customer_nb_orders"`
+	// CustomerNbBookings : réservations du client, calculées depuis bookings
+	// (customerbookings) par le service ; pas lues dans la table customer.
+	CustomerNbBookings int     `json:"customer_nb_bookings"`
 	CustomerTotalSpent float64 `json:"customer_total_spent"`
 	CreationDate       *string `json:"creation_date"`
 	LastOrderDate      *string `json:"last_order_date"`

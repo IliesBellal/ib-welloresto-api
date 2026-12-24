@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"welloresto-api/internal/customeraccount"
+	"welloresto-api/internal/customerbookings"
 	"welloresto-api/internal/database/dbx"
 	"welloresto-api/internal/helpers"
 	"welloresto-api/internal/logger"
@@ -1417,6 +1418,11 @@ const (
 	AccountFilterDebt   = "debt"   // avec ardoise
 	AccountFilterCredit = "credit" // avec avance
 )
+
+// BookingCounts renvoie le nombre de réservations de plusieurs clients.
+func (r *CustomersRepository) BookingCounts(ctx context.Context, customerIDs []int64) (map[int64]int, error) {
+	return customerbookings.Counts(ctx, dbx.GetDB(ctx, r.database), customerIDs)
+}
 
 // AccountBalances renvoie le solde du compte de plusieurs clients.
 func (r *CustomersRepository) AccountBalances(ctx context.Context, merchantID string, customerIDs []int64) (map[int64]int64, error) {

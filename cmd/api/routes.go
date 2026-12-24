@@ -87,6 +87,7 @@ import (
 	accountingSyncModule "welloresto-api/internal/modules/accountingsync"
 	pennylaneProvider "welloresto-api/internal/modules/accountingsync/providers/pennylane"
 	payoutsModule "welloresto-api/internal/modules/payouts"
+	smsBillingModule "welloresto-api/internal/modules/smsbilling"
 	subscriptionInvoicesModule "welloresto-api/internal/modules/subscriptioninvoices"
 	planningModule "welloresto-api/internal/modules/planning"
 	planningcommModule "welloresto-api/internal/modules/planningcomm"
@@ -413,6 +414,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	bookingCommService.SetBrandResolver(merchantBrands)
 	bookingsRepo := bookingsModule.NewBookingsRepository(selectedDB, log)
 	bookingCommService.SetEmailChannelGate(bookingsRepo)
+	// Journal des réservations : messages remis au prestataire.
+	bookingCommService.SetEventLog(bookingEventsRepo)
 	bookingsService := bookingsModule.NewBookingsService(bookingsRepo, selectedDB, mailService, smsService, bookingEventsRepo, notificationService, bookingCommService, log)
 
 	// Empreinte bancaire des réservations (docs/reservation-empreinte.md) :
@@ -930,6 +933,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 	}
 	subscriptionInvoiceService := subscriptionInvoicesModule.NewService(subscriptionInvoicesModule.NewRepository(selectedDB), stripeManager, invoiceStore, mailService, log)
 	taskManager.SubscriptionInvoiceService = subscriptionInvoiceService
+	// SMS des établissements : RunSMSBilling (cron) ajoute la consommation du
+	// mois écoulé à la prochaine facture d'abonnement (docs/sms-facturation.md).
+	taskManager.SMSBillingService = smsBillingModule.NewService(smsBillingModule.NewRepository(selectedDB), stripeManager, log.Named("sms-billing"))
 	stripeWebhookService.SetSubscriptionInvoices(subscriptionInvoiceService)
 	subscriptionInvoicesH := subscriptionInvoicesModule.NewHandler(subscriptionInvoiceService)
 
@@ -2387,7 +2393,9 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Get("/settings", bookingsH.GetBookingSettings)
 		r.Get("/settings/duration-rules", bookingsH.ListBookingDurationRules)
 		r.Get("/settings/hours", bookingsH.GetBookingSettingsHours)
+		r.Get("/settings/hours/outside", bookingsH.GetBookingsOutsideOpening)
 		r.Get("/settings/guarantee", bookingGuaranteeH.GetSettings)
+		r.Get("/settings/table-priority", bookingsH.GetTablePriority)
 
 		// RBAC lot 10 : bookings.manage — CONFIGURATION des paramètres de
 		// réservation (pas la prise/gestion courante des réservations,
@@ -2401,6 +2409,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Delete("/settings/duration-rules/{rule_id}", bookingsH.DeleteBookingDurationRule)
 			r.Put("/settings/hours", bookingsH.PutBookingSettingsHours)
 			r.Put("/settings/guarantee", bookingGuaranteeH.PutSettings)
+			r.Put("/settings/table-priority", bookingsH.PutTablePriority)
 
 			// Widget à coller sur le site du restaurant (lot F).
 			r.Get("/widget", bookingWidgetH.GetSettings)
@@ -2409,6 +2418,12 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 
 		r.Post("/create", bookingsH.CreateBooking)
 		r.Get("/{booking_id}", bookingsH.GetBooking)
+		r.Get("/{booking_id}/history", bookingsH.GetBookingHistory)
+		// Fermetures à la réservation d'une salle ou d'une table
+		// (docs/reservation-tables-v2.md §3.3) : gestion courante, caisse comprise.
+		r.Get("/closures", bookingsH.ListClosures)
+		r.Post("/closures", bookingsH.CreateClosure)
+		r.Delete("/closures/{closure_id}", bookingsH.DeleteClosure)
 
 		// Empreinte bancaire (docs/reservation-empreinte.md §7.1) : aucune
 		// permission supplémentaire (D7).
@@ -2427,6 +2442,8 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		r.Patch("/{booking_id}/complete", bookingsH.CompleteBooking)
 		r.Patch("/{booking_id}/no-show", bookingsH.NoShowBooking)
 		r.Patch("/{booking_id}/locations", bookingsH.AssignBookingLocations)
+		// Placement automatique à la demande (docs/reservation-tables-v2.md §4.4).
+		r.Post("/{booking_id}/auto-place", bookingsH.AutoPlaceBooking)
 
 		// Liste d'attente salle (staff)
 		r.Get("/waitlist", bookingsH.ListWaitlist)

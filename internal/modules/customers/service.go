@@ -14,6 +14,8 @@ import (
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/audit"
 	"welloresto-api/internal/modules/customers/importer"
+
+	"go.uber.org/zap"
 )
 
 type CustomersService struct {
@@ -260,6 +262,7 @@ func (s *CustomersService) SearchCustomers(ctx context.Context, token, term, sor
 	if err := s.withAccountBalances(ctx, user.MerchantID, customers); err != nil {
 		return nil, err
 	}
+	s.withBookingCounts(ctx, customers)
 
 	totalPages := 0
 	if totalItems > 0 {
@@ -307,6 +310,7 @@ func (s *CustomersService) GetFrequentCustomers(ctx context.Context, limit int) 
 	if err := s.withAccountBalances(ctx, user.MerchantID, customers); err != nil {
 		return nil, err
 	}
+	s.withBookingCounts(ctx, customers)
 
 	return &CustomerListData{
 		Metadata: CustomerPaginationMetadata{
@@ -339,6 +343,27 @@ func (s *CustomersService) withAccountBalances(ctx context.Context, merchantID s
 	return nil
 }
 
+// withBookingCounts renseigne le nombre de réservations de chaque résultat.
+// Jamais bloquant : une carte de recherche sans ce compteur reste utilisable.
+func (s *CustomersService) withBookingCounts(ctx context.Context, customers []CustomerSearchResult) {
+	ids := make([]int64, 0, len(customers))
+	for _, c := range customers {
+		if id, err := strconv.ParseInt(c.CustomerID, 10, 64); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	counts, err := s.customerRepo.BookingCounts(ctx, ids)
+	if err != nil {
+		logger.FromContext(ctx).Warn("customer booking counts not loaded", zap.Error(err))
+		return
+	}
+	for i := range customers {
+		if id, err := strconv.ParseInt(customers[i].CustomerID, 10, 64); err == nil {
+			customers[i].CustomerNbBookings = counts[id]
+		}
+	}
+}
+
 // ListCustomers : accountFilter = AccountFilterDebt ou AccountFilterCredit
 // pour ne lister que les clients avec ardoise ou avec avance ("" : tous).
 func (s *CustomersService) ListCustomers(ctx context.Context, token, sortField, sortDir string, page, pageSize int, accountFilter ...string) (*CustomerListData, error) {
@@ -358,6 +383,7 @@ func (s *CustomersService) ListCustomers(ctx context.Context, token, sortField, 
 	if err := s.withAccountBalances(ctx, user.MerchantID, customers); err != nil {
 		return nil, err
 	}
+	s.withBookingCounts(ctx, customers)
 
 	totalPages := 0
 	if totalItems > 0 {

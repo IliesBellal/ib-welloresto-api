@@ -3,8 +3,10 @@ package bookings
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
+	"sort"
 	"strings"
 	"time"
 	"welloresto-api/internal/database/dbx"
@@ -12,6 +14,7 @@ import (
 	"welloresto-api/internal/models"
 	"welloresto-api/internal/modules/bookingcore"
 	"welloresto-api/internal/modules/customers"
+	"welloresto-api/internal/modules/openinghours"
 	"welloresto-api/internal/utils/dbutils"
 
 	"go.uber.org/zap"
@@ -223,9 +226,10 @@ func (r *BookingsRepository) GetMaxBookingCapacity(ctx context.Context, merchant
 	var maxBookingCapacity int
 	err := db.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(COALESCE(booking_capacity, 0)), 0)
-		FROM hours_of_operation
+		FROM hours_of_operation hoo
 		WHERE merchant_id = ?
 		  AND enabled = TRUE
+		  AND `+openinghours.BookingsEnabledSQL("hoo")+`
 	`, merchantID).Scan(&maxBookingCapacity)
 	if err != nil {
 		return 0, err
@@ -489,7 +493,8 @@ func (r *BookingsRepository) ListBookingHours(ctx context.Context, merchantID st
 			CASE WHEN hoo.last_booking_time IS NULL THEN NULL ELSE ` + bkgTimeFmt("hoo.last_booking_time") + ` END AS last_booking_time,
 			CASE WHEN hoo.valid_from IS NULL THEN NULL ELSE ` + bkgDateTimeFmt("hoo.valid_from") + ` END AS valid_from,
 			CASE WHEN hoo.valid_to IS NULL THEN NULL ELSE ` + bkgDateTimeFmt("hoo.valid_to") + ` END AS valid_to,
-			CASE WHEN hoo.enabled THEN 1 ELSE 0 END
+			CASE WHEN hoo.enabled THEN 1 ELSE 0 END,
+			` + openinghours.BookingsEnabledSQL("hoo") + `
 		FROM hours_of_operation hoo
 		WHERE hoo.merchant_id = ?
 		  AND hoo.enabled = TRUE
@@ -522,6 +527,7 @@ func (r *BookingsRepository) ListBookingHours(ctx context.Context, merchantID st
 			&validFrom,
 			&validTo,
 			&enabledInt,
+			&item.BookingsEnabled,
 		)
 		if err != nil {
 			return nil, err
@@ -559,137 +565,82 @@ func (r *BookingsRepository) ListBookingHours(ctx context.Context, merchantID st
 	return items, nil
 }
 
-func (r *BookingsRepository) ReplaceBookingHours(ctx context.Context, merchantID string, hours []models.POSHoursOfOperationPatch) error {
+// UpdateBookingWindows enregistre les réglages de réservation des plages
+// d'ouverture existantes (écran Réservations › Créneaux,
+// docs/reservation-tables-v2.md §1) : places, première et dernière heure de
+// réservation, réservations acceptées. Ne touche jamais aux jours ni aux heures
+// d'ouverture, ne crée ni ne désactive aucune plage. Champ nil = inchangé ;
+// heure "" = remise à vide (la plage d'ouverture fait foi). Une plage inconnue
+// ou désactivée rend ErrHourNotFound (rien n'est enregistré).
+func (r *BookingsRepository) UpdateBookingWindows(ctx context.Context, merchantID string, items []BookingWindowPatch) error {
 	return dbutils.RunInTx(ctx, r.database, func(txCtx context.Context) error {
 		db := dbx.GetDB(txCtx, r.database)
 
-		if _, err := db.ExecContext(txCtx, `
-			UPDATE hours_of_operation
-			SET enabled = FALSE
-			WHERE merchant_id = ?
-		`, merchantID); err != nil {
-			return err
-		}
+		for _, item := range items {
+			id := strings.TrimSpace(item.ID)
 
-		for _, item := range hours {
-			id := ""
-			if item.ID != nil {
-				id = strings.TrimSpace(*item.ID)
+			var hourFrom, hourTo string
+			var curFirst, curLast sql.NullString
+			err := db.QueryRowContext(txCtx, `
+				SELECT `+bkgTimeFmt("hour_from")+`, `+bkgTimeFmt("hour_to")+`,
+					CASE WHEN first_booking_time IS NULL THEN NULL ELSE `+bkgTimeFmt("first_booking_time")+` END,
+					CASE WHEN last_booking_time IS NULL THEN NULL ELSE `+bkgTimeFmt("last_booking_time")+` END
+				FROM hours_of_operation
+				WHERE id = ? AND merchant_id = ? AND enabled = TRUE
+				FOR UPDATE`, id, merchantID).Scan(&hourFrom, &hourTo, &curFirst, &curLast)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrHourNotFound
 			}
-
-			enabled := true
-			if item.Enabled != nil {
-				enabled = *item.Enabled
-			}
-
-			var firstBooking interface{}
-			if item.FirstBookingTime != nil && strings.TrimSpace(*item.FirstBookingTime) != "" {
-				firstBooking = strings.TrimSpace(*item.FirstBookingTime)
-			}
-
-			var lastBooking interface{}
-			if item.LastBookingTime != nil && strings.TrimSpace(*item.LastBookingTime) != "" {
-				lastBooking = strings.TrimSpace(*item.LastBookingTime)
-			}
-
-			var validFrom interface{}
-			if item.ValidFrom != nil && strings.TrimSpace(*item.ValidFrom) != "" {
-				validFrom = strings.TrimSpace(*item.ValidFrom)
-			}
-
-			var validTo interface{}
-			if item.ValidTo != nil && strings.TrimSpace(*item.ValidTo) != "" {
-				validTo = strings.TrimSpace(*item.ValidTo)
-			}
-
-			upsertQuery := `
-				INSERT INTO hours_of_operation (
-					id,
-					merchant_id,
-					day_of_week_from,
-					day_of_week_to,
-					hour_from,
-					hour_to,
-					booking_capacity,
-					first_booking_time,
-					last_booking_time,
-					valid_from,
-					valid_to,
-					enabled
-				)
-				VALUES (
-					COALESCE(NULLIF(?, ''), UUID()),
-					?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-				)
-				ON DUPLICATE KEY UPDATE
-					merchant_id = VALUES(merchant_id),
-					day_of_week_from = VALUES(day_of_week_from),
-					day_of_week_to = VALUES(day_of_week_to),
-					hour_from = VALUES(hour_from),
-					hour_to = VALUES(hour_to),
-					booking_capacity = VALUES(booking_capacity),
-					first_booking_time = VALUES(first_booking_time),
-					last_booking_time = VALUES(last_booking_time),
-					valid_from = VALUES(valid_from),
-					valid_to = VALUES(valid_to),
-					enabled = VALUES(enabled)
-			`
-			if dbx.ActiveDialect() == dbx.Postgres {
-				// UUID() -> gen_random_uuid() (cast texte, colonne varchar) ;
-				// ON DUPLICATE -> ON CONFLICT (id), même pattern que pos.
-				upsertQuery = `
-				INSERT INTO hours_of_operation (
-					id,
-					merchant_id,
-					day_of_week_from,
-					day_of_week_to,
-					hour_from,
-					hour_to,
-					booking_capacity,
-					first_booking_time,
-					last_booking_time,
-					valid_from,
-					valid_to,
-					enabled
-				)
-				VALUES (
-					COALESCE(NULLIF(?, ''), CAST(gen_random_uuid() AS TEXT)),
-					?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-				)
-				ON CONFLICT (id) DO UPDATE SET
-					merchant_id = EXCLUDED.merchant_id,
-					day_of_week_from = EXCLUDED.day_of_week_from,
-					day_of_week_to = EXCLUDED.day_of_week_to,
-					hour_from = EXCLUDED.hour_from,
-					hour_to = EXCLUDED.hour_to,
-					booking_capacity = EXCLUDED.booking_capacity,
-					first_booking_time = EXCLUDED.first_booking_time,
-					last_booking_time = EXCLUDED.last_booking_time,
-					valid_from = EXCLUDED.valid_from,
-					valid_to = EXCLUDED.valid_to,
-					enabled = EXCLUDED.enabled
-			`
-			}
-			if _, err := db.ExecContext(txCtx, upsertQuery,
-				id,
-				merchantID,
-				item.DayOfWeekFrom,
-				item.DayOfWeekTo,
-				strings.TrimSpace(item.HourFrom),
-				strings.TrimSpace(item.HourTo),
-				item.BookingCapacity,
-				firstBooking,
-				lastBooking,
-				validFrom,
-				validTo,
-				enabled,
-			); err != nil {
+			if err != nil {
 				return err
 			}
-		}
 
+			first := resolveWindowTime(item.FirstBookingTime, curFirst)
+			last := resolveWindowTime(item.LastBookingTime, curLast)
+			if err := ValidateBookingWindow(hourFrom, hourTo, first, last); err != nil {
+				return err
+			}
+
+			if _, err := db.ExecContext(txCtx, `
+				UPDATE hours_of_operation
+				SET first_booking_time = ?,
+					last_booking_time = ?,
+					booking_capacity = COALESCE(?, booking_capacity)
+				WHERE id = ? AND merchant_id = ?`,
+				nullableTime(first), nullableTime(last), item.BookingCapacity, id, merchantID); err != nil {
+				return err
+			}
+
+			if item.BookingsEnabled != nil {
+				if _, err := db.ExecContext(txCtx, `
+					UPDATE hours_of_operation SET bookings_enabled = ?
+					WHERE id = ? AND merchant_id = ?`,
+					*item.BookingsEnabled, id, merchantID); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
+}
+
+// resolveWindowTime : valeur demandée (nil = actuelle, "" = vide), au format
+// HH:MM:SS.
+func resolveWindowTime(requested *string, current sql.NullString) string {
+	if requested == nil {
+		if current.Valid {
+			return normalizeClock(current.String)
+		}
+		return ""
+	}
+	return normalizeClock(*requested)
+}
+
+func nullableTime(v string) interface{} {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 // bkgGroupConcatTables : agrégation des noms de tables selon le dialecte
@@ -1293,7 +1244,6 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 	}
 
 	occupation := r.computeOccupation(existingBookings, params, rules)
-	capacityMultiplier := 100 + params.OverbookingPercent
 
 	// Une plage doit couvrir toute la fenêtre demandée (bornes de service,
 	// first/last booking time) pour que la fenêtre soit jouable.
@@ -1331,7 +1281,12 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 		return false, nil
 	}
 
-	capacity := (coveringRange.BookingCapacity * capacityMultiplier) / 100
+	// Plus de surréservation ; en mode « tables », les places des tables
+	// ouvertes ce jour-là (docs/reservation-tables-v2.md §3).
+	capacity := coveringRange.BookingCapacity
+	if seats, ok := bookingcore.TableModeCapacity(ctx, r.database, merchantID, from); ok {
+		capacity = seats
+	}
 	interval := params.SlotIntervalMinutes
 	if interval <= 0 {
 		interval = 15
@@ -1433,15 +1388,26 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 	// Mode « tables » (docs/reservation-tables.md §5.2) : vue du personnel,
 	// tables réservées au passage comprises. nil = mode couverts.
 	var tableFilter func([]bookingcore.ComputedSlot) []bookingcore.ComputedSlot
+	var closedIDs []string
 	if day, derr := time.ParseInLocation("2006-01-02", requestedDate, loc); derr == nil {
 		dayStart := day.UTC()
 		if snap := bookingcore.TablesForAvailability(ctx, r.database, merchantID, dayStart.Add(-12*time.Hour), dayStart.Add(36*time.Hour), ""); snap != nil {
+			// Capacité : les places des tables ouvertes ce jour-là, pas la
+			// valeur saisie par plage (docs/reservation-tables-v2.md §3).
+			seats := snap.OpenSeats(day)
+			for id := range snap.ClosedOn(day) {
+				closedIDs = append(closedIDs, id)
+			}
+			sort.Strings(closedIDs)
+			for i := range timeRanges {
+				timeRanges[i].BookingCapacity = seats
+			}
 			party := params.ReserveMinimumPartySize
 			if party < 1 {
 				party = 1
 			}
 			tableFilter = func(slots []bookingcore.ComputedSlot) []bookingcore.ComputedSlot {
-				filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, party, false, params.OverbookingPercent > 0)
+				filtered, fellBack := bookingcore.FilterSlotsByTables(slots, snap, party, false)
 				if fellBack {
 					bookingcore.ReportTableEngineFailure(ctx, merchantID, "", "staff_availability", nil)
 				}
@@ -1483,6 +1449,9 @@ func (r *BookingsRepository) GetBookingAvailability(ctx context.Context, merchan
 		Date:       requestedDate,
 		DayOfWeek:  dayOfWeek,
 		Status:     "1",
+		// Tables fermées à la réservation ce jour-là (mode « tables ») :
+		// la caisse avertit avant d'y placer quelqu'un (§3.3).
+		ClosedLocationIDs: closedIDs,
 	}
 
 	return resp, nil
@@ -1700,9 +1669,10 @@ func (r *BookingsRepository) loadHoursOfOperation(ctx context.Context, merchantI
 					CAST(hour_from AS CHAR(8)), CAST(hour_to AS CHAR(8)),
 					booking_capacity,
 					CAST(first_booking_time AS CHAR(8)), CAST(last_booking_time AS CHAR(8))
-        FROM hours_of_operation
+        FROM hours_of_operation hoo
         WHERE merchant_id = ?
           AND enabled = TRUE
+          AND ` + openinghours.BookingsEnabledSQL("hoo") + `
 					AND (
 								(day_of_week_from <= day_of_week_to AND ? BETWEEN day_of_week_from AND day_of_week_to)
 								OR

@@ -826,3 +826,16 @@ Décisions d'Ilies du 2026-12-13 (réponses aux questions de §18.4), codées le
 - Site : 10 tests (texte avec la phrase, question d'annulation), lint, build.
 
 **Non vérifié** : le parcours complet avec la migration 241 (test Postgres ci-dessus, à relancer après l'application), l'e-mail réel et la notification sur une tablette, à la recette.
+
+## 20. Failles connues (à traiter plus tard)
+
+### 20.1 Hausse du nombre de couverts sans nouvelle empreinte (relevée le 2026-12-21, jugée peu grave)
+
+**Constat.** Le seuil `guarantee_min_party_size` n'est évalué qu'à la création de la réservation. Une modification ne redemande jamais d'empreinte, que ce soit en ligne (`POST /rsv/{slug}/booking/{number}/update`) ou par le personnel (`PATCH /bookings/{booking_id}/reschedule`).
+
+**Conséquences.**
+- Une réservation créée sous le seuil, puis portée au-dessus, reste **sans empreinte**. Exemple : seuil à 6, réservation à 4 puis à 8 en ligne. Le restaurant n'a aucune garantie pour un groupe qui en aurait exigé une.
+- Une réservation **avec** empreinte suit le nouveau nombre de couverts (`followBooking` → `SetPartySize`). Le montant prélevable (`AmountPerPersonCents × PartySize`) augmente donc. Pourtant, le texte des conditions accepté par le client annonçait le montant calculé pour l'ancien nombre.
+- À la baisse sous le seuil, l'empreinte est libérée (`ReleasedPartySize`) : ce sens-là est traité.
+
+**Piste.** À la modification, si le nouveau nombre atteint le seuil et qu'il n'y a pas d'empreinte, passer la réservation en `awaiting_guarantee` avec un lien de saisie. Sinon, au minimum, refuser la hausse en ligne avec un message invitant à contacter le restaurant. Pour une hausse avec empreinte, faire accepter le nouveau montant au client, ou plafonner le prélèvement au montant accepté.

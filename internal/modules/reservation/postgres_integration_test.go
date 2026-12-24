@@ -244,9 +244,13 @@ func TestReservationRepository_Postgres(t *testing.T) {
 		t.Fatal("expected an active booking warning for the same slot")
 	}
 
+	before := *fetched
+	newComment := "  Chaise haute  "
 	fetched.StartDate = start
 	fetched.EndDate = end
 	fetched.Status = "confirmed"
+	fetched.PartySize = 4
+	fetched.Comment = &newComment
 	if err := repo.UpdateBooking(ctx, fetched); err != nil {
 		t.Fatalf("UpdateBooking failed against postgres: %v", err)
 	}
@@ -256,6 +260,31 @@ func TestReservationRepository_Postgres(t *testing.T) {
 	}
 	if fetched.Status != "confirmed" || fetched.SequenceNumber != 1 {
 		t.Fatalf("unexpected booking after update: %+v", fetched)
+	}
+	// Couverts et note modifiés en ligne : enregistrés (ils étaient perdus).
+	if fetched.PartySize != 4 || fetched.Comment == nil || *fetched.Comment != "Chaise haute" {
+		t.Fatalf("party size / comment not saved: party=%d comment=%v", fetched.PartySize, fetched.Comment)
+	}
+	diff := publicBookingDiff(&before, fetched)
+	if ps, _ := diff["party_size"].(map[string]interface{}); ps == nil || ps["from"] != 2 || ps["to"] != 4 {
+		t.Fatalf("diff party_size = %v", diff["party_size"])
+	}
+	if diff["comment_changed"] != true {
+		t.Fatalf("diff comment_changed = %v", diff["comment_changed"])
+	}
+	if df, _ := diff["booking_date_from"].(map[string]interface{}); df != nil {
+		if to, _ := df["to"].(string); !strings.HasSuffix(to, "Z") {
+			t.Fatalf("diff dates must be RFC 3339 UTC, got %v", df)
+		}
+	}
+	// Couverts à 0 et note absente : inchangés.
+	fetched.PartySize = 0
+	fetched.Comment = nil
+	if err := repo.UpdateBooking(ctx, fetched); err != nil {
+		t.Fatalf("UpdateBooking (no party/comment) failed: %v", err)
+	}
+	if again, _ := repo.GetBookingByNumber(ctx, bookingNumber, merchantID); again == nil || again.PartySize != 4 || again.Comment == nil || *again.Comment != "Chaise haute" {
+		t.Fatalf("party size / comment must be kept: %+v", again)
 	}
 
 	if err := repo.CancelBookingPublic(ctx, merchantID, bookingNumber); err != nil {

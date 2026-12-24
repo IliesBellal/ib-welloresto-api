@@ -2097,7 +2097,7 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 	case errors.Is(err, ErrInvalidTableGeometry):
 		status = http.StatusUnprocessableEntity
 		errorStatus = "invalid_table_geometry"
-		errorMsg = "Table properties are out of bounds (x/y 0-1000, width/height 40-300, angle 0-359, seats >= 1, shape circle|square|rectangle)."
+		errorMsg = "Table properties are out of bounds (x/y 0-1000, width/height 40-300, angle 0-359, seats >= 1, shape circle|square|rectangle|oval). See \"details\" for the offending tables."
 
 	case errors.Is(err, ErrFloorNotEmpty):
 		status = http.StatusConflict
@@ -2372,7 +2372,12 @@ func SendErrorJSON(w http.ResponseWriter, module string, fnName string, err erro
 	}
 	logger.FromContext(context.Background()).Warn(logMsg)
 
-	data := map[string]string{"status": errorStatus, "message": errorMsg, "error": errorMsg}
+	data := map[string]interface{}{"status": errorStatus, "message": errorMsg, "error": errorMsg}
+	// Détail des validations (DetailedError) : quelle entité, quel champ, quelle
+	// valeur — pour corriger sans deviner parmi des dizaines de tables.
+	if details := ErrorDetails(err); len(details) > 0 {
+		data["details"] = details
+	}
 	if userMessage == "" {
 		SendJSON(w, status, module, fnName, data)
 		return

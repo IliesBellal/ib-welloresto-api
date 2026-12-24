@@ -28,7 +28,7 @@ func TestFilterSlotsByTables(t *testing.T) {
 		{DateFrom: "mauvais", DateTo: "format", Available: true},
 	}
 
-	got, fellBack := FilterSlotsByTables(slots, snap, 3, true, false)
+	got, fellBack := FilterSlotsByTables(slots, snap, 3, true)
 	if fellBack {
 		t.Fatal("repli inattendu")
 	}
@@ -43,18 +43,14 @@ func TestFilterSlotsByTables(t *testing.T) {
 	}
 
 	// Personnel : la table réservée au passage compte.
-	if got, _ := FilterSlotsByTables(slots[:1], snap, 2, false, false); !got[0].Available {
+	if got, _ := FilterSlotsByTables(slots[:1], snap, 2, false); !got[0].Available {
 		t.Fatal("table réservée au passage refusée au personnel")
 	}
-	if got, _ := FilterSlotsByTables(slots[:1], snap, 2, true, false); got[0].Available {
+	if got, _ := FilterSlotsByTables(slots[:1], snap, 2, true); got[0].Available {
 		t.Fatal("table réservée au passage proposée en ligne")
 	}
-	// Surréservation : le plafond en couverts suffit.
-	if got, _ := FilterSlotsByTables(slots[:1], snap, 3, true, true); !got[0].Available {
-		t.Fatal("surréservation ignorée")
-	}
 	// Mode couverts.
-	if got, _ := FilterSlotsByTables(slots[:1], nil, 3, true, false); !got[0].Available {
+	if got, _ := FilterSlotsByTables(slots[:1], nil, 3, true); !got[0].Available {
 		t.Fatal("sans jeu de données, créneaux inchangés")
 	}
 }
@@ -87,7 +83,7 @@ func TestTablesFit(t *testing.T) {
 		{nil, false},
 	}
 	for _, c := range cases {
-		if got := tablesFit(snap, c.ids, req); got != c.want {
+		if got := tablesFit(snap, c.ids, req, true); got != c.want {
 			t.Fatalf("%v : %v, want %v", c.ids, got, c.want)
 		}
 	}

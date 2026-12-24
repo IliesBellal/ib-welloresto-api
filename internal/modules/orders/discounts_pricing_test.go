@@ -445,7 +445,7 @@ func TestNormalizeMinOrderUnit(t *testing.T) {
 var discountColumns = []string{
 	"discount_id", "discount_order_type", "discount_code", "discount_name", "discount_desc",
 	"discount_value", "discount_unit", "min_order_value", "min_order_unit", "max_discount_value",
-	"max_discount_unit", "discounted_quantity", "is_cumulative", "available", "prefered_order",
+	"max_discount_unit", "discounted_quantity", "is_cumulative", "available", "prefered_order", "discount_channels",
 }
 
 func TestGetDiscounts_QueryAndScan(t *testing.T) {
@@ -460,10 +460,10 @@ func TestGetDiscounts_QueryAndScan(t *testing.T) {
 		WithArgs("42", "2026-09-21", "2026-09-21", "12:30:00", "12:30:00", 1).
 		WillReturnRows(sqlmock.NewRows(discountColumns).
 			// Promotion "tous modes" : COALESCE en SQL renvoie ''.
-			AddRow("d1", "", nil, "Midi", "desc", 20, "PERCENTAGE", 1500.0, "EUR", nil, nil, 1, false, true, 0).
+			AddRow("d1", "", nil, "Midi", "desc", 20, "PERCENTAGE", 1500.0, "EUR", nil, nil, 1, false, true, 0, "").
 			// Même promotion renvoyée deux fois (deux créneaux correspondants).
-			AddRow("d1", "", nil, "Midi", "desc", 20, "PERCENTAGE", 1500.0, "EUR", nil, nil, 1, false, true, 0).
-			AddRow("d2", "IN", "CODE", "Code", "desc", 5, "CURRENCY", 0.0, "", 100.0, "CURRENCY", 1, true, true, 1))
+			AddRow("d1", "", nil, "Midi", "desc", 20, "PERCENTAGE", 1500.0, "EUR", nil, nil, 1, false, true, 0, "").
+			AddRow("d2", "IN", "CODE", "Code", "desc", 5, "CURRENCY", 0.0, "", 100.0, "CURRENCY", 1, true, true, 1, ""))
 
 	discounts, err := repo.GetDiscounts(context.Background(), &models.PricingRequest{
 		MerchantID: "42",
@@ -554,8 +554,8 @@ func TestComputePricing_WithDiscounts(t *testing.T) {
 			AddRow("B", "Frites", 500, 500, 550, 10.0, 5.5, 5.5))
 	mock.ExpectQuery(`COALESCE\(d\.discount_order_type, ''\)`).
 		WillReturnRows(sqlmock.NewRows(discountColumns).
-			AddRow("newprice-a", "", nil, "Prix spécial", "desc", 0, "NEWPRICE", 0.0, "", nil, nil, 1, false, true, 0).
-			AddRow("frites", "", nil, "Frites -20%", "desc", 20, "PERCENTAGE", 1000.0, "EUR", nil, nil, 1, false, true, 1))
+			AddRow("newprice-a", "", nil, "Prix spécial", "desc", 0, "NEWPRICE", 0.0, "", nil, nil, 1, false, true, 0, "").
+			AddRow("frites", "", nil, "Frites -20%", "desc", 20, "PERCENTAGE", 1000.0, "EUR", nil, nil, 1, false, true, 1, ""))
 	mock.ExpectQuery(`FROM discounts_products dp`).
 		WillReturnRows(sqlmock.NewRows([]string{"discount_id", "product_id", "new_price"}).
 			AddRow("newprice-a", "A", nil).

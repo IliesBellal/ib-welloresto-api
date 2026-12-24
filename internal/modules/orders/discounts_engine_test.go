@@ -814,12 +814,12 @@ func TestComputePricing_DegradedWhenDiscountsCannotBeLoaded(t *testing.T) {
 		}},
 		{"échec de GetDiscountProducts", func(mock sqlmock.Sqlmock) {
 			mock.ExpectQuery(`COALESCE\(d\.discount_order_type, ''\)`).WillReturnRows(sqlmock.NewRows(discountColumns).
-				AddRow("d1", "", nil, "Promo", "desc", 20, "PERCENTAGE", 0.0, "", nil, nil, 1, false, true, 0))
+				AddRow("d1", "", nil, "Promo", "desc", 20, "PERCENTAGE", 0.0, "", nil, nil, 1, false, true, 0, ""))
 			mock.ExpectQuery(`FROM discounts_products dp`).WillReturnError(errors.New("boom"))
 		}},
 		{"échec de GetDiscountProductOptions", func(mock sqlmock.Sqlmock) {
 			mock.ExpectQuery(`COALESCE\(d\.discount_order_type, ''\)`).WillReturnRows(sqlmock.NewRows(discountColumns).
-				AddRow("d1", "", nil, "Promo", "desc", 20, "PERCENTAGE", 0.0, "", nil, nil, 1, false, true, 0))
+				AddRow("d1", "", nil, "Promo", "desc", 20, "PERCENTAGE", 0.0, "", nil, nil, 1, false, true, 0, ""))
 			mock.ExpectQuery(`FROM discounts_products dp`).
 				WillReturnRows(sqlmock.NewRows([]string{"discount_id", "product_id", "new_price"}))
 			mock.ExpectQuery(`discounts_products_options`).WillReturnError(errors.New("boom"))
@@ -863,5 +863,69 @@ func TestComputePricing_DegradedWhenRewardsCannotBeLoaded(t *testing.T) {
 	}
 	if got := resp.OrderRequest.Order.TTC; got != 2000 {
 		t.Fatalf("TTC = %d, want 2000", got)
+	}
+}
+
+// TestApplyDiscounts_SalesChannel : une promotion limitée à certains canaux
+// (discount_channels) ne s'applique que sur ceux-là ; vide = tous les canaux ;
+// un appelant qui ne précise pas son canal n'est jamais filtré
+// (docs/promotions-canaux.md).
+func TestApplyDiscounts_SalesChannel(t *testing.T) {
+	cases := []struct {
+		name         string
+		promoChannel string // discount_channels de la promotion
+		reqChannel   string // canal du point d'entrée du pricing
+		wantApplied  bool
+	}{
+		{"tous canaux, caisse", "", models.ChannelPOS, true},
+		{"tous canaux, borne", "", models.ChannelKiosk, true},
+		{"tous canaux, ScanNOrder", "", models.ChannelSNO, true},
+		{"borne seule, sur la borne", "KIOSK", models.ChannelKiosk, true},
+		{"borne seule, sur la caisse", "KIOSK", models.ChannelPOS, false},
+		{"borne seule, sur ScanNOrder", "KIOSK", models.ChannelSNO, false},
+		{"caisse et ScanNOrder, sur la borne", "POS SNO", models.ChannelKiosk, false},
+		{"caisse et ScanNOrder, sur la caisse", "POS SNO", models.ChannelPOS, true},
+		{"caisse et ScanNOrder, sur ScanNOrder", "POS SNO", models.ChannelSNO, true},
+		{"appelant sans canal, promotion limitée", "KIOSK", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			promo := enginePromo("p1", "PERCENTAGE", 10)
+			promo.DiscountChannels = c.promoChannel
+			products := cartOf(1000)
+			req := &models.PricingRequest{
+				Channel: c.reqChannel,
+				Order:   &models.OrderRequest{OrderType: "IN"},
+			}
+			applied := (&OrdersService{}).applyDiscounts(req, products,
+				[]*models.DBDiscount{promo},
+				map[string]map[string]*models.DiscountProductInfo{},
+				map[string]map[string][]models.DiscountOptionInfo{}, 1000)
+			if got := len(applied) > 0 && products[0].DiscountedPrice != nil; got != c.wantApplied {
+				t.Fatalf("promotion appliquée = %v, want %v (applied=%v, price=%v)", got, c.wantApplied, applied, products[0].DiscountedPrice)
+			}
+		})
+	}
+}
+
+// Une promotion exclue d'un canal ne bloque pas une autre promotion non
+// cumulable : elle n'est jamais « consommée » sur ce canal.
+func TestApplyDiscounts_SalesChannel_ExcludedPromoDoesNotBlockNextOne(t *testing.T) {
+	kioskOnly := enginePromo("kiosk-only", "PERCENTAGE", 50)
+	kioskOnly.DiscountChannels = "KIOSK"
+	everywhere := enginePromo("everywhere", "PERCENTAGE", 10)
+	products := cartOf(1000)
+	req := &models.PricingRequest{Channel: models.ChannelPOS, Order: &models.OrderRequest{OrderType: "IN"}}
+
+	applied := (&OrdersService{}).applyDiscounts(req, products,
+		[]*models.DBDiscount{kioskOnly, everywhere},
+		map[string]map[string]*models.DiscountProductInfo{},
+		map[string]map[string][]models.DiscountOptionInfo{}, 1000)
+
+	if len(applied) != 1 || applied[0] != "everywhere" {
+		t.Fatalf("applied = %v, want [everywhere]", applied)
+	}
+	if products[0].DiscountedPrice == nil || *products[0].DiscountedPrice != 900 {
+		t.Fatalf("discounted price = %v, want 900 (10 %% on 1000)", products[0].DiscountedPrice)
 	}
 }

@@ -1149,6 +1149,7 @@ func (r *Repository) GetDiscounts(ctx context.Context, merchantID string, orderT
 	LEFT JOIN discounts_schedules ds ON ds.discount_id_new = d.discount_id_new AND ds.enabled = true
 	WHERE d.merchant_id = ?
 	AND (COALESCE(d.discount_order_type, '') = '' OR d.discount_order_type LIKE ?)
+	AND (COALESCE(d.discount_channels, '') = '' OR d.discount_channels LIKE ?)
 	AND %[1]s <= ?
 	AND (d.valid_to IS NULL OR %[2]s >= ?)
 	AND (
@@ -1176,7 +1177,9 @@ func (r *Repository) GetDiscounts(ctx context.Context, merchantID string, orderT
 
 	localDate := localNow.Format("2006-01-02")
 	clock := localNow.Format("15:04:05")
-	rows, err := db.QueryContext(ctx, query, merchantID, "%"+orderType+"%", localDate, localDate, clock, clock, helpers.ISOWeekday(localNow))
+	// discount_channels vide/NULL = tous les canaux ; sinon la borne n'affiche
+	// que les promotions qui la citent (le pricing applique la même règle).
+	rows, err := db.QueryContext(ctx, query, merchantID, "%"+orderType+"%", "%"+models.ChannelKiosk+"%", localDate, localDate, clock, clock, helpers.ISOWeekday(localNow))
 	if err != nil {
 		return nil, fmt.Errorf("failed to query kiosk discounts: %w", err)
 	}

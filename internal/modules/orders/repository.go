@@ -890,7 +890,8 @@ func (r *OrdersRepository) GetDiscounts(ctx context.Context, req *models.Pricing
 			d.discounted_quantity,
 			d.is_cumulative,
 			d.available,
-			d.prefered_order
+			d.prefered_order,
+			COALESCE(d.discount_channels, '')
 		FROM discounts d
 		LEFT JOIN discounts_schedules ds ON ds.discount_id_new = d.discount_id_new AND ds.enabled = TRUE
 		WHERE d.merchant_id = ?
@@ -931,6 +932,7 @@ func (r *OrdersRepository) GetDiscounts(ctx context.Context, req *models.Pricing
 			&d.IsCumulative,
 			&d.Available,
 			&d.PreferredOrder,
+			&d.DiscountChannels,
 		)
 		if err != nil {
 			return nil, err

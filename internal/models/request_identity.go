@@ -12,3 +12,8 @@ type RequestIdentity struct {
 }
 
 const ContextRequestIdentity contextKey = "request_identity"
+
+// ContextAppSource porte l'en-tête X-App-Source de la requête authentifiée
+// (« backoffice » pour le back-office, vide pour la caisse). Déposé par le
+// middleware d'authentification.
+const ContextAppSource contextKey = "app_source"

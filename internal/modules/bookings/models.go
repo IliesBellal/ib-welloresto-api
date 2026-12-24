@@ -29,6 +29,9 @@ type Booking struct {
 	// SuggestedLocationIDs : placement proposé au personnel, seulement dans
 	// GET /bookings/{booking_id} (§6.3).
 	SuggestedLocationIDs []string `json:"suggested_location_ids,omitempty"`
+	// ClosedLocationIDs : tables de la réservation fermées à la réservation
+	// ce jour-là (placement du personnel gardé : alerte « Table fermée »).
+	ClosedLocationIDs []string `json:"closed_location_ids,omitempty"`
 }
 
 type BookingAvailabilityResponse struct {
@@ -39,6 +42,8 @@ type BookingAvailabilityResponse struct {
 	Slots      []BookingSlot          `json:"booking_slots"`
 	Date       string                 `json:"requested_date"`
 	DayOfWeek  int                    `json:"day_of_week"`
+	// ClosedLocationIDs : tables fermées à la réservation ce jour-là.
+	ClosedLocationIDs []string `json:"closed_location_ids,omitempty"`
 }
 
 type Location struct {
@@ -163,6 +168,12 @@ type BookingSettings struct {
 	// et ce qui manque pour l'activer.
 	TableMode          string                          `json:"table_mode"`
 	TableModeReadiness *bookingcore.TableModeReadiness `json:"table_mode_readiness,omitempty"`
+	// TableFillMode : type de remplissage du mode « tables » (best_fit,
+	// avoid_joining, priority ; docs/reservation-tables-v2.md §3).
+	TableFillMode string `json:"table_fill_mode"`
+	// TableSeats : en mode « tables », la capacité vient des tables (places
+	// des tables actives) ; booking_capacity des plages est ignoré.
+	TableSeats int `json:"table_seats,omitempty"`
 	// TableModeActivation : seulement dans la réponse du PUT qui active le
 	// mode « tables ».
 	TableModeActivation *TableModeActivation `json:"table_mode_activation,omitempty"`
@@ -197,6 +208,8 @@ type PutBookingSettingsRequest struct {
 	WaitlistSlotExpiryMinutes int   `json:"waitlist_slot_expiry_minutes"`
 	// TableMode : "covers" ou "tables" ; absent = inchangé.
 	TableMode *string `json:"table_mode,omitempty"`
+	// TableFillMode : best_fit, avoid_joining ou priority ; absent = inchangé.
+	TableFillMode *string `json:"table_fill_mode,omitempty"`
 }
 
 type BookingDurationRule struct {
@@ -223,8 +236,12 @@ type BookingSettingsHoursResponse struct {
 	Hours []models.POSHoursOfOperation `json:"hours"`
 }
 
+// PutBookingSettingsHoursRequest : réglages de réservation des plages
+// d'ouverture existantes (hours_window.go). Une ligne sans id (plage à créer,
+// envoyée par un ancien back-office) est ignorée : les plages se créent dans
+// les horaires d'ouverture.
 type PutBookingSettingsHoursRequest struct {
-	Hours []models.POSHoursOfOperationPatch `json:"hours"`
+	Hours []BookingWindowPatch `json:"hours"`
 }
 
 type DenyBookingRequest struct {

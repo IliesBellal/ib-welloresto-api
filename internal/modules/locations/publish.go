@@ -2,6 +2,7 @@ package locations
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"welloresto-api/internal/middleware"
@@ -21,6 +22,18 @@ func isTempID(id string) bool {
 	return strings.HasPrefix(id, TempIDPrefix)
 }
 
+// tableLabel désigne une table dans un message : par son nom, à défaut par son
+// identifiant.
+func tableLabel(name, id string) string {
+	if n := strings.TrimSpace(name); n != "" {
+		return "Table « " + n + " »"
+	}
+	if id != "" {
+		return "Table n°" + id
+	}
+	return "Table sans nom"
+}
+
 func totalPublishOperations(req *PublishPlanRequest) int {
 	return len(req.Floors.Create) + len(req.Floors.Update) + len(req.Floors.Delete) +
 		len(req.Tables.Create) + len(req.Tables.Update) + len(req.Tables.Delete) +
@@ -36,6 +49,13 @@ func totalPublishOperations(req *PublishPlanRequest) int {
 // qui dépendent de la base (étage existant, entité appartenant au marchand)
 // sont résolues dans la transaction.
 func validatePublishPlan(req *PublishPlanRequest) error {
+	return validatePublishPlanNamed(req, nil)
+}
+
+// validatePublishPlanNamed est validatePublishPlan avec, en plus, le nom actuel
+// des tables modifiées (id -> nom) : un PATCH de table ne porte pas toujours son
+// nom, or le refus de géométrie doit désigner la table par son nom.
+func validatePublishPlanNamed(req *PublishPlanRequest, tableNames map[string]string) error {
 	if req.BaseRevision < 0 || totalPublishOperations(req) > maxPublishOperations {
 		return models.ErrInvalidPlanPayload
 	}
@@ -98,6 +118,15 @@ func validatePublishPlan(req *PublishPlanRequest) error {
 	}
 
 	// --- Tables ---
+	// La géométrie est vérifiée pour toutes les tables avant de répondre : on
+	// signale chacune des tables en défaut, pas seulement la première.
+	var tableIssues []string
+	addTableIssue := func(label string, problems []string) {
+		if len(problems) > 0 {
+			tableIssues = append(tableIssues, label+" : "+strings.Join(problems, ", "))
+		}
+	}
+
 	for i := range req.Tables.Create {
 		t := &req.Tables.Create[i]
 		if err := newTempID(t.TempID); err != nil {
@@ -109,9 +138,8 @@ func validatePublishPlan(req *PublishPlanRequest) error {
 		if err := name(t.LocationName, maxTableNameLength); err != nil {
 			return err
 		}
-		if err := validateTableGeometry(&t.X, &t.Y, &t.Width, &t.Height, &t.Angle, &t.Seats, &t.Shape); err != nil {
-			return err
-		}
+		addTableIssue(tableLabel(t.LocationName, ""),
+			tableGeometryProblems(&t.X, &t.Y, &t.Width, &t.Height, &t.Angle, &t.Seats, &t.Shape))
 	}
 	for i := range req.Tables.Update {
 		t := &req.Tables.Update[i]
@@ -128,14 +156,20 @@ func validatePublishPlan(req *PublishPlanRequest) error {
 				return err
 			}
 		}
-		if err := validateTableGeometry(t.X, t.Y, t.Width, t.Height, t.TableAngle(), t.Seats, t.Shape); err != nil {
-			return err
+		tableName := tableNames[t.ID]
+		if t.LocationName != nil {
+			tableName = *t.LocationName
 		}
+		addTableIssue(tableLabel(tableName, t.ID),
+			tableGeometryProblems(t.X, t.Y, t.Width, t.Height, t.TableAngle(), t.Seats, t.Shape))
 	}
 	for _, id := range req.Tables.Delete {
 		if err := existingID("table", id); err != nil {
 			return err
 		}
+	}
+	if len(tableIssues) > 0 {
+		return models.NewDetailedError(models.ErrInvalidTableGeometry, tableIssues)
 	}
 
 	// --- Obstacles ---
@@ -206,6 +240,18 @@ func (s *LocationsService) PublishPlan(ctx context.Context, token string, req Pu
 	}
 
 	if err := validatePublishPlan(&req); err != nil {
+		if errors.Is(err, models.ErrInvalidTableGeometry) {
+			// Nom actuel des tables modifiées sans nom dans le payload, pour que
+			// le refus les désigne par leur nom. Best effort : en cas d'échec
+			// on garde le message par identifiant.
+			ids := make([]string, 0, len(req.Tables.Update))
+			for _, t := range req.Tables.Update {
+				ids = append(ids, t.ID)
+			}
+			if names, nameErr := s.locationsRepo.TableNames(ctx, user.MerchantID, ids); nameErr == nil {
+				err = validatePublishPlanNamed(&req, names)
+			}
+		}
 		return nil, err
 	}
 

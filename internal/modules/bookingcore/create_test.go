@@ -51,6 +51,13 @@ func TestCreateBooking_ReusesExistingCustomerFoundByPhone(t *testing.T) {
 			"WR_ONLINE_BOOKING",
 		).
 		WillReturnResult(sqlmock.NewResult(99, 1))
+	// Journal (docs/reservation-tables-v2.md §2) : création par le client en
+	// ligne, dans la transaction, derrière un point de sauvegarde.
+	mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("INSERT INTO booking_events").
+		WithArgs(sqlmock.AnyArg(), "merchant_1", int64(99), nil, "booking_created", "public", nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("RELEASE SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
 	bookingID, bookingNumber, err := CreateBooking(context.Background(), db, customerRepo, CreateBookingParams{

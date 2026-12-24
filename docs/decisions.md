@@ -1,3 +1,44 @@
+### Réservation, suite du lot E — réorganisation des réservations placées automatiquement (API, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §4 ; décisions R1 à R5 (§4.6).
+- **Sans table libre, le moteur déplace d'autres réservations** placées automatiquement pour faire de la place, en en déplaçant le moins possible ; jamais le jour même, toujours dans la même salle, sur des tables libres pendant toute la durée.
+- **En ligne** : le créneau est proposé si une réorganisation existe, puis elle est faite à la création, sous le verrou (tout ou rien).
+- **Bouton « Placement automatique »** : `POST /bookings/{booking_id}/auto-place`.
+- **Tout est noté** : `booking_moved` sur chaque réservation déplacée, `moved_booking_ids` sur celle placée.
+
+Pas de migration. Statut : API poussée sur `staging` ; écrans au lot 5.
+
+### Réservation, suite du lot E — moteur de placement : remplissage, couverts minimum, fermetures, fin de la surréservation (API, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §3 ; décisions P1 à P6 (§3.7).
+- **Type de remplissage** : remplir au mieux (défaut, le moins de places perdues), éviter de rapprocher des tables (comportement d'avant) ou ordre de priorité (salles puis tables) ; vaut pour les placements suivants seulement.
+- **Couverts minimum par table** (facultatif) en ligne et en placement automatique ; le personnel passe outre.
+- **Fermetures à la réservation** d'une salle ou d'une table, par période (« chaque année » possible) ou depuis la caisse (aujourd'hui / sans limite) : réservations placées automatiquement replacées ou « à placer », celles du personnel gardées avec alerte, tout est noté.
+- **Mode « tables »** : capacité calculée à partir des tables ouvertes.
+- **Plus de surréservation** : pourcentage replié dans les capacités par la migration 251, ignoré par l'API.
+
+Déploiement : migrations 250 puis 251 avant l'API. Statut : API poussée sur `staging` ; écrans au lot 5.
+
+### Réservation, suite du lot E — historique de chaque réservation (API + back-office, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §2 ; décisions J1 à J5 (§2.5).
+- **Toute action est notée dans `booking_events`** : création (personnel ou en ligne), acceptation, refus, annulation, modification avec écarts avant / après, tables choisies, messages remis au prestataire, en plus de l'existant (placement, arrivée, absence, empreinte, liste d'attente).
+- **Aucune donnée personnelle du client** dans le journal : identifiants et écarts seulement, la note signalée modifiée sans son texte.
+- **Caisse ou back-office** : la source vient de l'en-tête `X-App-Source` (avant, tout était noté `pos`).
+- **`GET /bookings/{booking_id}/history`** avec le nom du membre du personnel ; bloc « Historique » dans la fiche réservation du back-office.
+- **Bug corrigé** : une modification en ligne perdait le nouveau nombre de couverts et la note.
+
+Déploiement : migration 249 (index, facultative). Statut : poussé sur les branches `staging` de l'API et du back-office.
+
+### Réservation, suite du lot E — horaires d'ouverture et créneaux de réservation séparés (API + back-office, 2026-12-21)
+
+Plan dans `docs/reservation-tables-v2.md` §1 ; décisions H1 à H5 (§1.4).
+- **Bug corrigé, présent aussi en production** : enregistrer les horaires de Réservations › Paramètres remplaçait les heures d'ouverture par les heures de réservation (lues aussi par la caisse, ScanNOrder, la livraison, Uber Eats) et ne gardait qu'un jour d'une plage du lundi au vendredi ; enregistrer les horaires d'ouverture effaçait la première et la dernière heure de réservation.
+- **`PUT /bookings/settings/hours` ne modifie plus que les réglages de réservation** des plages existantes (places, première / dernière heure dans la plage, « Réservations acceptées ») ; les horaires d'ouverture gardent ces réglages quand ils ne les envoient pas.
+- **« Réservations acceptées : non » par plage** (migration 248, à appliquer avant l'API) ; réservations à venir hors des nouveaux horaires signalées par `GET /bookings/settings/hours/outside`, jamais annulées.
+
+Statut : poussé sur les branches `staging` de l'API et du back-office.
+
 ### Lot F du plan réservation — widget pour le site du restaurant (API, 2026-12-14)
 
 Plan dans `docs/reservation-widget.md` ; décisions prises en codant au §13.1 (W9 à W17) ; mesure d'audience dans `docs/mesure-audience.md` (R1 à R5).

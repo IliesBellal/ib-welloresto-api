@@ -495,6 +495,24 @@ func (h *BookingsHandler) PutBookingSettingsHours(w http.ResponseWriter, r *http
 			})
 			return
 		}
+		for _, e := range []struct {
+			err     error
+			status  int
+			message string
+		}{
+			{ErrHourNotFound, http.StatusNotFound, "Cette plage d'ouverture n'existe plus : rechargez la page."},
+			{ErrBookingWindowFormat, http.StatusBadRequest, "Heure de réservation illisible."},
+			{ErrBookingWindowOutsideOpening, http.StatusBadRequest, "Les heures de réservation doivent être comprises dans la plage d'ouverture."},
+			{ErrBookingWindowOrder, http.StatusBadRequest, "La première heure de réservation doit précéder la dernière."},
+		} {
+			if errors.Is(err, e.err) {
+				models.SendJSON(w, e.status, "bookings", "put_settings_hours", map[string]string{
+					"error":   e.err.Error(),
+					"message": e.message,
+				})
+				return
+			}
+		}
 		models.SendErrorJSON(w, "bookings", "put_settings_hours", err)
 		return
 	}
@@ -561,5 +579,20 @@ func (h *BookingsHandler) ListBookingsBackOffice(w http.ResponseWriter, r *http.
 		"status":   "1",
 		"metadata": resp.Metadata,
 		"bookings": resp.Bookings,
+	})
+}
+
+// GetBookingHistory : GET /bookings/{booking_id}/history — journal complet de
+// la réservation (docs/reservation-tables-v2.md §2), pour la caisse et le
+// back-office. Mêmes droits que la lecture de la réservation.
+func (h *BookingsHandler) GetBookingHistory(w http.ResponseWriter, r *http.Request) {
+	events, err := h.svc.BookingHistory(r.Context(), chi.URLParam(r, "booking_id"))
+	if err != nil {
+		models.SendErrorJSON(w, "bookings", "history", err)
+		return
+	}
+	models.SendJSON(w, http.StatusOK, "bookings", "history", map[string]interface{}{
+		"status": "ok",
+		"events": events,
 	})
 }

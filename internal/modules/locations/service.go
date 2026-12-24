@@ -2,7 +2,9 @@ package locations
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"welloresto-api/internal/middleware"
 	"welloresto-api/internal/models"
@@ -45,27 +47,35 @@ var validTableShapes = map[string]bool{"circle": true, "square": true, "rectangl
 // (canvas virtuel 1000×1000, dimensions 40-300 de l'éditeur). Champs nil = non
 // modifiés (payload partiel du PATCH), donc non validés.
 func validateTableGeometry(x, y, width, height, angle *float64, seats *int, shape *string) error {
-	inRange := func(v *float64, min, max float64) bool {
-		return v == nil || (*v >= min && *v <= max)
+	return models.NewDetailedError(models.ErrInvalidTableGeometry,
+		tableGeometryProblems(x, y, width, height, angle, seats, shape))
+}
+
+// tableGeometryProblems liste, en français, tout ce qui sort des bornes (et non
+// la seule première anomalie) : l'éditeur affiche la liste telle quelle.
+func tableGeometryProblems(x, y, width, height, angle *float64, seats *int, shape *string) []string {
+	var problems []string
+
+	num := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	check := func(label string, v *float64, min, max float64) {
+		if v != nil && (*v < min || *v > max) {
+			problems = append(problems, fmt.Sprintf("%s %s hors limites (%s à %s)", label, num(*v), num(min), num(max)))
+		}
 	}
 
-	if !inRange(x, 0, 1000) || !inRange(y, 0, 1000) {
-		return models.ErrInvalidTableGeometry
-	}
-	if !inRange(width, 40, 300) || !inRange(height, 40, 300) {
-		return models.ErrInvalidTableGeometry
-	}
-	if !inRange(angle, 0, 359) {
-		return models.ErrInvalidTableGeometry
-	}
+	check("position X", x, 0, 1000)
+	check("position Y", y, 0, 1000)
+	check("largeur", width, 40, 300)
+	check("hauteur", height, 40, 300)
+	check("angle", angle, 0, 359)
 	if seats != nil && *seats < 1 {
-		return models.ErrInvalidTableGeometry
+		problems = append(problems, fmt.Sprintf("nombre de places %d invalide (minimum 1)", *seats))
 	}
 	if shape != nil && !validTableShapes[*shape] {
-		return models.ErrInvalidTableGeometry
+		problems = append(problems, fmt.Sprintf("forme « %s » inconnue (circle, square, rectangle ou oval)", *shape))
 	}
 
-	return nil
+	return problems
 }
 
 func (s *LocationsService) CreateTable(ctx context.Context, token, floorID string, req CreateTableRequest) (map[string]interface{}, error) {

@@ -72,6 +72,7 @@ func (s *BookingsService) GetBookingByID(ctx context.Context, token, bookingID s
 		return nil, err
 	}
 	s.attachSuggestedTables(ctx, user.MerchantID, booking)
+	s.attachClosedTables(ctx, user.MerchantID, booking)
 	return booking, nil
 }
 
@@ -182,6 +183,10 @@ func (s *BookingsService) AcceptBooking(ctx context.Context, token, bookingID st
 	if err != nil {
 		return nil, err
 	}
+	if previousStatus != bookingcore.StatusConfirmed {
+		s.logStaffEvent(ctx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingAccepted,
+			map[string]interface{}{"previous_status": previousStatus})
+	}
 	// Mode « tables » : placée à l'acceptation (docs/reservation-tables.md §6.1).
 	bookingcore.PlaceBooking(ctx, s.db, user.MerchantID, bookingID)
 	s.broadcastBookingsUpdated(user.MerchantID)
@@ -236,8 +241,15 @@ func (s *BookingsService) DenyBooking(ctx context.Context, token, bookingID stri
 	if err != nil {
 		return nil, err
 	}
+	if previousStatus != bookingcore.StatusDenied {
+		metadata := map[string]interface{}{"previous_status": previousStatus}
+		if req != nil && req.DeletionReasonID != nil {
+			metadata["deletion_reason_id"] = *req.DeletionReasonID
+		}
+		s.logStaffEvent(ctx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingDenied, metadata)
+	}
 	s.broadcastBookingsUpdated(user.MerchantID)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -302,8 +314,8 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 		}
 	}
 
-	if s.events != nil {
-		metadata := map[string]interface{}{}
+	if s.events != nil && previousStatus != bookingcore.StatusCancelled {
+		metadata := map[string]interface{}{"previous_status": previousStatus}
 		if req != nil && req.DeletionReasonID != nil {
 			metadata["deletion_reason_id"] = *req.DeletionReasonID
 		}
@@ -314,7 +326,7 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 			MerchantID: user.MerchantID,
 			BookingID:  bookingID,
 			EventType:  bookingevents.TypeBookingCancelled,
-			Source:     bookingevents.SourcePOS,
+			Source:     bookingevents.StaffSource(ctx),
 			Actor:      user.UserID,
 			Metadata:   metadata,
 		}); err != nil && s.log != nil {
@@ -323,7 +335,7 @@ func (s *BookingsService) CancelBooking(ctx context.Context, token, bookingID st
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 
 	booking, err = s.repo.GetBookingByID(ctx, user.MerchantID, bookingID)
 	if err != nil {
@@ -458,32 +470,32 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		}
 		bookingcore.PlaceBooking(txCtx, s.db, user.MerchantID, bookingID)
 
+		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
+		if err != nil {
+			return err
+		}
+		// Écarts avant / après (dates UTC, couverts, client, tables
+		// replacées) ; la note n'est signalée que modifiée.
 		if s.events != nil {
 			if err := s.events.Log(txCtx, bookingevents.Event{
 				MerchantID: user.MerchantID,
 				BookingID:  bookingID,
 				EventType:  bookingevents.TypeBookingModified,
-				Source:     bookingevents.SourcePOS,
+				Source:     bookingevents.StaffSource(ctx),
 				Actor:      user.UserID,
-				Metadata: map[string]interface{}{
-					"booking_date_from": req.BookingDateFrom,
-					"booking_date_to":   req.BookingDateTo,
-					"party_size":        partySize,
-				},
+				Metadata:   bookingDiff(booking, result),
 			}); err != nil && s.log != nil {
 				s.log.Warn("booking reschedule event log failed", zap.Error(err))
 			}
 		}
-
-		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
-	s.syncGuarantee(user.MerchantID, bookingID, user.UserID)
+	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
 	s.notifyBookingMessage(ctx, user.MerchantID, result, s.comm.SendModification)
 
 	return map[string]interface{}{
@@ -546,7 +558,14 @@ func (s *BookingsService) AssignBookingLocations(ctx context.Context, token, boo
 		bookingcore.SetNeedsPlacement(txCtx, s.db, user.MerchantID, bookingID, needs)
 
 		result, err = s.repo.GetBookingByID(txCtx, user.MerchantID, bookingID)
-		return err
+		if err != nil {
+			return err
+		}
+		if from, to := bookingLocationIDs(booking), bookingLocationIDs(result); !sameIDs(from, to) {
+			s.logStaffEvent(txCtx, user.MerchantID, bookingID, user.UserID, bookingevents.TypeBookingTablesChanged,
+				map[string]interface{}{"from_location_ids": from, "to_location_ids": to})
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -612,9 +631,9 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 	if req.MaxBookingHorizonDays < 1 {
 		return nil, models.ErrInvalidInput
 	}
-	if req.OverbookingPercent < 0 || req.OverbookingPercent > 100 {
-		return nil, models.ErrInvalidInput
-	}
+	// Plus de surréservation (docs/reservation-tables-v2.md §3) : la valeur
+	// reçue est ignorée, la capacité de chaque plage l'intègre (migration 251).
+	req.OverbookingPercent = 0
 	if req.ReserveMinimumPartySize > req.ReserveMaximumPartySize {
 		return nil, models.ErrInvalidInput
 	}
@@ -628,6 +647,10 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 	if err != nil {
 		return nil, err
 	}
+	fillMode, err := validFillMode(req.TableFillMode)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := s.repo.UpsertBookingSettings(ctx, user.MerchantID, req); err != nil {
 		return nil, err
@@ -635,6 +658,11 @@ func (s *BookingsService) PutBookingSettings(ctx context.Context, token string, 
 
 	// Mode « tables » (docs/reservation-tables.md §8), après les autres
 	// réglages (la ligne existe alors forcément).
+	if fillMode != "" {
+		if err := s.repo.SetFillMode(ctx, user.MerchantID, fillMode); err != nil {
+			return nil, err
+		}
+	}
 	var activation *TableModeActivation
 	if tableMode != "" {
 		if activation, err = s.applyTableMode(ctx, user.MerchantID, tableMode); err != nil {
@@ -747,33 +775,40 @@ func (s *BookingsService) PutBookingHours(ctx context.Context, token string, req
 	if req == nil {
 		return nil, models.ErrInvalidInput
 	}
-	if req.Hours == nil || len(req.Hours) == 0 {
+	if len(req.Hours) == 0 {
 		if s.log != nil {
 			s.log.Warn("rejecting empty booking hours payload", zap.String("merchant_id", user.MerchantID), zap.String("error", "hours_required"))
 		}
 		return nil, ErrHoursRequired
 	}
 
+	// Une plage peut arriver plusieurs fois (ancien écran : une ligne par jour
+	// d'une plage du lundi au vendredi) : la dernière l'emporte, comme avant.
+	byID := map[string]int{}
+	items := make([]BookingWindowPatch, 0, len(req.Hours))
+	skipped := 0
 	for _, h := range req.Hours {
-		if h.DayOfWeekFrom < 1 || h.DayOfWeekFrom > 7 || h.DayOfWeekTo < 1 || h.DayOfWeekTo > 7 {
-			return nil, models.ErrInvalidInput
-		}
-		if strings.TrimSpace(h.HourFrom) == "" || strings.TrimSpace(h.HourTo) == "" {
-			return nil, models.ErrInvalidInput
+		h.ID = strings.TrimSpace(h.ID)
+		if h.ID == "" {
+			skipped++
+			continue
 		}
 		if h.BookingCapacity != nil && *h.BookingCapacity < 0 {
 			return nil, models.ErrInvalidInput
 		}
-		if h.FirstBookingTime != nil && h.LastBookingTime != nil {
-			first, err1 := time.Parse("15:04:05", strings.TrimSpace(*h.FirstBookingTime))
-			last, err2 := time.Parse("15:04:05", strings.TrimSpace(*h.LastBookingTime))
-			if err1 != nil || err2 != nil || !first.Before(last) {
-				return nil, models.ErrInvalidInput
-			}
+		if i, ok := byID[h.ID]; ok {
+			items[i] = h
+			continue
 		}
+		byID[h.ID] = len(items)
+		items = append(items, h)
+	}
+	if skipped > 0 && s.log != nil {
+		s.log.Warn("booking hours: lines without id ignored (opening hours are edited in the opening hours screen)",
+			zap.String("merchant_id", user.MerchantID), zap.Int("skipped", skipped))
 	}
 
-	if err := s.repo.ReplaceBookingHours(ctx, user.MerchantID, req.Hours); err != nil {
+	if err := s.repo.UpdateBookingWindows(ctx, user.MerchantID, items); err != nil {
 		return nil, err
 	}
 

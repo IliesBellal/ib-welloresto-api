@@ -13,7 +13,7 @@ import (
 	"go.uber.org/zap"
 )
 
-const planningSMSSender = "Wello Resto"
+const planningSMSSender = "WelloResto"
 
 type outboundRecorder interface {
 	RecordOutboundMessageWithContext(ctx context.Context, channel, provider, providerMessageID, domain, domainRefID, recipient string) error

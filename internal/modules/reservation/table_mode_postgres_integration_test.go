@@ -170,24 +170,13 @@ func TestTableMode_Postgres(t *testing.T) {
 		}
 	})
 
-	t.Run("surréservation : à placer", func(t *testing.T) {
+	// Plus de surréservation (docs/reservation-tables-v2.md §3.5) : un
+	// pourcentage resté en base ne fait plus proposer un créneau complet.
+	t.Run("pas de surréservation", func(t *testing.T) {
 		exec(`UPDATE bookings_settings SET overbooking_percent = 50 WHERE merchant_id = $1`, merchantID)
 		defer exec(`UPDATE bookings_settings SET overbooking_percent = NULL WHERE merchant_id = $1`, merchantID)
-		if !offered(4) {
-			t.Fatal("surréservation : créneau non proposé")
-		}
-		r := book("+33611113304", 4)
-		if r.Status != "1" {
-			t.Fatalf("création : %+v", r)
-		}
-		ids, _, needs := placement(r.Booking.BookingNumber)
-		if len(ids) != 0 || !needs {
-			t.Fatalf("attendu « à placer » : %v %v", ids, needs)
-		}
-		var events int
-		_ = db.QueryRowContext(ctx, `SELECT count(*) FROM booking_events WHERE merchant_id = $1 AND event_type = 'booking_needs_placement'`, merchantID).Scan(&events)
-		if events != 1 {
-			t.Fatalf("%d événement(s) booking_needs_placement", events)
+		if offered(4) {
+			t.Fatal("créneau complet proposé malgré la fin de la surréservation")
 		}
 	})
 
