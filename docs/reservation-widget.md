@@ -490,6 +490,17 @@ Demande d'Ilies : des animations fluides et plaisantes. Règles : mouvements cou
 
 **Vérifié** : 77 tests unitaires, types, construction, `npm run test:widget-e2e` (son API simulée ne dépend plus de l'heure : il échouait après 19 h), mêmes parcours et mêmes tailles qu'au §17.4, mouvement réduit, captures ralenties. À l'ouverture du widget, dans Chromium avec une API simulée : premiers contenus en 0,4 s, tout est posé en 0,6 s. **À voir sur téléphone réel** : la fluidité.
 
+### 17.6 Services déroulables (2026-12-24)
+
+Demande d'Ilies : pouvoir dérouler Matin, Midi, Après-midi et Soir.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W42 | Un seul service déroulé à la fois, à toutes les tailles ; les autres montrent leur nombre d'horaires. À l'arrivée, le premier qui a des horaires ; en modification ou au retour des coordonnées, celui de l'horaire choisi. | Écran court, sans cacher qu'il reste de la place ailleurs. |
+| W43 | Le service déroulé le reste quand le visiteur change de jour ou de nombre de convives, s'il a encore des horaires. Un service complet ne se déroule pas ; un service seul à avoir des horaires reste déroulé. | Celui qui cherche un soir compare les soirs sans rouvrir à chaque fois. |
+
+**Code** : `openService` (`src/lib/days.ts`), `TimeSlotSelector`, `useGlide` (`src/hooks/use-glide.ts`, glissement des services), réglages communs des animations dans `src/lib/motion.ts`. **Vérifié** : 78 tests unitaires, types, construction, `npm run test:widget-e2e`, mêmes parcours et tailles qu'au §17.4.
+
 ---
 
 ## Sources
