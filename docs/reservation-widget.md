@@ -501,6 +501,18 @@ Demande d'Ilies : pouvoir dérouler Matin, Midi, Après-midi et Soir.
 
 **Code** : `openService` (`src/lib/days.ts`), `TimeSlotSelector`, `useGlide` (`src/hooks/use-glide.ts`, glissement des services), réglages communs des animations dans `src/lib/motion.ts`. **Vérifié** : 78 tests unitaires, types, construction, `npm run test:widget-e2e`, mêmes parcours et tailles qu'au §17.4.
 
+### 17.7 Mention et chargement WelloResto (2026-12-24)
+
+Demande d'Ilies : « Propulsé par WelloResto » et le chargement au reflet gris, comme sur ScanNOrder.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W44 | Mention en bas de toutes les pages du parcours, widget compris, avec un lien vers welloresto.fr (`utm_source=reservation`, `utm_medium=powered_by`, `utm_campaign` = slug, `utm_content` = `page`, `widget` ou `inline`). | Mêmes repères de mesure que ScanNOrder. |
+| W45 | « Vous êtes restaurateur ? Découvrez WelloResto » sous les pages de réservation et de liste d'attente seulement, **jamais dans le widget**. | Pas de démarchage sur le site d'un restaurant. |
+| W46 | Logo et nom au reflet gris à chaque chargement de page : dès l'arrivée du HTML (`index.html`), pendant la lecture du restaurant ou de la réservation, et dans la fenêtre du widget avant l'arrivée du parcours. Aussi pendant l'ouverture du formulaire de carte. Les horaires gardent leurs cases grises. | Plus d'écran blanc ; un seul chargement visible, sans saut entre les trois. |
+
+**Code** : `src/components/Brand.tsx` (`PoweredBy`, `BrandSplash`), styles `wr-splash` dans `index.html`, copie `.splash` dans `src/widget/widget.ts` (le script passe de 7,6 à 9,2 Ko compressés), logo `public/logo-welloresto-mark-blanc.svg`. **Vérifié** : 78 tests unitaires, types, construction, `npm run test:widget-e2e`, mêmes parcours et tailles qu'au §17.4, captures avec un réseau lent.
+
 ---
 
 ## Sources
