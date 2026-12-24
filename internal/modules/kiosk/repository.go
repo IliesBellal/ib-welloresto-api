@@ -875,8 +875,9 @@ func (r *Repository) getMerchantSlug(ctx context.Context, merchantID string) (*s
 // orderType (déjà normalisé, voir normalizeKioskOrderType) exclut aussi les
 // produits dont la disponibilité du mode (available_in/available_take_away)
 // est à FALSE ; NULL vaut disponible. Un produit masqué (status not_available,
-// voir ProductEntry.IsHiddenByStatus) est exclu comme dans le menu ; out_of_stock
-// ne l'est pas.
+// voir ProductEntry.IsHiddenByStatus) est exclu : le menu l'affiche grisé, mais
+// il n'est ni suggéré ni commandable. out_of_stock n'est pas exclu ici, le
+// pricing le signale dans unavailable_products.
 func (r *Repository) GetAvailableKioskProductIDs(ctx context.Context, merchantID, orderType string, productIDs []string) (map[string]bool, error) {
 	result := make(map[string]bool)
 	if len(productIDs) == 0 {

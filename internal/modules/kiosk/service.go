@@ -1465,6 +1465,11 @@ func (s *Service) computeGetMenu(ctx context.Context, merchantID, orderType stri
 // produit ou un groupe hors créneau est retiré avec tous ses sous-produits.
 // La disponibilité du mode orderType (déjà normalisé) est combinée à
 // is_available_on_kiosk, comme dans scannorder.ComputeGetMenu.
+//
+// Le statut ne retire aucun produit ici, à la différence de ScanNOrder :
+// not_available et out_of_stock restent listés avec available=false (carte
+// grisée « Indisponible », voir isKioskProductOrderable). removed_from_menu est
+// déjà exclu par menuService.
 func flattenKioskProducts(products []models.ProductEntry, availability map[string]bool, unavailable map[string]string, orderType string) []KioskProduct {
 	out := make([]KioskProduct, 0, len(products))
 
@@ -1474,7 +1479,7 @@ func flattenKioskProducts(products []models.ProductEntry, availability map[strin
 			continue
 		}
 		isGroup := p.IsProductGroup != nil && *p.IsProductGroup
-		if !isGroup && availability[p.ProductID] && p.IsAvailableForOrderType(orderType) && !p.IsHiddenByStatus() {
+		if !isGroup && availability[p.ProductID] && p.IsAvailableForOrderType(orderType) {
 			out = append(out, mapProductEntryToKioskProduct(&p, orderType))
 			continue
 		}
@@ -1487,7 +1492,7 @@ func flattenKioskProducts(products []models.ProductEntry, availability map[strin
 		if _, outOfSchedule := unavailable[sp.ProductID]; outOfSchedule {
 			continue
 		}
-		if availability[sp.ProductID] && sp.IsAvailableForOrderType(orderType) && !sp.IsHiddenByStatus() {
+		if availability[sp.ProductID] && sp.IsAvailableForOrderType(orderType) {
 			out = append(out, mapProductEntryToKioskProduct(&sp, orderType))
 		}
 	}
@@ -1523,6 +1528,25 @@ func cleanProductPricesForKiosk(p *models.ProductEntry, orderType string) {
 	}
 }
 
+// isKioskProductOrderable indique si le statut du produit et de ses composants
+// permet de le commander. Même règle que orders.GetUnavailableProducts, qui
+// bloque le panier : sans elle, le client ne découvrirait la rupture qu'au
+// panier. Un statut vide (non chargé par l'appelant) n'est pas bloquant.
+func isKioskProductOrderable(p *models.ProductEntry) bool {
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "", "available", "1":
+	default:
+		return false
+	}
+	for _, c := range p.Components {
+		switch c.Status {
+		case "0", "out_of_stock", "not_available":
+			return false
+		}
+	}
+	return true
+}
+
 // Note historique (bug corrigé) : GetUpsellSuggestions exposait auparavant
 // SuggestedItem.Product — un models.ProductEntry brut, seulement débarrassé
 // de quelques champs internes/sensibles (ex-cleanProductForKiosk), jamais
@@ -1544,7 +1568,7 @@ func mapProductEntryToKioskProduct(p *models.ProductEntry, orderType string) Kio
 	if p.ImageURL != nil {
 		imageURL = *p.ImageURL
 	}
-	available := p.Available == nil || *p.Available
+	available := (p.Available == nil || *p.Available) && isKioskProductOrderable(p)
 
 	allergens := make([]string, 0, len(p.Allergens))
 	allergenDetails := make([]KioskAllergen, 0, len(p.Allergens))
