@@ -100,6 +100,42 @@ Format conseillé des fichiers source :
 - produits du commerce (canettes, bouteilles) : PNG détouré sur fond transparent ;
 - bannières : au moins 2000 px de large, sujet centré (recadrées en 4:1 sur ScanNOrder et en 16:9 sur la borne).
 
+### 3. Mode d'emploi : ajouter, corriger ou retirer des images à la main
+
+Cas d'une série d'images déjà en main (photos d'un établissement, packshots, images générées), sans passer par `image_bank_fetch`.
+
+**Variables d'environnement** (celles de l'environnement visé) : `POSTGRES_URL`, `R2_PUBLIC_BASE_URL` (en `https://`), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`, `R2_BUCKET` (bucket **public**). `REDIS_URL` est facultatif : il sert seulement à vider le cache de la liste (`image_bank:v1:all`, 10 min) ; sans lui, les nouvelles images apparaissent sous 10 minutes.
+
+**Ajouter**
+1. Déposer les fichiers dans `banque-images/{catégorie}/` (catégorie de `internal/modules/imagebank/categories.go`).
+2. Écrire un manifeste dédié au lot (`manifest-{lot}.csv`), une ligne par image, en-tête complet : `slug,file,category,name,tags,format,source,license,author,source_url,sort_order,enabled`. `source` et `license` sont obligatoires (D10). Pour un lot homogène, la même valeur peut être reprise sur toutes les lignes, d'après la déclaration de l'exploitant : `openfoodfacts` / `CC BY-SA 3.0` / `Contributeurs Open Food Facts` pour les photos Open Food Facts, `ia-generee` / « Généré par IA, usage commercial déclaré par … (date) » pour les images générées. Ne jamais inscrire une licence que l'on ne peut pas confirmer.
+3. Simuler (`--manifest …`, sans `--apply`), relire la liste et le gain de poids, puis relancer avec `--apply`.
+
+**Avant l'import : les pièges rencontrés**
+- **Extension trompeuse.** Des fichiers `.png` peuvent être des WebP. Le décodage se fait sur le contenu, mais le type envoyé à R2 vient de l'extension : une image que le réencodage n'allège pas repart telle quelle avec un `image/png` faux. Vérifier le type réel (octets de tête : `89 50 4E 47` PNG, `FF D8` JPEG, `RIFF…WEBP` WebP) et donner la bonne extension (`.webp`) à une copie du fichier, sans toucher à l'original.
+- **AVIF et autres formats** (HEIC…) : non décodés, l'image partirait brute avec un faux type. Les convertir en PNG ou JPEG avant.
+- **Résolution.** 1200 px minimum recommandés ; en dessous de 500 px, la vignette est nette mais floue en grand (ScanNOrder, borne).
+- **Marques.** Une image montrant une marque ou un logo identifiable suppose un accord (voir « Licences »), y compris une image générée par IA qui en reproduit un.
+
+**Corriger une image déjà importée** (le `slug` est la clé d'upsert : ne pas le changer)
+- Même slug, même catégorie, même extension finale : remplacer le fichier et relancer, l'image est renvoyée sous la même clé.
+- Nom, tags, ordre : modifier la ligne et relancer, sans nouvel envoi.
+- Catégorie ou extension de sortie différente : nouvelle clé, nouvelle image ; l'ancien fichier reste (D4), à désactiver avec `enabled = false`.
+
+**Retirer une image** : `enabled = false` sur sa ligne puis relancer. Elle disparaît du sélecteur ; le fichier reste sur R2 et continue de s'afficher chez les établissements qui l'ont déjà choisie (D3, D4). Il n'y a aucune suppression, c'est voulu.
+
+**Fichiers locaux** : après l'import, ils peuvent être supprimés sans effet sur la banque. Les conserver est préférable : `banque-images/` est dans `.gitignore`, donc sans aucune sauvegarde hors du disque, et ce sont les originaux nécessaires pour toute correction. Une ligne dont le fichier a disparu fait échouer l'import tant qu'elle reste dans le manifeste.
+
+**Lots importés à la main**
+| Lot | Contenu | Provenance déclarée |
+|---|---|---|
+| 2026-12-19, `manifest-boissons-sauces.csv` | 49 softs, 2 eaux, 23 sauces (12 dosettes, 11 pots) | softs : Open Food Facts (CC BY-SA 3.0) ; sauces : générées par IA |
+| 2026-12-19, `manifest-pizza-bases.csv` | bases pizza crème et tomate (catégorie `sauces`) | générées par IA |
+| 2026-12-20, `manifest-2026-12-20.csv` | 8 softs, 1 eau, 6 pots de sauce, et `sans` (symbole « sens interdit », catégorie `sauces`, tags « sans sauce / sans boisson / sans extra… » pour les options neutres) | fournies par un établissement |
+| 2026-12-22, `manifest-2026-12-22.csv` | 9 softs en grand format ou bouteille (Coca-Cola Zéro 50 cl, Coca-Cola 1,25 L, Fanta Orange 50 cl et 1,25 L, Lipton Ice Tea Pêche 50 cl, Oasis Tropical 50 cl et 2 L, Orangina 50 cl) et Ayran (catégorie `boissons-soft`, faute de catégorie laitière) ; 2 eaux (Cristaline 1,5 L, San Pellegrino 1 L) | fournies par un établissement |
+
+Trois fichiers du lot du 2026-12-22 avaient une extension trompeuse ; le manifeste pointe vers des copies corrigées dans `banque-images/_corriges/`, les originaux sont intacts : `ayran.jpg` (en réalité WebP → `ayran.webp`), `oasis_tropical_2l.jpg` (en réalité PNG → `oasis_tropical_2l.png`) et `san_pellegrino_1l.avif` (AVIF, non décodé → converti en `san_pellegrino_1l.png`, transparence conservée).
+
 ## Licences des images (à valider juridiquement)
 
 | Source | Utilisable pour la banque ? |

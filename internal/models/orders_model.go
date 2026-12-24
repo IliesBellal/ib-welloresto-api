@@ -257,9 +257,11 @@ type LocationBooking struct {
 	EndsAt        string `json:"ends_at"`   // ISO 8601 UTC
 	CustomerName  string `json:"customer_name"`
 
+	// Statut : renseigné pour Location.Booking et Location.CurrentBooking.
+	Status string `json:"status,omitempty"`
+
 	// Renseignés seulement pour Location.CurrentBooking : la caisse pose ce
 	// client sur la commande qu'elle ouvre sur la table.
-	Status            string  `json:"status,omitempty"`
 	CustomerID        *string `json:"customer_id,omitempty"`
 	CustomerFirstName string  `json:"customer_first_name,omitempty"`
 	CustomerLastName  string  `json:"customer_last_name,omitempty"`
