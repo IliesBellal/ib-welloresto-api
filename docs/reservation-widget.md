@@ -89,7 +89,7 @@ Le code est le même en staging avec `https://rsv-staging.onrender.com/widget/v1
 2. Lecture des attributs, puis `GET {API}/rsv/{slug}/widget-config` (§6.2). Réponse `enabled: false`, établissement inconnu ou module Réservation inactif → **rien n'est affiché** (avertissement dans la console).
 3. Configuration illisible ou API injoignable → bouton affiché avec les valeurs par défaut : le site du restaurant propose toujours la réservation ; le parcours affichera sa propre erreur.
 4. **Bouton flottant** dans un *Shadow DOM* : les styles du site ne le cassent pas, et les nôtres ne touchent pas au site. Accessible : `<button>`, libellé, contraste suffisant (texte blanc ou noir selon la couleur), focus visible.
-5. **Ouverture** (bouton, `data-wr-action="open"`, lien `#wr-reservation`, `WelloResto.open()`, ouverture automatique) : voile + fenêtre centrée (plein écran sur mobile) contenant l'`iframe` `https://rsv.welloresto.fr/restaurant/{slug}?embed=1&lang=…&visit=…&src=…&host=…`. L'`iframe` n'est créée qu'à la **première ouverture** ; au survol du bouton, une connexion préalable (`preconnect`) accélère le chargement.
+5. **Ouverture** (bouton, `data-wr-action="open"`, lien `#wr-reservation`, `WelloResto.open()`, ouverture automatique) : panneau ancré près du bouton, ou feuille venant du bas sur téléphone (§17), contenant l'`iframe` `https://rsv.welloresto.fr/restaurant/{slug}?embed=1&lang=…&visit=…&src=…&host=…`. L'`iframe` n'est créée qu'à la **première ouverture** ; au survol du bouton, une connexion préalable (`preconnect`) accélère le chargement.
 6. **Fermeture** : bouton « Fermer » **dans la fenêtre du script** (il marche même si le parcours n'a pas chargé), touche Échap, clic sur le voile. `role="dialog"`, `aria-modal`, focus piégé dans la fenêtre puis rendu au bouton d'origine, défilement de la page bloqué pendant l'ouverture, animation coupée si `prefers-reduced-motion`.
 7. **Parcours qui ne charge pas** (bloqueur, politique de sécurité du site) : au bout de 8 s sans message `wr:ready`, la fenêtre propose « Ouvrir la réservation dans un nouvel onglet » (adresse de la page de réservation).
 8. **Mode dans la page** : si un élément `[data-wr-booking-inline]` existe, l'`iframe` y est placée directement (pas de bouton ni de fenêtre) ; sa hauteur suit le contenu (message `wr:resize`).
@@ -102,7 +102,7 @@ Le code est le même en staging avec `https://rsv-staging.onrender.com/widget/v1
 | Message | Données | Effet |
 |---|---|---|
 | `wr:ready` | — | Parcours chargé (annule le délai de 8 s). |
-| `wr:resize` | `height` | Mode dans la page : hauteur de l'`iframe`. |
+| `wr:resize` | `height` | Hauteur du contenu : celle de l'`iframe` (mode dans la page) ou de la fenêtre (§17). |
 | `wr:close` | — | Le parcours demande la fermeture (par exemple après « Terminer »). |
 | `wr:booking_confirmed` | `party_size`, `date` (jour), `status` | Réservation enregistrée. **Aucune donnée personnelle.** |
 
@@ -425,6 +425,81 @@ Dépôt `wello-resto-vitrine`, branche `staging` (commit 778e007) ; détail dans
 | W26 | Démonstration (`BookingWidgetDemo.astro`, page Réservation) avec le **vrai** script, en mode dans la page et par un bouton ; réglée par `BOOKING_DEMO_RESTAURANT` (slug ; **vide = section absente**) et `BOOKING_SITE_URL` (défaut `https://rsv.welloresto.fr`). Recette : `brasseriedumidi` sur `https://rsv-staging.onrender.com`. | Montrer le produit réel sans afficher une démonstration vide si le réglage manque. |
 
 Textes de la page (section empreinte / placement par table / statistiques, démonstration, FAQ) et politique de confidentialité 1.2 : **proposés, à valider par Ilies** (`docs/copy/welloresto-copy-reservation.md` v3) ; ne pas fusionner dans `main` avant la mise en production du plan. Date d'entrée en vigueur de la politique à reporter ce jour-là.
+
+## 17. Nouveau design du parcours et du widget (2026-12-24)
+
+Dépôt `luxury-table-booking`, branche `staging`. Demande d'Ilies : un affichage plus fin (comparé à Zenchef), adapté à tous les écrans. Trois maquettes proposées, retenues : **A** (tout sur un écran) pour le widget et le téléphone, **disposition large de B** (récapitulatif à gauche) pour la page sur ordinateur.
+
+### 17.1 Dispositions
+
+Un seul parcours, qui change de forme selon la place **du cadre** (et non de l'appareil) : le widget en profite sans code à part. Seuils dans `tailwind.config.ts` (`wide`, `xwide`, `low`) et `hooks/use-layout.ts`.
+
+| Place | Affichage |
+|---|---|
+| < 600 px | Une colonne : convives, sept jours (calendrier à la demande), horaires. |
+| ≥ 600 px | Deux colonnes : convives et calendrier, horaires. |
+| ≥ 840 px et plus de 480 px de haut | Récapitulatif à gauche en plus ; carte centrée sur la page de réservation. |
+| ≤ 480 px de haut (téléphone couché) | Deux colonnes, sept jours au lieu du calendrier. |
+
+Fenêtre du widget : **panneau ancré** de 400 px à côté du bouton si l'écran fait au moins 641 × 481 px (pas de voile, la page reste utilisable) ; sinon **feuille venant du bas** avec voile ; toute la fenêtre si l'écran fait 480 px de haut ou moins. Sa hauteur suit le contenu (500 px au moins, dans la limite de l'écran).
+
+### 17.2 Décisions
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W27 | Deux étapes au lieu de trois : un appui sur l'horaire mène aux coordonnées, sans « Continuer », à toutes les tailles (la maquette B en gardait un). La saisie est gardée si le visiteur revient changer l'horaire. | Moins de gestes ; même comportement partout. |
+| W28 | Premier jour ouvert choisi d'office ; s'il n'a aucun horaire, le parcours consulte les suivants (6 jours au plus) tant que le visiteur n'a rien touché. Sans résultat, retour au premier. | Des horaires visibles dès l'ouverture. |
+| W29 | Seuls les horaires réservables sont affichés, par service (Matin, Midi, Après-midi, Soir). Un service sans horaire est « Complet » ; un service déjà passé aujourd'hui disparaît. « Aujourd'hui » est celui du restaurant, pas celui de l'appareil. | L'API rend les horaires passés indisponibles comme les complets : ils seraient annoncés complets à tort. |
+| W30 | Liste d'attente proposée quand **toute la journée** est complète, pas service par service comme sur la maquette. | L'inscription ne porte ni date ni service (`POST /rsv/{slug}/waitlist`). |
+| W31 | Calendrier par semaines à partir de la semaine en cours (5 semaines ; 2 sur téléphone couché). | Aucune semaine passée ne prend de place. |
+| W32 | Panneau ancré : pas de défilement bloqué ni de focus piégé ; Échap ne ferme que si le focus est dans le panneau ; ouverture automatique sans prendre le focus. Bouton masqué tant que le panneau est ouvert. | Le site du restaurant doit rester utilisable à côté. |
+| W33 | Paramètre `layout=inline` ajouté à l'adresse en mode dans la page : fond transparent, cadre fin, pas de place réservée au bouton « Fermer ». | Le fond du site du restaurant reste visible. |
+| W34 | Couleur du restaurant réservée aux choix en cours et au bouton principal ; un filet garde le contour visible si elle est très claire, et l'anneau de focus reprend alors la couleur du texte. | Lisible avec n'importe quelle couleur. |
+| W35 | Annulation (réservation, liste d'attente) confirmée à la place des boutons, et non dans un bandeau en haut. | Le bandeau passait sous le bouton « Fermer » du widget. |
+| W36 | Modification sur un seul écran, avec les mêmes composants. L'horaire actuel reste proposé pour le même jour et au plus autant de convives. | L'API exclut la réservation modifiée de son calcul, pas la liste des créneaux affichée. |
+
+**Mesure d'audience** : `slots_view` part maintenant dès que les premiers horaires s'affichent, presque en même temps que `form_view`. Dans l'entonnoir, l'écart entre ces deux étapes n'est plus comparable avec les chiffres d'avant.
+
+### 17.3 Code
+
+- Règles des jours et des services, sans affichage : `src/lib/days.ts`.
+- `BookingPicker` (convives, jour, horaire ; création et modification), `DatePicker`, `GuestSelector`, `TimeSlotSelector`, `BookingShell` (surface et dispositions), `FormFields` (champs groupés, texte de 16 px pour qu'iOS n'agrandisse pas la page), `StatusParts`, `ConfirmPanel`.
+- Script : `applyMode` et `DOCKED_QUERY` dans `src/widget/widget.ts`.
+- Plus utilisés, laissés en place : `components/Stepper.tsx`, `components/ui/calendar.tsx`, `i18n/dates.ts`.
+
+### 17.4 Vérifié
+
+- 76 tests unitaires (dont `days.test.ts`, `Index.test.tsx`, modes de la fenêtre dans `widget.test.ts`), types, construction, `npm run test:widget-e2e`.
+- Parcours complet dans Chromium, API simulée : widget en 320 × 568, 390 × 760, 740 × 360, 768 × 1024 et 1280 × 800 ; dans la page à trois largeurs ; page seule en 390, 768, 844 × 390 et 1280 ; couleur claire ; jour complet. Aucun débordement horizontal, aucune erreur.
+- **À vérifier sur appareil réel** : iPhone (clavier ouvert dans la feuille, barre d'adresse de Safari) et formulaire de carte Stripe dans le panneau de 400 px.
+- Vitrine : le cadre de la démonstration (`.wr-demo-inline`, fond gris, 640 px de haut au moins) laisse une bande grise sous le parcours, plus court qu'avant. Non modifié.
+
+### 17.5 Animations (2026-12-24)
+
+Demande d'Ilies : des animations fluides et plaisantes. Règles : mouvements courts (0,15 à 0,45 s), une seule courbe (`ease-soft`), aucun geste retardé, et rien ne bouge si le visiteur a demandé moins d'animations sur son appareil.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W37 | Le fond du choix en cours **glisse** d'une case à l'autre (convives, sept jours, calendrier). Les horaires se posent l'un après l'autre (0,2 s d'écart au plus) quand ils répondent à un autre choix, pas quand les mêmes sont relus. | On voit ce qui a changé. |
+| W38 | L'écran part vers la gauche en avançant, vers la droite en revenant. La sortie dure 0,14 s et laisse voir l'horaire choisi. Le calendrier tourne ses pages dans le même sens. | Repère dans le parcours. |
+| W39 | Dans la fenêtre du widget, le cadre prend sa hauteur finale **tout de suite** et seule la fenêtre glisse (`--wr-h`). Hors widget, ce sont les blocs qui glissent (`SmoothHeight`). | Animer la hauteur dans le cadre enverrait un message par image et ferait clignoter la barre de défilement. |
+| W40 | Ouverture : le panneau grandit depuis le coin du bouton, la feuille monte du bas. Fermeture animée (`CLOSE_MS`, 0,2 s), mais le widget est considéré fermé aussitôt (focus rendu, défilement libéré) et peut être rouvert entre-temps. | Le site du restaurant n'attend jamais. |
+| W41 | Confirmation : coche dessinée, halo, puis les lignes se posent. « Votre table est prête » : la cloche se balance deux fois. | Seuls moments où l'animation attire l'attention. |
+
+**Code** : `src/components/Motion.tsx` (`Pill`, `SmoothHeight`, `Swap`), mouvements dans `tailwind.config.ts` (`rise`, `fade`, `pop`, `slide-next`, `slide-prev`, `shimmer`, `ring`) et `.wr-cascade` dans `src/index.css` ; feuille de style de `src/widget/widget.ts`.
+
+**Vérifié** : 77 tests unitaires, types, construction, `npm run test:widget-e2e` (son API simulée ne dépend plus de l'heure : il échouait après 19 h), mêmes parcours et mêmes tailles qu'au §17.4, mouvement réduit, captures ralenties. À l'ouverture du widget, dans Chromium avec une API simulée : premiers contenus en 0,4 s, tout est posé en 0,6 s. **À voir sur téléphone réel** : la fluidité.
+
+### 17.6 Services déroulables (2026-12-24)
+
+Demande d'Ilies : pouvoir dérouler Matin, Midi, Après-midi et Soir.
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W42 | Un seul service déroulé à la fois, à toutes les tailles ; les autres montrent leur nombre d'horaires. À l'arrivée, le premier qui a des horaires ; en modification ou au retour des coordonnées, celui de l'horaire choisi. | Écran court, sans cacher qu'il reste de la place ailleurs. |
+| W43 | Le service déroulé le reste quand le visiteur change de jour ou de nombre de convives, s'il a encore des horaires. Un service complet ne se déroule pas ; un service seul à avoir des horaires reste déroulé. | Celui qui cherche un soir compare les soirs sans rouvrir à chaque fois. |
+
+**Code** : `openService` (`src/lib/days.ts`), `TimeSlotSelector`, `useGlide` (`src/hooks/use-glide.ts`, glissement des services), réglages communs des animations dans `src/lib/motion.ts`. **Vérifié** : 78 tests unitaires, types, construction, `npm run test:widget-e2e`, mêmes parcours et tailles qu'au §17.4.
 
 ---
 
