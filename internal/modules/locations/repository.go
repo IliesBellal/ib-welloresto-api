@@ -527,6 +527,9 @@ func nextActiveBooking(bookings []models.Booking) *models.LocationBooking {
 		StartsAt:      startsAt,
 		EndsAt:        endsAt,
 		CustomerName:  customerName,
+		// La caisse reconnaît une résa installée (clients à table, même
+		// arrivés en avance) : le plan montre alors la commande seule.
+		Status: best.Status,
 	}
 }
 
