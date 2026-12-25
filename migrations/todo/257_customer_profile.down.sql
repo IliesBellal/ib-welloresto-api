@@ -1,0 +1,3 @@
+ALTER TABLE customer
+    DROP COLUMN IF EXISTS vip,
+    DROP COLUMN IF EXISTS team_note;

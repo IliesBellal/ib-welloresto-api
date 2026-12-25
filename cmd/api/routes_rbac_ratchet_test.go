@@ -131,7 +131,12 @@ func TestCountUnguardedMutativeRoutes(t *testing.T) {
 // of online bookings, docs/reservation-tables-v2.md §6). Unguarded by design,
 // like /bookings/closures: marking tonight as full is a service gesture, made
 // from the POS, not a setting.
-const unguardedMutativeRouteCeiling = 177
+//
+// Raised to 180 on 2026-12-25: PUT /bookings/plan/tables, POST
+// /bookings/plan/auto-place and PATCH /bookings/{booking_id}/customer-profile
+// (docs/reservation-backoffice.md, B1): the whole team runs the service, every
+// action is logged in booking_events.
+const unguardedMutativeRouteCeiling = 180
 
 // TestRBACRatchet is the counting half of the guard TestRBACCoverage
 // (routes_rbac_coverage_test.go) already established: that test pins the

@@ -268,6 +268,13 @@ type RescheduleBookingRequest struct {
 	PartySize       *int                   `json:"party_size"`
 	Comment         *string                `json:"comment"`
 	Customer        *BookingCustomerUpdate `json:"customer"`
+	// LocationIDs : tables choisies en même temps que le créneau (vide =
+	// aucune) ; absent = inchangées.
+	LocationIDs *[]string `json:"location_ids,omitempty"`
+	// Force : l'établissement enregistre malgré un créneau complet ou hors des
+	// heures de réservation (docs/reservation-backoffice.md, B2). Sans lui,
+	// 409 slot_unavailable. N'existe pas dans le parcours en ligne.
+	Force bool `json:"force,omitempty"`
 }
 
 // BookingCustomerUpdate porte les champs client modifiables lors de l'édition

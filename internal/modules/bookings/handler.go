@@ -202,7 +202,7 @@ func (h *BookingsHandler) RescheduleBooking(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		models.SendErrorJSON(w, "bookings", "reschedule", err)
+		sendPlanError(w, "reschedule", err)
 		return
 	}
 

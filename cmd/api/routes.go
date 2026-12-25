@@ -2416,6 +2416,15 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 			r.Put("/widget", bookingWidgetH.PutSettings)
 		})
 
+		// Gestion depuis le back-office (docs/reservation-backoffice.md) :
+		// journée, calendrier et plan de table d'un service. Gestion courante,
+		// aucune permission supplémentaire (B1).
+		r.Get("/day", bookingsH.GetBookingDay)
+		r.Get("/calendar", bookingsH.GetBookingCalendar)
+		r.Put("/plan/tables", bookingsH.SetServiceTables)
+		r.Post("/plan/auto-place", bookingsH.AutoPlaceService)
+		r.Patch("/{booking_id}/customer-profile", bookingsH.UpdateCustomerProfile)
+
 		r.Post("/create", bookingsH.CreateBooking)
 		r.Get("/{booking_id}", bookingsH.GetBooking)
 		r.Get("/{booking_id}/history", bookingsH.GetBookingHistory)

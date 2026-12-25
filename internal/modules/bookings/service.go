@@ -413,7 +413,15 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		return nil, err
 	}
 
+	var newTables []string
+	if req.LocationIDs != nil {
+		if newTables, err = cleanTableIDs(*req.LocationIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	var result *Booking
+	tellCustomer := true
 	// Verrou de capacité : le contrôle de places (CheckCapacityForWindow) et
 	// le déplacement ne se croisent plus avec une autre réservation
 	// (docs/robustesse-alertes.md, A4).
@@ -433,16 +441,26 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 			partySize = *req.PartySize
 		}
 
-		// Mode « tables » : les tables attribuées automatiquement sont revues
-		// après le déplacement (docs/reservation-tables.md §6.2), elles ne
-		// bloquent pas ; celles du personnel restent contrôlées.
+		// Les tables attribuées automatiquement ne bloquent pas : revues après
+		// le déplacement en mode « tables » (docs/reservation-tables.md §6.2),
+		// rendues si elles sont prises en mode couverts. Celles du personnel
+		// restent contrôlées.
 		tableMode := bookingcore.ReadTableMode(txCtx, s.db, user.MerchantID) == bookingcore.TableModeTables
 		locationIDs := make([]string, 0, len(booking.Locations))
-		for _, loc := range booking.Locations {
-			if tableMode && loc.AssignedBy == "auto" {
-				continue
+		var autoIDs []string
+		if req.LocationIDs != nil {
+			if err := s.repo.requireTables(txCtx, user.MerchantID, newTables); err != nil {
+				return err
 			}
-			locationIDs = append(locationIDs, loc.LocationID)
+			locationIDs = newTables
+		} else {
+			for _, loc := range booking.Locations {
+				if loc.AssignedBy == "auto" {
+					autoIDs = append(autoIDs, loc.LocationID)
+					continue
+				}
+				locationIDs = append(locationIDs, loc.LocationID)
+			}
 		}
 		if len(locationIDs) > 0 {
 			conflicts, err := s.repo.FindConflictingBookings(
@@ -461,12 +479,27 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		if err != nil {
 			return err
 		}
-		if !available {
+		if !available && !req.Force {
 			return models.ErrSlotUnavailable
 		}
 
 		if err := s.repo.RescheduleBooking(txCtx, user.MerchantID, bookingID, dateFromUTC, dateToUTC, req.PartySize, req.Comment, req.Customer); err != nil {
 			return err
+		}
+		if req.LocationIDs != nil {
+			if err := s.repo.ReplaceBookingLocations(txCtx, user.MerchantID, bookingID, newTables); err != nil {
+				return err
+			}
+		} else if !tableMode && len(autoIDs) > 0 {
+			taken, err := s.repo.FindConflictingBookings(txCtx, user.MerchantID, autoIDs, dateFromUTC, dateToUTC, bookingID)
+			if err != nil {
+				return err
+			}
+			if len(taken) > 0 {
+				if err := s.repo.ReplaceBookingLocations(txCtx, user.MerchantID, bookingID, locationIDs); err != nil {
+					return err
+				}
+			}
 		}
 		bookingcore.PlaceBooking(txCtx, s.db, user.MerchantID, bookingID)
 
@@ -474,16 +507,25 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 		if err != nil {
 			return err
 		}
+		// Une note, une durée ou une table changée ne regarde que l'équipe ; des
+		// coordonnées corrigées renvoient le message au bon endroit.
+		tellCustomer = booking.BookingDateFrom != result.BookingDateFrom || booking.PartySize != result.PartySize ||
+			deref(booking.Customer.CustomerTel) != deref(result.Customer.CustomerTel) ||
+			deref(booking.Customer.CustomerEmail) != deref(result.Customer.CustomerEmail)
 		// Écarts avant / après (dates UTC, couverts, client, tables
 		// replacées) ; la note n'est signalée que modifiée.
 		if s.events != nil {
+			metadata := bookingDiff(booking, result)
+			if !available {
+				metadata["over_capacity"] = true
+			}
 			if err := s.events.Log(txCtx, bookingevents.Event{
 				MerchantID: user.MerchantID,
 				BookingID:  bookingID,
 				EventType:  bookingevents.TypeBookingModified,
 				Source:     bookingevents.StaffSource(ctx),
 				Actor:      user.UserID,
-				Metadata:   bookingDiff(booking, result),
+				Metadata:   metadata,
 			}); err != nil && s.log != nil {
 				s.log.Warn("booking reschedule event log failed", zap.Error(err))
 			}
@@ -496,7 +538,9 @@ func (s *BookingsService) RescheduleBooking(ctx context.Context, token, bookingI
 
 	s.notifyPOS(user.MerchantID, bookingID, notification.NotificationTypeUpdateBooking)
 	s.syncGuarantee(ctx, user.MerchantID, bookingID, user.UserID)
-	s.notifyBookingMessage(ctx, user.MerchantID, result, s.comm.SendModification)
+	if tellCustomer {
+		s.notifyBookingMessage(ctx, user.MerchantID, result, s.comm.SendModification)
+	}
 
 	return map[string]interface{}{
 		"status":  "1",

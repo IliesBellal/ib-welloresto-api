@@ -1275,8 +1275,6 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 		return false, nil
 	}
 
-	requestedDate := from.Format("2006-01-02")
-
 	params, err := r.loadMerchantBookingParams(ctx, merchantID)
 	if err != nil {
 		return false, err
@@ -1285,14 +1283,17 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 	if loadedLoc, tzErr := time.LoadLocation(params.Timezone); tzErr == nil {
 		loc = loadedLoc
 	}
+	// Fenêtre reçue en UTC, horaires à l'heure du restaurant : jour local.
+	requestedDate := from.In(loc).Format("2006-01-02")
 
 	timeRanges, _, err := r.loadHoursOfOperation(ctx, merchantID, requestedDate, loc)
 	if err != nil {
 		return false, err
 	}
-	dayStart := requestedDate + " 00:00:00"
-	dayEndTime, _ := time.Parse("2006-01-02 15:04:05", dayStart)
-	dayEnd := dayEndTime.Add(24 * time.Hour).Format("2006-01-02 15:04:05")
+	_, dayStart, dayEnd, err := toUTCDayBounds(requestedDate, loc)
+	if err != nil {
+		return false, err
+	}
 
 	existingBookings, err := r.loadExistingBookings(ctx, merchantID, dayStart, dayEnd, excludeBookingID)
 	if err != nil {
@@ -1306,34 +1307,10 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 
 	occupation := r.computeOccupation(existingBookings, params, rules)
 
-	// Une plage doit couvrir toute la fenêtre demandée (bornes de service,
-	// first/last booking time) pour que la fenêtre soit jouable.
 	var coveringRange *TimeRange
 	for i := range timeRanges {
-		tr := &timeRanges[i]
-
-		rangeStart, err := time.ParseInLocation("2006-01-02 15:04:05", requestedDate+" "+tr.HourFrom, time.UTC)
-		if err != nil {
-			continue
-		}
-		rangeEnd, err := time.ParseInLocation("2006-01-02 15:04:05", requestedDate+" "+tr.HourTo, time.UTC)
-		if err != nil {
-			continue
-		}
-
-		if tr.FirstBookingTime != nil && *tr.FirstBookingTime != "" {
-			if fb, parseErr := time.ParseInLocation("2006-01-02 15:04:05", requestedDate+" "+*tr.FirstBookingTime, time.UTC); parseErr == nil && fb.After(rangeStart) {
-				rangeStart = fb
-			}
-		}
-		if tr.LastBookingTime != nil && *tr.LastBookingTime != "" {
-			if lb, parseErr := time.ParseInLocation("2006-01-02 15:04:05", requestedDate+" "+*tr.LastBookingTime, time.UTC); parseErr == nil && lb.Before(rangeEnd) {
-				rangeEnd = lb
-			}
-		}
-
-		if !from.Before(rangeStart) && !to.After(rangeEnd) {
-			coveringRange = tr
+		if rangeCovers(timeRanges[i], requestedDate, loc, from, to) {
+			coveringRange = &timeRanges[i]
 			break
 		}
 	}
@@ -1361,6 +1338,41 @@ func (r *BookingsRepository) CheckCapacityForWindow(ctx context.Context, merchan
 	}
 
 	return true, nil
+}
+
+// rangeCovers : la plage accepte une arrivée à from et un départ à to, comme
+// le moteur des créneaux (bookingcore.ComputeSlots) : l'arrivée entre la
+// première et la dernière heure de réservation, le départ avant la fin du
+// service. Une fin à minuit ou après est celle du lendemain.
+func rangeCovers(tr TimeRange, localDate string, loc *time.Location, from, to time.Time) bool {
+	start, err := localClockToUTC(localDate, tr.HourFrom, loc)
+	if err != nil {
+		return false
+	}
+	end, err := localClockToUTC(localDate, tr.HourTo, loc)
+	if err != nil {
+		return false
+	}
+	if !end.After(start) {
+		end = end.Add(24 * time.Hour)
+	}
+	first, last := start, end
+	if tr.FirstBookingTime != nil && *tr.FirstBookingTime != "" {
+		if t, err := localClockToUTC(localDate, *tr.FirstBookingTime, loc); err == nil && t.After(first) {
+			first = t
+		}
+	}
+	if tr.LastBookingTime != nil && *tr.LastBookingTime != "" {
+		if t, err := localClockToUTC(localDate, *tr.LastBookingTime, loc); err == nil {
+			if t.Before(start) {
+				t = t.Add(24 * time.Hour)
+			}
+			if t.Before(last) {
+				last = t
+			}
+		}
+	}
+	return !from.Before(first) && !from.After(last) && !to.After(end)
 }
 
 func (r *BookingsRepository) ReplaceBookingLocations(ctx context.Context, merchantID, bookingID string, locationIDs []string) error {
