@@ -241,10 +241,13 @@ func TestBookingsRepository_Postgres(t *testing.T) {
 	}
 
 	// --- back-office (IN dynamique, LIKE, string_agg, pagination) ---
-	search := "Bkg Client"
+	// Recherche sans tenir compte des majuscules, sur un seul jour (compris en
+	// entier).
+	search := "bkg client"
 	items, total, err := repo.ListBookingsBackOffice(ctx, merchantID, BookingListFilters{
 		Statuses: []string{bookingcore.StatusConfirmed, bookingcore.StatusPending},
 		Search:   &search,
+		DateFrom: &tomorrow, DateTo: &tomorrow,
 		SortBy:   "booking_date_from", SortDir: "asc", Page: 1, Limit: 10,
 	})
 	if err != nil || total != 1 || len(items) != 1 {
