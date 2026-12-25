@@ -652,6 +652,61 @@ func bkgGroupConcatTables() string {
 	return `GROUP_CONCAT(DISTINCT l.location_name ORDER BY l.location_name SEPARATOR '||')`
 }
 
+// listDateBounds : période demandée ramenée en UTC, fin non comprise ("" =
+// sans borne). date_from / date_to sont à l'heure de l'établissement, « jour »
+// (back-office) ou « jour heure » (caisse) ; un jour de fin est compris en
+// entier.
+func (r *BookingsRepository) listDateBounds(ctx context.Context, merchantID string, filters BookingListFilters) (string, string, error) {
+	from, to := "", ""
+	if filters.DateFrom != nil {
+		from = strings.TrimSpace(*filters.DateFrom)
+	}
+	if filters.DateTo != nil {
+		to = strings.TrimSpace(*filters.DateTo)
+	}
+	if from == "" && to == "" {
+		return "", "", nil
+	}
+	loc, err := r.loadMerchantLocation(ctx, merchantID)
+	if err != nil {
+		return "", "", err
+	}
+	return parseListDateBounds(from, to, loc)
+}
+
+func parseListDateBounds(from, to string, loc *time.Location) (fromUTC, beforeUTC string, err error) {
+	if from != "" {
+		t, _, err := parseListDate(from, loc)
+		if err != nil {
+			return "", "", err
+		}
+		fromUTC = t.UTC().Format(bookingWallClockLayout)
+	}
+	if to != "" {
+		t, wholeDay, err := parseListDate(to, loc)
+		if err != nil {
+			return "", "", err
+		}
+		if wholeDay {
+			t = t.AddDate(0, 0, 1)
+		} else {
+			t = t.Add(time.Second)
+		}
+		beforeUTC = t.UTC().Format(bookingWallClockLayout)
+	}
+	return fromUTC, beforeUTC, nil
+}
+
+func parseListDate(raw string, loc *time.Location) (t time.Time, wholeDay bool, err error) {
+	if t, err = time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+		return t, true, nil
+	}
+	if t, err = time.ParseInLocation(bookingWallClockLayout, raw, loc); err == nil {
+		return t, false, nil
+	}
+	return time.Time{}, false, models.ErrInvalidInput
+}
+
 func (r *BookingsRepository) ListBookingsBackOffice(ctx context.Context, merchantID string, filters BookingListFilters) ([]BookingListItem, int, error) {
 	db := dbx.GetDB(ctx, r.database)
 
@@ -696,13 +751,17 @@ func (r *BookingsRepository) ListBookingsBackOffice(ctx context.Context, merchan
 		where = append(where, "b.status <> '"+bookingcore.StatusAwaitingGuarantee+"'")
 	}
 
-	if filters.DateFrom != nil && strings.TrimSpace(*filters.DateFrom) != "" {
-		where = append(where, "b.booking_date_from >= ?")
-		args = append(args, strings.TrimSpace(*filters.DateFrom))
+	fromUTC, beforeUTC, err := r.listDateBounds(ctx, merchantID, filters)
+	if err != nil {
+		return nil, 0, err
 	}
-	if filters.DateTo != nil && strings.TrimSpace(*filters.DateTo) != "" {
-		where = append(where, "b.booking_date_from <= ?")
-		args = append(args, strings.TrimSpace(*filters.DateTo))
+	if fromUTC != "" {
+		where = append(where, "b.booking_date_from >= ?")
+		args = append(args, fromUTC)
+	}
+	if beforeUTC != "" {
+		where = append(where, "b.booking_date_from < ?")
+		args = append(args, beforeUTC)
 	}
 	if filters.PartySize != nil {
 		where = append(where, "b.party_size = ?")
@@ -713,9 +772,11 @@ func (r *BookingsRepository) ListBookingsBackOffice(ctx context.Context, merchan
 		args = append(args, strings.TrimSpace(*filters.Source))
 	}
 	if filters.Search != nil && strings.TrimSpace(*filters.Search) != "" {
-		search := "%" + strings.TrimSpace(*filters.Search) + "%"
-		where = append(where, "(c.customer_name LIKE ? OR c.customer_tel LIKE ?)")
-		args = append(args, search, search)
+		// LIKE distingue les majuscules en Postgres : « dupont » doit trouver
+		// « Dupont ».
+		search := "%" + strings.ToLower(strings.TrimSpace(*filters.Search)) + "%"
+		where = append(where, "(LOWER(c.customer_name) LIKE ? OR c.customer_tel LIKE ? OR LOWER(b.booking_number) LIKE ?)")
+		args = append(args, search, search, search)
 	}
 
 	whereSQL := strings.Join(where, " AND ")
@@ -726,7 +787,7 @@ func (r *BookingsRepository) ListBookingsBackOffice(ctx context.Context, merchan
 		FROM bookings b
 		INNER JOIN customer c ON c.customer_id = b.customer_id
 		WHERE ` + whereSQL
-	err := db.QueryRowContext(ctx, countQuery, args...).Scan(&totalItems)
+	err = db.QueryRowContext(ctx, countQuery, args...).Scan(&totalItems)
 	if err != nil {
 		return nil, 0, err
 	}
