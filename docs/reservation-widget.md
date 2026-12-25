@@ -513,9 +513,29 @@ Demande d'Ilies : « Propulsé par WelloResto » et le chargement au reflet gris
 
 **Code** : `src/components/Brand.tsx` (`PoweredBy`, `BrandSplash`), styles `wr-splash` dans `index.html`, copie `.splash` dans `src/widget/widget.ts` (le script passe de 7,6 à 9,2 Ko compressés), logo `public/logo-welloresto-mark-blanc.svg`. **Vérifié** : 78 tests unitaires, types, construction, `npm run test:widget-e2e`, mêmes parcours et tailles qu'au §17.4, captures avec un réseau lent.
 
+### 17.8 Services en cartes et protection du site (2026-12-25)
+
+Demandes d'Ilies : voir d'un coup d'œil ce qui se touche ; protéger la page qui affiche le formulaire de carte (empreinte).
+
+| # | Décision | Pourquoi |
+|---|---|---|
+| W47 | Un service qui se déroule est une **carte** : fond blanc, bordure, ombre légère, flèche dans une pastille ; bordure plus foncée quand il est ouvert. Un service complet est un bandeau gris sans bordure ni flèche ; un service seul à avoir des horaires n'a pas de carte (rien à toucher, ses horaires sont affichés). | Bordure = se touche, partout dans le parcours (horaires, boutons, services). |
+| W48 | Politique de sécurité (Content-Security-Policy) sur toutes les pages du site : seuls nos scripts et ceux de Stripe s'exécutent, seuls les cadres de Stripe et de Link s'affichent, les données ne partent que vers notre API et Stripe. | Un script étranger ne peut ni remplacer ni imiter le formulaire de carte. Attendu par les règles bancaires (SAQ A) depuis avril 2025. |
+| W49 | Politique posée dans `index.html` à la construction, pas dans les en-têtes de l'hébergeur. | Suivie dans le code, identique sur staging et en production, adresse de l'API prise dans `VITE_API_BASE_URL`. |
+
+**À savoir** :
+
+- Tout nouveau service externe du site (mesure d'audience, police, carte, paiement) doit être ajouté dans `src/lib/csp.ts`, sinon le navigateur le bloque. Aucun script en ligne dans `index.html` (un test le vérifie).
+- Le serveur de développement (`npm run dev`) n'a pas la politique : essayer un nouveau service externe sur la version construite.
+- Le widget (`v1.js`) s'exécute sur le site du restaurant, qui a sa propre politique ; celle-ci ne protège que le parcours affiché dans le cadre. Le site doit rester affichable dans le cadre de n'importe quel site : pas de restriction `frame-ancestors`.
+- Les styles en ligne restent autorisés (couleurs du restaurant, animations), et les images de toute adresse `https` (logo du restaurant).
+
+**Code** : `TimeSlotSelector`, `src/lib/csp.ts` (liste des origines), `vite.config.ts` (pose à la construction), `src/lib/apiBaseUrl.ts`. **Vérifié** : 81 tests unitaires, types, construction, `npm run test:widget-e2e`, captures à 9 tailles et situations ; script, cadre et envoi vers une adresse étrangère bloqués ; vrai formulaire Stripe en mode test (compte de la plateforme) derrière la politique, carte avec 3D Secure enregistrée jusqu’au bout. Non vérifié : Apple Pay et Google Pay sur un vrai téléphone, compte connecté d’un restaurant.
+
 ---
 
 ## Sources
 
 - Comportements du widget Zenchef : [extension WordPress « Zenchef widget integration »](https://wordpress.org/plugins/zenchef-widget-integration/), [README](https://cdn.jsdelivr.net/wp/zenchef-widget-integration/trunk/README.txt) (bouton flottant, fenêtre en `iframe`, `data-zc-action="open"`, `ZcWidget.open()`, mode dans la page, ouverture automatique, couleur, position, langue).
+- Origines à autoriser pour Stripe : [guide de sécurité Stripe](https://docs.stripe.com/security/guide#content-security-policy) ; protection contre les scripts : [PCI SSC, critères SAQ A](https://blog.pcisecuritystandards.org/faq-clarifies-new-saq-a-eligibility-criteria-for-e-commerce-merchants).
 - Stripe : `ui_mode` `embedded` présent dans stripe-go v84 (`CheckoutSessionUIModeEmbedded`, `RedirectOnCompletion`) ; Checkout intégré à vérifier en mode `setup` au début du lot (§5).
