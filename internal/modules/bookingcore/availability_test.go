@@ -353,3 +353,55 @@ func TestBuildOccupationByInterval_AcceptsAnyOffset(t *testing.T) {
 		}
 	}
 }
+
+// Le préavis minimum du restaurant s'applique (avant : 60 minutes en dur), y
+// compris au-delà du jour même ; 0 = aucun, mais jamais un créneau passé.
+func TestComputeSlots_MinBookingNotice(t *testing.T) {
+	paris, err := time.LoadLocation("Europe/Paris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := func(date string, notice int, now time.Time, loc *time.Location) string {
+		settings := DefaultBookingSettings()
+		settings.MinBookingNoticeMinutes = notice
+		slots := ComputeSlots(
+			SlotParams{RequestedDate: date, PartySize: 2, BookingSettings: settings, Loc: loc},
+			[]SlotRange{slotRangeForLocalDay(t, date, loc, "12:00:00", "23:00:00", 40)},
+			map[string]int{}, now)
+		for _, s := range ConvertComputedSlotsFromUTC(slots, loc) {
+			if s.Available {
+				return s.DateFrom[11:16]
+			}
+		}
+		return ""
+	}
+	at := func(loc *time.Location, day, h, m int) time.Time {
+		return time.Date(2026, 7, day, h, m, 0, 0, loc).UTC()
+	}
+
+	for _, c := range []struct {
+		name, date string
+		notice     int
+		now        time.Time
+		loc        *time.Location
+		want       string
+	}{
+		{"trois heures", "2026-07-08", 180, at(paris, 8, 12, 10), paris, "15:15"},
+		{"une heure", "2026-07-08", 60, at(paris, 8, 12, 10), paris, "13:15"},
+		{"aucun préavis", "2026-07-08", 0, at(paris, 8, 12, 10), paris, "12:15"},
+		{"24 h : le lendemain est limité aussi", "2026-07-09", 1440, at(paris, 8, 18, 0), paris, "18:00"},
+		{"24 h : le jour même est fermé", "2026-07-08", 1440, at(paris, 8, 12, 0), paris, ""},
+		{"le surlendemain n'est pas touché", "2026-07-10", 1440, at(paris, 8, 18, 0), paris, "12:00"},
+		{"jour passé inchangé", "2026-07-07", 180, at(paris, 8, 18, 0), paris, "12:00"},
+	} {
+		if got := first(c.date, c.notice, c.now, c.loc); got != c.want {
+			t.Errorf("%s : premier créneau %q, attendu %q", c.name, got, c.want)
+		}
+	}
+
+	// Outre-mer : 20:30 en Guadeloupe, déjà le lendemain en UTC.
+	guadeloupe := time.FixedZone("GP", -4*3600)
+	if got := first("2026-07-08", 60, at(guadeloupe, 8, 20, 30), guadeloupe); got != "21:30" {
+		t.Errorf("Guadeloupe : premier créneau %q, attendu 21:30", got)
+	}
+}

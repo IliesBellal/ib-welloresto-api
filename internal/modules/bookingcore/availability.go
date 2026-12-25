@@ -23,7 +23,15 @@ type BookingSettings struct {
 	OverbookingPercent            int
 	MaxBookingHorizonDays         int
 	PendingExpirationHours        int
+	// MinBookingNoticeMinutes : délai minimum entre maintenant et l'arrivée
+	// (0 = aucun). Réglage du restaurant en ligne ; la caisse passe
+	// StaffBookingNoticeMinutes.
+	MinBookingNoticeMinutes int
 }
+
+// StaffBookingNoticeMinutes : délai des créneaux affichés à l'équipe, qui
+// n'est pas soumise au préavis demandé aux clients.
+const StaffBookingNoticeMinutes = 60
 
 type DurationRule struct {
 	MinPartySize    int
@@ -46,6 +54,9 @@ type SlotParams struct {
 	PartySize       int
 	BookingSettings BookingSettings
 	DurationRules   []DurationRule
+	// Loc : fuseau de l'établissement, pour savoir quel jour on est chez lui
+	// (UTC si nil).
+	Loc *time.Location
 }
 
 type ComputedSlot struct {
@@ -75,6 +86,7 @@ func DefaultBookingSettings() BookingSettings {
 		OverbookingPercent:            0,
 		MaxBookingHorizonDays:         90,
 		PendingExpirationHours:        24,
+		MinBookingNoticeMinutes:       60,
 	}
 }
 
@@ -104,6 +116,9 @@ func NormalizeBookingSettings(settings BookingSettings) BookingSettings {
 	}
 	if settings.PendingExpirationHours <= 0 {
 		settings.PendingExpirationHours = defaults.PendingExpirationHours
+	}
+	if settings.MinBookingNoticeMinutes < 0 {
+		settings.MinBookingNoticeMinutes = defaults.MinBookingNoticeMinutes
 	}
 	if settings.OverbookingPercent < 0 {
 		settings.OverbookingPercent = defaults.OverbookingPercent
@@ -185,9 +200,15 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 		return nil
 	}
 
-	minBookingNoticeBoundary := now.Add(60 * time.Minute)
+	// Préavis : vaut aussi pour les jours suivants (préavis de 24 h ou plus).
+	// Les jours passés, consultés en caisse, ne changent pas.
+	minBookingNoticeBoundary := now.Add(time.Duration(settings.MinBookingNoticeMinutes) * time.Minute)
 	slots := []ComputedSlot{}
-	nowStr := now.Format("2006-01-02")
+	loc := params.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	nowStr := now.In(loc).Format("2006-01-02")
 
 	for _, tr := range ranges {
 		start := tr.StartUTC
@@ -212,7 +233,7 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 			maxOcc := 0
 			startOcc := occupation[start.Format("15:04:05")]
 
-			if params.RequestedDate == nowStr && start.Before(minBookingNoticeBoundary) {
+			if params.RequestedDate >= nowStr && start.Before(minBookingNoticeBoundary) {
 				available = false
 			}
 

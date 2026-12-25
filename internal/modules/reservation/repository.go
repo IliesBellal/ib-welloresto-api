@@ -89,7 +89,7 @@ func (r *reservationRepository) GetMerchantByQR(ctx context.Context, qr string) 
 			COALESCE(bs.default_booking_duration, 90), COALESCE(bs.slot_interval_minutes, 15), COALESCE(bs.auto_accept_reserve_bookings, false),
 			COALESCE(bs.reserve_maximum_party_size, 8), COALESCE(bs.reserve_minimum_party_size, 1),
 			COALESCE(bs.last_booking_offset_minutes, 60), COALESCE(bs.overbooking_percent, 0), COALESCE(bs.max_booking_horizon_days, 90),
-			COALESCE(bs.pending_expiration_hours, 24),
+			COALESCE(bs.pending_expiration_hours, 24), COALESCE(bs.min_booking_notice_minutes, 60),
 			COALESCE(bs.cancelable_by_customer, true), COALESCE(bs.cancel_booking_limit_offset_hours, 48), COALESCE(bs.first_booking_offset_minutes, 0),
 			COALESCE(bs.sms_enabled, false),
 			mp.primary_color, mp.text_color_on_primary_color
@@ -104,7 +104,7 @@ func (r *reservationRepository) GetMerchantByQR(ctx context.Context, qr string) 
 		&m.MerchantID, &m.Timezone, &m.Phone, &m.Address.StreetNumber, &m.Address.Street, &m.Address.ZipCode, &m.Address.City,
 		&m.HandicapAccess, &m.LogoURL, &m.BusinessName,
 		&m.DefaultBookingDuration, &m.SlotIntervalMinutes, &m.AutoAcceptReserveBookings, &m.ReserveMaximumPartySize, &m.ReserveMinimumPartySize, &m.LastBookingOffsetMinutes, &m.OverbookingPercent, &m.MaxBookingHorizonDays,
-		&m.PendingExpirationHours,
+		&m.PendingExpirationHours, &m.MinBookingNoticeMinutes,
 		&m.CancelableByCustomer, &m.CancelBookingLimitOffsetHours, &m.FirstBookingOffsetMinutes,
 		&m.SMSEnabled,
 		&m.Design.PrimaryColor, &m.Design.TextColorOnPrimaryColor,

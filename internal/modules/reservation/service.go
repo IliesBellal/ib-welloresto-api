@@ -806,6 +806,7 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 			PartySize:       partySize,
 			BookingSettings: NewBookingSettingsFromMerchant(merchant),
 			DurationRules:   durationRules,
+			Loc:             loc,
 		},
 		rawRanges,
 		occupation,

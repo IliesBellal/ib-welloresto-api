@@ -38,6 +38,7 @@ type Merchant struct {
 	OverbookingPercent            int               `json:"overbooking_percent"`
 	MaxBookingHorizonDays         int               `json:"max_booking_horizon_days"`
 	PendingExpirationHours        int               `json:"pending_expiration_hours"`
+	MinBookingNoticeMinutes       int               `json:"min_booking_notice_minutes"`
 	CancelableByCustomer          bool              `json:"cancelable_by_customer"`
 	CancelBookingLimitOffsetHours int               `json:"cancel_booking_limit_offset_hours"`
 	AutoAcceptReserveBookings     bool              `json:"auto_accept_reserve_bookings"`
@@ -224,6 +225,7 @@ func NewBookingSettingsFromMerchant(merchant *Merchant) bookingcore.BookingSetti
 		OverbookingPercent:            merchant.OverbookingPercent,
 		MaxBookingHorizonDays:         merchant.MaxBookingHorizonDays,
 		PendingExpirationHours:        merchant.PendingExpirationHours,
+		MinBookingNoticeMinutes:       merchant.MinBookingNoticeMinutes,
 	}
 }
 
