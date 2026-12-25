@@ -161,7 +161,7 @@ func (s *reservationService) GetBookingAvailability(ctx context.Context, qr stri
 		return AvailabilityResponse{Status: "error", Error: "Invalid requested date"}
 	}
 
-	computed, err := s.buildComputedAvailability(ctx, merchant, requestedDateStr, partySize, "")
+	computed, err := s.buildComputedAvailability(ctx, merchant, requestedDateStr, partySize, "", true)
 	if err != nil {
 		return AvailabilityResponse{Status: "error_pdo", Error: err.Error()}
 	}
@@ -261,7 +261,7 @@ func (s *reservationService) CreateReservation(ctx context.Context, qr string, i
 		failure         *PublicBookingResponse // refus métier, réponse inchangée
 	)
 	err = s.repo.WithCapacityLock(ctx, merchant.MerchantID, func(txCtx context.Context) error {
-		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, "")
+		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, "", true)
 		if err != nil {
 			failure = &PublicBookingResponse{Status: "-2", Error: err.Error()}
 			return err
@@ -517,7 +517,10 @@ func (s *reservationService) UpdateReservation(ctx context.Context, qr string, r
 		failure         *PublicBookingResponse
 	)
 	err = s.repo.WithCapacityLock(ctx, merchant.MerchantID, func(txCtx context.Context) error {
-		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, req.Booking.BookingNumber)
+		// Un blocage posé après coup ne retire rien au client : il garde son
+		// heure tant qu'il ne vient pas plus nombreux.
+		keepsPlace := sameBookingStart(stored.StartDate, startTime) && req.Booking.PartySize <= stored.PartySize
+		computed, err := s.buildComputedAvailability(txCtx, merchant, requestedDateStr, req.Booking.PartySize, req.Booking.BookingNumber, !keepsPlace)
 		if err != nil {
 			return err
 		}
@@ -704,7 +707,20 @@ func normalizeRequestedDateInput(raw string, loc *time.Location) (string, error)
 	return bookingcore.NormalizeRequestedDate(t), nil
 }
 
-func (s *reservationService) buildComputedAvailability(ctx context.Context, merchant *Merchant, requestedDate string, partySize int, excludeBookingNumber string) ([]bookingcore.ComputedSlot, error) {
+// sameBookingStart : la réservation enregistrée (date UTC) commence-t-elle à
+// start ?
+func sameBookingStart(stored string, start time.Time) bool {
+	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339} {
+		if t, err := time.Parse(layout, stored); err == nil {
+			return t.Equal(start)
+		}
+	}
+	return false
+}
+
+// buildComputedAvailability : créneaux du jour. withBlocks : applique les
+// blocages ponctuels (docs/reservation-tables-v2.md §6).
+func (s *reservationService) buildComputedAvailability(ctx context.Context, merchant *Merchant, requestedDate string, partySize int, excludeBookingNumber string, withBlocks bool) ([]bookingcore.ComputedSlot, error) {
 	loc, _ := time.LoadLocation(merchant.Timezone)
 	if loc == nil {
 		loc = time.UTC
@@ -800,6 +816,11 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 		}
 	}
 
+	var blocks []bookingcore.SlotBlock
+	if withBlocks && len(rawRanges) > 0 {
+		blocks = bookingcore.BlocksOn(s.repo.LoadBlocks(ctx, merchant.MerchantID, requestedDate), requestedDate, loc)
+	}
+
 	slots := bookingcore.ComputeSlots(
 		bookingcore.SlotParams{
 			RequestedDate:   requestedDate,
@@ -807,6 +828,7 @@ func (s *reservationService) buildComputedAvailability(ctx context.Context, merc
 			BookingSettings: NewBookingSettingsFromMerchant(merchant),
 			DurationRules:   durationRules,
 			Loc:             loc,
+			Blocks:          blocks,
 		},
 		rawRanges,
 		occupation,

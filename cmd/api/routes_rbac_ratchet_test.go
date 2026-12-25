@@ -126,7 +126,12 @@ func TestCountUnguardedMutativeRoutes(t *testing.T) {
 // below it (a route getting guarded is welcome); when that happens the test
 // logs a reminder to lower this constant to match, so the ratchet keeps
 // tightening instead of going slack in the other direction.
-const unguardedMutativeRouteCeiling = 175
+//
+// Raised to 177 on 2026-12-25: POST and DELETE /bookings/blocks (one-off block
+// of online bookings, docs/reservation-tables-v2.md §6). Unguarded by design,
+// like /bookings/closures: marking tonight as full is a service gesture, made
+// from the POS, not a setting.
+const unguardedMutativeRouteCeiling = 177
 
 // TestRBACRatchet is the counting half of the guard TestRBACCoverage
 // (routes_rbac_coverage_test.go) already established: that test pins the

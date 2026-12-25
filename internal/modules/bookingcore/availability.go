@@ -57,6 +57,9 @@ type SlotParams struct {
 	// Loc : fuseau de l'établissement, pour savoir quel jour on est chez lui
 	// (UTC si nil).
 	Loc *time.Location
+	// Blocks : blocages ponctuels du jour (BlocksOn). Créneaux des clients
+	// seulement ; vide pour le personnel.
+	Blocks []SlotBlock
 }
 
 type ComputedSlot struct {
@@ -230,6 +233,13 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 
 		for !start.After(last) {
 			available := true
+			switch arrivalBlock(params.Blocks, start) {
+			case BlockClosed:
+				start = start.Add(time.Duration(settings.SlotIntervalMinutes) * time.Minute)
+				continue
+			case BlockFull:
+				available = false
+			}
 			maxOcc := 0
 			startOcc := occupation[start.Format("15:04:05")]
 
@@ -249,6 +259,9 @@ func ComputeSlots(params SlotParams, ranges []SlotRange, occupation map[string]i
 				occ := occupation[cur.Format("15:04:05")]
 				if occ > maxOcc {
 					maxOcc = occ
+				}
+				if limit, ok := coversLimit(params.Blocks, cur); ok && occ+params.PartySize > limit {
+					available = false
 				}
 				cur = cur.Add(time.Duration(settings.SlotIntervalMinutes) * time.Minute)
 			}

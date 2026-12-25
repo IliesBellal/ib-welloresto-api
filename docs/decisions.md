@@ -1,3 +1,12 @@
+### Réservation — blocage ponctuel en ligne et préavis minimum (API + caisse, 2026-12-25)
+
+Plan dans `docs/reservation-tables-v2.md` §6. Demande d'Ilies après comparaison avec Zenchef.
+- **Blocage ponctuel** : complet, fermé ou limité à X couverts, pour une date ou une période, toute la journée ou une plage horaire, dans les deux modes ; posé et levé depuis l'onglet Réservation de la caisse. L'équipe n'est jamais bloquée, les réservations existantes ne bougent pas.
+- **Préavis minimum** : le réglage du back-office est enfin appliqué en ligne (60 minutes en dur avant).
+- **Reporté** : plafond d'arrivées par créneau.
+
+Déploiement : migration 256. Statut : API et caisse poussées sur `staging`.
+
 ### Réservation, suite du lot E — réorganisation des réservations placées automatiquement (API, 2026-12-21)
 
 Plan dans `docs/reservation-tables-v2.md` §4 ; décisions R1 à R5 (§4.6).

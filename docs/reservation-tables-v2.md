@@ -253,3 +253,50 @@ Ce qui a été fait côté caisse :
 - plan de salle en consultation, mode « tables » seulement : « Fermer à la réservation » (cette table ou toute la salle ; « Pour aujourd'hui » ou « Sans limite ») et « Rouvrir » pour une fermeture active aujourd'hui (y compris une période datée posée depuis le back-office). Les périodes datées et « chaque année » restent dans le back-office.
 
 Non fait : aucun réglage de surréservation n'était affiché en caisse, rien à retirer.
+
+## 6. Blocage ponctuel des réservations en ligne et préavis minimum (2026-12-25)
+
+Demande d'Ilies, après comparaison avec Zenchef : pouvoir passer un service ou des heures en « complet », ou réduire les couverts, à une date précise. Les réglages de §1 sont hebdomadaires et les fermetures de §3.3 ne visent que des salles et des tables, en mode « tables ».
+
+### 6.1 Règle
+
+Un blocage (`booking_blocks`, migration 256) vaut du `starts_on` au `ends_on` (dates locales, bornes comprises), toute la journée ou de `time_from` à `time_to` (heures locales, **fin non comprise** : complet de 20 h à 21 h laisse 21 h réservable), en mode couverts comme en mode tables.
+
+| `kind` | Effet sur les créneaux en ligne |
+|---|---|
+| `full` « Complet » | L'arrivée à cette heure est affichée indisponible (« Complet » sur le site). |
+| `closed` « Fermé » | Les créneaux disparaissent. L'emporte sur `full`. |
+| `limit` « Limiter » | Pas plus de `max_covers` couverts présents en même temps pendant la plage, réservations déjà prises comprises ; le plus petit plafond gagne, et n'ajoute jamais de places. |
+
+- **L'équipe n'est jamais bloquée** : ni ses créneaux, ni la saisie, ni le déplacement d'une réservation ne lisent les blocages.
+- **Les réservations existantes ne bougent pas.** Un client qui modifie la sienne garde son heure tant qu'il ne vient pas plus nombreux.
+- Un blocage est posé sous le verrou de capacité : une réservation en ligne simultanée passe avant, ou le voit.
+- Erreur de lecture des blocages : journalisée, rien n'est bloqué.
+
+Moteur : `bookingcore/blocks.go` (`BlocksOn`, `LoadBlocks`), appliqué dans `ComputeSlots` par `SlotParams.Blocks`, rempli par `reservation.buildComputedAvailability` seulement.
+
+### 6.2 Routes
+
+Même accès que les fermetures (gestion courante, caisse comprise, sans permission) :
+- `GET /bookings/blocks` : blocages en cours ou à venir ;
+- `POST /bookings/blocks` : `{starts_on, ends_on?, time_from?, time_to?, kind, max_covers?}` ; refus `400` `block_dates`, `block_past`, `block_times`, `block_covers`, avec un `message` en français ;
+- `DELETE /bookings/blocks/{id}` : réouverture, la ligne est gardée (`deleted_at`, `deleted_by`).
+
+Les autres appareils sont prévenus par `bookings_updated`.
+
+### 6.3 Caisse
+
+Onglet Réservation, sous la date : blocages et fermetures du jour affiché, avec « Rouvrir », et « Bloquer les réservations » (période, services du jour en raccourci ou heures au choix, Complet / Fermé / Limiter). En mode « tables », la même fenêtre ferme une salle ou une table à la journée (`POST /bookings/closures` avec `starts_on` / `ends_on`). Pas encore d'écran dans le back-office.
+
+### 6.4 Déploiement
+
+Migration `256_booking_blocks` puis API, ordre indifférent : sans elle, aucun blocage et `409 blocks_migration_pending` à la création.
+
+### 6.5 Préavis minimum
+
+`min_booking_notice_minutes` était enregistré par le back-office mais ignoré : 60 minutes en dur. Il s'applique maintenant aux créneaux en ligne (60 par défaut, 0 = aucun), au-delà du jour même aussi, avec le jour de l'établissement. Les créneaux de la caisse gardent 60 minutes. Le site de réservation masque encore de lui-même les créneaux à moins de 60 minutes (`MIN_NOTICE_MINUTES`) : un préavis plus court n'y a pas d'effet tant qu'il ne lit pas `merchant.min_booking_notice_minutes`, maintenant renvoyé par `GET /rsv/{slug}/open-hours`.
+
+### 6.6 Limites connues
+
+- La liste d'attente n'est pas rattachée à une date : le site la propose dès qu'un jour n'a aucun créneau, « Fermé » compris.
+- Pas de plafond d'arrivées par créneau (rythme de la cuisine) : reporté par Ilies.

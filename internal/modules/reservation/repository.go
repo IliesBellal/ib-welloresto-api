@@ -46,6 +46,9 @@ type ReservationRepository interface {
 	// des créneaux (nil = mode couverts) et placement à la confirmation.
 	TablesForAvailability(ctx context.Context, merchantID string, from, to time.Time, exclude string) *bookingcore.TableSnapshot
 	PlaceBooking(ctx context.Context, merchantID, bookingID string) bookingcore.PlacementOutcome
+	// LoadBlocks : blocages ponctuels d'un jour local (AAAA-MM-JJ),
+	// docs/reservation-tables-v2.md §6.
+	LoadBlocks(ctx context.Context, merchantID, day string) []bookingcore.Block
 	// RecordAttribution : origine de la réservation (canal, source, site ;
 	// docs/reservation-widget.md §7.2), dans la transaction de sa création ;
 	// jamais d'échec.
@@ -226,6 +229,10 @@ func (r *reservationRepository) GetOperationRanges(ctx context.Context, merchant
 // pos.GetPOSStatus/scannorder.GetMerchantStatus pour le statut temps reel.
 func (r *reservationRepository) HasVacationOverlap(ctx context.Context, merchantID string, rangeStart, rangeEnd time.Time) (bool, error) {
 	return settingspkg.NewRepository(r.database).ResolveVacationRangeOverlap(ctx, merchantID, rangeStart, rangeEnd)
+}
+
+func (r *reservationRepository) LoadBlocks(ctx context.Context, merchantID, day string) []bookingcore.Block {
+	return bookingcore.LoadBlocks(ctx, r.database, merchantID, day)
 }
 
 func (r *reservationRepository) GetBookedCapacity(ctx context.Context, merchantID string, requestedDate string) ([]bookingcore.IntervalBooking, error) {
