@@ -2436,6 +2436,7 @@ func SetupRoutes(log *zap.Logger, selectedDB *sql.DB, analyticsDB *sql.DB, cfg *
 		// Blocage ponctuel des réservations en ligne (§6) : même accès.
 		r.Get("/blocks", bookingsH.ListBlocks)
 		r.Post("/blocks", bookingsH.CreateBlock)
+		r.Put("/blocks/slots", bookingsH.SetBlockSlots)
 		r.Delete("/blocks/{block_id}", bookingsH.DeleteBlock)
 
 		// Empreinte bancaire (docs/reservation-empreinte.md §7.1) : aucune

@@ -2,6 +2,7 @@
 
 Plan dans `docs/reservation-tables-v2.md` §6. Demande d'Ilies après comparaison avec Zenchef.
 - **Blocage ponctuel** : complet, fermé ou limité à X couverts, pour une date ou une période, toute la journée ou une plage horaire, dans les deux modes ; posé et levé depuis l'onglet Réservation de la caisse. L'équipe n'est jamais bloquée, les réservations existantes ne bougent pas.
+- **Fenêtre de la caisse, choix d'Ilies** : faite pour le court terme (ce soir, demain). Une date, les créneaux, « Fermer les réservations » / « Réduire la capacité » / « Rouvrir » (`PUT /bookings/blocks/slots`, le dernier geste l'emporte). Fermer affiche « Complet » sur le site. Les congés passent par « Plusieurs jours ».
 - **Préavis minimum** : le réglage du back-office est enfin appliqué en ligne (60 minutes en dur avant).
 - **Reporté** : plafond d'arrivées par créneau.
 

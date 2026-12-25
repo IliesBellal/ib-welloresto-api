@@ -136,7 +136,11 @@ func TestCountUnguardedMutativeRoutes(t *testing.T) {
 // /bookings/plan/auto-place and PATCH /bookings/{booking_id}/customer-profile
 // (docs/reservation-backoffice.md, B1): the whole team runs the service, every
 // action is logged in booking_events.
-const unguardedMutativeRouteCeiling = 180
+//
+// Raised to 181 on 2026-12-25: PUT /bookings/blocks/slots (close, reduce or
+// reopen selected time slots of one day), same service gesture as
+// /bookings/blocks above.
+const unguardedMutativeRouteCeiling = 181
 
 // TestRBACRatchet is the counting half of the guard TestRBACCoverage
 // (routes_rbac_coverage_test.go) already established: that test pins the

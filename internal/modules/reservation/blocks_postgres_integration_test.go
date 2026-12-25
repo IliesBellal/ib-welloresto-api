@@ -162,6 +162,51 @@ func TestBookingBlocks_Postgres(t *testing.T) {
 	check("plafond, 4 personnes", 4, "18:00 19:00x 20:00x 21:00x")
 	unblock(id)
 
+	// Créneaux choisis en caisse (PUT /bookings/blocks/slots) : le dernier
+	// geste l'emporte, le reste de la journée ne bouge pas.
+	set := func(state string, covers int, hours ...string) []bookings.BookingBlock {
+		t.Helper()
+		req := bookings.SetBlockSlotsRequest{Date: day, State: state, MaxCovers: covers}
+		for i := 0; i < len(hours); i += 2 {
+			req.Slots = append(req.Slots, bookings.TimeRangeHM{TimeFrom: hours[i], TimeTo: hours[i+1]})
+		}
+		list, err := pos.SetBlockSlots(staff, &req)
+		if err != nil {
+			t.Fatalf("SetBlockSlots %+v: %v", req, err)
+		}
+		return list
+	}
+	if list := set("full", 0, "18:00", "19:00", "19:00", "20:00", "21:00", "22:00"); len(list) != 2 {
+		t.Errorf("créneaux voisins non réunis : %+v", list)
+	}
+	check("18 h, 19 h et 21 h fermés", 4, "18:00x 19:00x 20:00 21:00x")
+	set("open", 0, "19:00", "20:00")
+	check("19 h rouvert", 4, "18:00x 19:00 20:00 21:00x")
+	// 4 couverts présents à 20 h et 21 h : 7 au plus à 21 h refuse 4 personnes
+	// dès 20 h (encore là à 21 h), pas 3.
+	set("limit", 7, "21:00", "22:00")
+	check("21 h réduit, 4 personnes", 4, "18:00x 19:00 20:00x 21:00x")
+	check("21 h réduit, 3 personnes", 3, "18:00x 19:00 20:00 21:00")
+	if list := set("open", 0, "18:00", "22:00"); len(list) != 0 {
+		t.Errorf("tout rouvert : %+v", list)
+	}
+	check("tout rouvert", 4, open)
+
+	// Un blocage de plusieurs jours est découpé.
+	from, _ := time.Parse("2006-01-02", day)
+	next := from.AddDate(0, 0, 2).Format("2006-01-02")
+	if _, err := pos.CreateBlock(staff, &bookings.CreateBlockRequest{StartsOn: day, EndsOn: next, Kind: "closed"}); err != nil {
+		t.Fatal(err)
+	}
+	list = set("open", 0, "20:00", "21:00")
+	check("période, 20 h rouvert ce jour-là", 4, "20:00")
+	if len(list) != 3 || list[2].StartsOn != from.AddDate(0, 0, 1).Format("2006-01-02") || list[2].EndsOn != next {
+		t.Errorf("période découpée : %+v", list)
+	}
+	for _, b := range list {
+		unblock(b.ID)
+	}
+
 	// Préavis de 7 jours : le jour J+3 n'est plus réservable en ligne.
 	exec(`UPDATE bookings_settings SET min_booking_notice_minutes = 10080 WHERE merchant_id = $1`, merchantID)
 	check("préavis de 7 jours", 4, "18:00x 19:00x 20:00x 21:00x")

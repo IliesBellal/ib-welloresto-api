@@ -280,13 +280,16 @@ Moteur : `bookingcore/blocks.go` (`BlocksOn`, `LoadBlocks`), appliqué dans `Com
 Même accès que les fermetures (gestion courante, caisse comprise, sans permission) :
 - `GET /bookings/blocks` : blocages en cours ou à venir ;
 - `POST /bookings/blocks` : `{starts_on, ends_on?, time_from?, time_to?, kind, max_covers?}` ; refus `400` `block_dates`, `block_past`, `block_times`, `block_covers`, avec un `message` en français ;
-- `DELETE /bookings/blocks/{id}` : réouverture, la ligne est gardée (`deleted_at`, `deleted_by`).
+- `DELETE /bookings/blocks/{id}` : réouverture, la ligne est gardée (`deleted_at`, `deleted_by`) ;
+- `PUT /bookings/blocks/slots` : `{date, slots: [{time_from, time_to}], state: "full" | "limit" | "open", max_covers?}` ferme, réduit ou rouvre des créneaux d'un jour en une fois. Le dernier geste l'emporte : ce qui couvrait ces créneaux ce jour-là est retiré, et un blocage plus long (toute la journée, plusieurs jours) est découpé pour garder le reste. Les créneaux qui se touchent ne font qu'un blocage. Refus `400` `block_no_slot` en plus de ceux du `POST`. Renvoie `blocks`, comme le `GET`.
 
 Les autres appareils sont prévenus par `bookings_updated`.
 
 ### 6.3 Caisse
 
-Onglet Réservation, sous la date : blocages et fermetures du jour affiché, avec « Rouvrir », et « Bloquer les réservations » (période, services du jour en raccourci ou heures au choix, Complet / Fermé / Limiter). En mode « tables », la même fenêtre ferme une salle ou une table à la journée (`POST /bookings/closures` avec `starts_on` / `ends_on`). Pas encore d'écran dans le back-office.
+Onglet Réservation, sous la date : blocages et fermetures du jour affiché, avec « Rouvrir », et « Bloquer les réservations ». Cette fenêtre sert dans le feu de l'action (choix d'Ilies, 2026-12-25) : une date avec flèches, comme celle de l'onglet, les créneaux du jour (couverts présents / places) à sélectionner un par un ou par service, puis « Fermer les réservations », « Réduire la capacité » ou « Rouvrir » (`PUT /bookings/blocks/slots`). « Fermer » pose un `full` : le site affiche « Complet ».
+
+« Plusieurs jours » ouvre l'ancienne fenêtre (période, journée ou heures), pour les congés : elle pose un `closed` ou un `limit` par `POST /bookings/blocks`. Les salles et les tables se ferment depuis le plan de salle (§3.3). Pas encore d'écran dans le back-office.
 
 ### 6.4 Déploiement
 
